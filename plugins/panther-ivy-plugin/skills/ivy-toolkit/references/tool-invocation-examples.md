@@ -21,10 +21,13 @@ Full (5-layer; tens of seconds), dashboard (Phase 4 reporting), collisions (cros
 
 ```
 mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify(
-  relative_path="<file>"
+  relative_path="<file>",
+  protocol="<protocol>"
 )
 ```
-Returns a structured verdict; on FAIL, populates a `diagnostics` array. Timeout policy and the full output schema are in `references/timing-and-concurrency.md` (slow tier). The PreToolUse hook injects a tip recommending `ivy_diagnostics(mode="structural")` first; honour it.
+Returns a structured verdict; on FAIL, populates a `diagnostics` array. `protocol` names the home
+the `verify_result` row is filed in (the workflow's protocol, or `plugin`); without it the run is
+not journalled and the result's `warnings` say so (journal map ticket 16). Timeout policy and the full output schema are in `references/timing-and-concurrency.md` (slow tier). The PreToolUse hook injects a tip recommending `ivy_diagnostics(mode="structural")` first; honour it.
 
 ## ivy_propagation
 
@@ -38,7 +41,7 @@ mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_propagation(
   mode="impact"
 )
 ```
-Returns the `auto_propagate` / `manual_review` / `unaffected` classification. Single source of truth for which files to edit on a type change; see `.claude/rules/propagation-authority.md` for the full rule set. The skill must not independently classify files.
+Returns the `auto_propagate` / `manual_review` / `unaffected` classification. Single source of truth for which files to edit on a type change; see the `propagation-patterns` skill (Authority Rule) for the full rule set. The skill must not independently classify files.
 
 Variants and serdes modes use the same call shape with `mode="variants"` or `mode="serdes"`. Both are FAST tier and do not require the impact-mode arguments.
 
@@ -51,7 +54,7 @@ mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_iut_test(
   iut_name="<iut>"
 )
 ```
-The active workspace must be set via `ivy_workspace(action="set", target="<protocol>")` before invocation. Exit-code interpretation and the 9-step output analysis procedure are documented in the `verify` skill's `references/iut-output-analysis.md`.
+The active workspace must be set via `ivy_workspace(action="set", group="<protocol>")` before invocation. Exit-code interpretation and the 9-step output analysis procedure are documented in the `verify` skill's `references/iut-output-analysis.md`.
 
 ## ivy_compile
 
@@ -68,4 +71,4 @@ Produces a test-mode binary. Compilation failures return `diagnostics`; consult 
 - `references/tool-catalog.md` — per-tool parameters, errors, tiers, rendering.
 - `references/timing-and-concurrency.md` — performance tiers, timeouts, concurrency model.
 - `references/error-reference.md` — cross-cutting error patterns and recovery.
-- `references/hook-lifecycle.md` — full PreToolUse / PostToolUse hook pipeline that wraps these tools.
+- `references/hook-lifecycle.md` — the hook pipeline wrapping these tools: what can block a call, and which results arrive already rendered. For the per-event registration list, `hooks/scripts/INDEX.md`.

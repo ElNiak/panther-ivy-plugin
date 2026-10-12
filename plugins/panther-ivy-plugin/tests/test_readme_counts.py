@@ -138,3 +138,9 @@ def test_directory_tree_commands_count(inventory: Inventory, readme_text: str) -
     assert needle in readme_text, (
         f"README directory-tree commands comment should read '{needle}'."
     )
+
+
+# Name parity moved to tests/test_name_parity.py, which covers skills/ and
+# .claude/rules/ as well as both READMEs -- the surfaces that were never checked
+# turned out to be the stale ones. This file stays about counts, per its
+# docstring.

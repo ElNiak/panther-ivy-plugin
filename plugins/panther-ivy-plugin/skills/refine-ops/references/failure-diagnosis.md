@@ -32,7 +32,7 @@ The load-bearing purpose is to catch **false `SOUND`** — `ivy_verify` returnin
 
 ### Discipline contracts
 
-Verbatim prompts, dual-context isolation, asymmetric-vote rule, and pigeonhole exit live in the gate-critic catalog under `references/gates.md` and `references/critic_prompts/g4_verification.md`. GAP-marker conventions (placement per file type, promotion rules, anti-patterns): `.claude/rules/gap-markers.md`. Dispatch shape: the multi-Agent single-message dispatch pattern (`Skill(skill="panther-ivy-plugin:ivy")` then `references/parallel-dispatch.md`).
+Verbatim prompts, dual-context isolation, and the asymmetric 2-of-3 vote rule live in `skills/ivy/references/parallel-dispatch.md` and `.claude/rules/gate-verdicts.md`; the G4 critic template is `skills/ivy/references/critic_prompts/g4_verification.md`. GAP-marker conventions (placement per file type, promotion rules, anti-patterns): `.claude/rules/gap-markers.md`. Dispatch shape: the multi-Agent single-message dispatch pattern (`Skill(skill="panther-ivy-plugin:ivy")` then `references/parallel-dispatch.md`).
 
 ---
 
@@ -82,7 +82,7 @@ Ask via `AskUserQuestion`: "Fix it yourself, or want me to attempt the fix?" Wai
 
 ### Step 6: Update state
 
-Update phase to `"diagnosed"` via `ivy_workflow_state(action="set", workflow="refine", phase="diagnosed", protocol="<protocol>")`.
+Update phase to `"6"` via `ivy_workflow_state(action="set", workflow="refine", phase="6", protocol="<protocol>")`.
 
 ---
 
@@ -106,11 +106,11 @@ Apply the **Situation Briefing** pattern (a structured pre-action context dump):
 Before applying the fix, evaluate the attempt-counter gate:
 
 1. Compute the attempt key as the test file path relative to the protocol directory.
-2. Read the journal (`ivy_workflow_state(action="get_journal", last_n=200)`), walk backward to the most recent `decision{kind: "override_attempt_cap", key: <same>}` entry (`override_idx`), then count `progress{kind: "fix_attempt", key: <same>}` entries after `override_idx`.
+2. Read the journal (`ivy_workflow_state(action="get_journal", last_n=200)`), walk backward to the most recent `progress{kind: "override_attempt_cap", key: <same>}` entry (`override_idx`), then count `progress{kind: "fix_attempt", key: <same>}` entries after `override_idx`.
 3. If `count >= 3`, DO NOT apply the fix. Present via `AskUserQuestion` the 3-option escalation menu:
-   - **Continue anyway** — record an `override_attempt_cap` decision and reset the cap.
+   - **Continue anyway** — append `progress{kind: "override_attempt_cap", key: "<test_file>"}` and reset the cap. (Not a `decision` entry: the closed `decision` schema only allows `summary`/`context`.)
    - **Abandon this file** — record a decision and exit to On Completion.
-   - **Switch workflow** — emit `pending_dispatch(build, ...)` for structural rethink.
+   - **Switch workflow** — end this run and name `build` in `next_dispatch_hint` for a structural rethink.
 4. Otherwise, append the fix-attempt marker and proceed:
    ```
    ivy_workflow_state(
@@ -121,17 +121,17 @@ Before applying the fix, evaluate the attempt-counter gate:
    )
    ```
 
-The cap is 3 attempts per test file, cumulative across sessions until an `override_attempt_cap` decision soft-resets the count. Raise the cap only via the journal-visible decision event.
+The cap is 3 attempts per test file, cumulative across sessions until an `override_attempt_cap` progress event soft-resets the count. Raise the cap only via the journal-visible progress event.
 
 ### Step 2: Apply the fix
 
-Apply the fix indicated by the inline counterexample interpretation. If editing `.ivy` files, invoke `Skill(skill="panther-ivy-plugin:ivy-syntax")` to load language reference guidance before making changes. After the Edit, follow the post-Edit workspace-block recovery pattern documented in `references/workspace-block-recovery.md`.
+Apply the fix indicated by the inline counterexample interpretation. If editing `.ivy` files, invoke `Skill(skill="panther-ivy-plugin:ivy-syntax")` to load language reference guidance before making changes. After the Edit, if it drew an `[ivy-workspace-scope] WARNING`, follow the response documented in `references/workspace-scope-warning.md`.
 
 ### Step 3: Re-verify
 
 Loop back to Phase 3 (recompile). The cycle is: Phase 3 (compile) → Phase 4 (execute) → Phase 6 (diagnose) → Phase 7 (fix) → Phase 3 again.
 
-This loop continues until verification passes, the user decides to stop, or the journal-counted attempt cap fires (3 attempts per test file, cumulative across sessions; soft-reset via the `override_attempt_cap` decision event).
+This loop continues until verification passes, the user decides to stop, or the journal-counted attempt cap fires (3 attempts per test file, cumulative across sessions; soft-reset via the `override_attempt_cap` progress event).
 
 ### On user stopping
 
@@ -139,13 +139,7 @@ Update phase to `"stopped"` and proceed to completion.
 
 ### Knowledge Gate: post-fix
 
-**Knowledge Gate.** Pause for the G6 knowledge-capture vote — the orchestrator dispatches `g-knowledge-critic` ×3 in parallel (asymmetric vote) on whether session learnings are worth persisting (rules, references, feedback memory).
-
-- Reflect on the bug that was diagnosed and fixed — what was non-obvious?
-- Capture the error-to-fix pattern for future sessions.
-- Save session log (observability events + digest).
-- If candidates found, classify and present for user confirmation.
-- Resume workflow after the vote completes.
+**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: the bug that was diagnosed and fixed (what was non-obvious) and the error-to-fix pattern for future sessions. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 ---
 

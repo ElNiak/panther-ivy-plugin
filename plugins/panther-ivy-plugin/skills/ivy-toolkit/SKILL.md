@@ -1,6 +1,6 @@
 ---
 name: ivy-toolkit
-description: "Use when choosing or invoking MCP tools for Ivy operations. Provides the 18-tool ivy-tools catalog plus Serena semantic tools, with parameter matrix, mode map, and selection guide."
+description: "Use when choosing or invoking MCP tools for Ivy operations. Provides the 19-tool ivy-tools catalog plus Serena semantic tools, with parameter matrix, mode map, and selection guide."
 user-invocable: false
 ---
 
@@ -8,7 +8,7 @@ user-invocable: false
 
 **Type:** flexible — adapt principles to context.
 
-**Journal:** read-only knowledge skill. Per `.claude/rules/journaling-contract.md` §1, this skill does NOT write to `.panther-ivy/workflow-journal.yaml`; the orchestrator and the 5 ops-skills are the writer surfaces.
+**Journal:** read-only knowledge skill. Per `.claude/rules/journaling-contract.md` §1, this skill does NOT write to `.panther-ivy/workflow-journal.yaml`; the orchestrator and the 6 ops-skills (scaffold-ops / refine-ops / experiment-ops / review-ops / triage-ops / meta-self-mod-ops) are the writer surfaces.
 
 Single source of truth for Ivy tool operations. All skills and commands reference this skill instead of maintaining their own tool documentation. Three complementary tool systems are available: native Ivy LSP (navigation, diagnostics, go-to-definition), the ivy-tools MCP (verification, compilation, analysis), the Serena MCP (semantic symbol search, rename, refactor, session memory), plus Claude's native tools for file I/O and editing. The standard workflow is Navigate (LSP) → Understand (LSP + MCP) → Edit (Claude) → Verify (MCP).
 
@@ -18,11 +18,11 @@ Single source of truth for Ivy tool operations. All skills and commands referenc
 
 ## Serena MCP
 
-Serena runs as a second MCP server (registered in `.mcp.json` alongside ivy-tools, gated on `PANTHER_IVY_ENABLE_SERENA`). It provides semantic symbol operations that complement Ivy LSP navigation with cross-file refactoring and session memory. Prefer Serena for cross-file refactoring, symbol renaming, or session memory; prefer the ivy-tools MCP for verification / compilation / coverage / RFC lookup. Serena's per-tool inventory (`find_symbol`, `find_referencing_symbols`, `get_symbols_overview`, `rename_symbol`, `replace_symbol_body`, `insert_*_symbol`, `search_for_pattern`, the LSP wrappers, the session-memory tools) is in `references/lsp-coordination.md` and `.mcp.json`.
+Serena runs as a second MCP server (registered in `.mcp.json` alongside ivy-tools, gated on the `enable_serena` plugin option or `PANTHER_IVY_ENABLE_SERENA`, on if either says on). It provides semantic symbol operations that complement Ivy LSP navigation with cross-file refactoring and session memory. Prefer Serena for cross-file refactoring, symbol renaming, or session memory; prefer the ivy-tools MCP for verification / compilation / coverage / RFC lookup. Serena's per-tool inventory (`find_symbol`, `find_referencing_symbols`, `get_symbols_overview`, `rename_symbol`, `replace_symbol_body`, `insert_*_symbol`, `search_for_pattern`, the LSP wrappers, the session-memory tools) is in `references/lsp-coordination.md` and `.mcp.json`.
 
 ## References
 
-- `references/tool-catalog.md` — per-tool reference (parameters, returns, timeout, tier, rendering, errors, when-to-use) for all 18 ivy-tools MCP tools, plus the Quick Tool Reference summary table, the FAST/DEEP mode mapping, and the `ivy_coverage` scoping decision table (`relative_path` / `test_file` / `protocol`).
+- `references/tool-catalog.md` — per-tool reference (parameters, returns, timeout, tier, rendering, errors, when-to-use) for all 19 ivy-tools MCP tools, plus the Quick Tool Reference summary table, the FAST/DEEP mode mapping, and the `ivy_coverage` scoping decision table (what `relative_path` resolves to, and how `protocol` and `scope` compose with it).
 - `references/error-reference.md` — cross-cutting MCP error patterns and recovery procedures.
 - `references/timing-and-concurrency.md` — performance tiers, timeouts, and the concurrency model (semaphores, in-flight dedup).
 - `references/hook-lifecycle.md` — tool invocation pipeline and rendering rules (`render/tool-result.py` post-processing).

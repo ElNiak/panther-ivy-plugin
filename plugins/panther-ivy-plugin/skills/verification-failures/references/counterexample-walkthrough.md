@@ -70,7 +70,7 @@ Use `ivy_model_info` to understand the symbol's definition, or `Grep` to find it
 ### Step 5: View state machine context
 
 ```
-ivy_visualize(view="state_machine", test_file="path/to/test.ivy")
+ivy_visualize(mode="state_machine", relative_path="path/to/test.ivy")
 ```
 
 This shows all states and transitions, helping you spot whether the counterexample trace represents a valid but unguarded path through the state machine.
@@ -78,7 +78,7 @@ This shows all states and transitions, helping you spot whether the counterexamp
 ### Step 6: Check related coverage
 
 ```
-ivy_coverage(mode="gaps", test_file="path/to/test.ivy")
+ivy_coverage(mode="gaps", relative_path="path/to/test.ivy")
 ```
 
 Look for unguarded state variables or orphaned monitors that relate to the failing assertion. The counterexample often exploits a gap that this tool can identify.

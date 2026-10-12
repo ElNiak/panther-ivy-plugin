@@ -1,14 +1,20 @@
 """G6 candidate extraction, hashing, dedup, and per-candidate vote aggregation.
 
-Pure library — no I/O side effects. Called from skills/ivy/SKILL.md Phase 1.5
-G6 detection branch. See docs/superpowers/specs/2026-05-05-g0b-g6-design.md
-for the design contract.
+Pure library — no I/O side effects. Called from ``record/turn-end.py``, which
+counts the batch at each turn end and records it as ``gate_dispatched{g6}``,
+and from skills/ivy/SKILL.md Phase 1.5's G6 branch, which rebuilds the same
+batch from that record's ``since_ts``/``turn_end_ts`` (hook-review ticket 33).
+See docs/superpowers/specs/2026-05-05-g0b-g6-design.md for the design contract.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
+
+# The shared journal-timestamp reader, imported the way gate_handlers does:
+# aware, `Z`-tolerant, and None -- never a raise -- for a non-timestamp.
+from lib.workflow_state.owed_gates import _parse as _parse_ts
 
 _SUMMARY_MAX = 200
 
@@ -30,6 +36,11 @@ def _extract_one(entry: dict) -> dict | None:
         )
         evidence = [payload["key"]] if payload.get("key") else []
     elif etype == "decision":
+        # A classification row records how a prose turn was routed. The loop
+        # writes one on most prose turns, so as a candidate it would refill
+        # the batch after every verdict and keep the knowledge gate owed.
+        if payload.get("kind") == "classification":
+            return None
         summary = payload.get("summary", "")
         evidence = []
     elif etype == "error":
@@ -39,7 +50,16 @@ def _extract_one(entry: dict) -> dict | None:
         # rather than emit a partial cite that would mislead downstream G6 critics.
         file_, line_ = payload.get("file"), payload.get("line")
         evidence = [f"{file_}:{line_}"] if file_ and line_ is not None else []
-    elif etype == "gate_verdict" and payload.get("verdict") == "unsound":
+    elif (
+        etype == "gate_verdict"
+        and payload.get("verdict") == "unsound"
+        # G6's own verdict judges the knowledge batch; it is not a learning.
+        # The window opens at the newest g6 verdict's ts, INCLUSIVELY, so an
+        # unsound g6 verdict ("nothing worth capturing") would otherwise be
+        # the next batch's one fresh candidate and re-arm G6 at every turn
+        # end after it (hook-review ticket 33).
+        and payload.get("gate") != "g6"
+    ):
         patterns = ",".join(payload.get("patterns", []))
         summary = f"{payload.get('gate', '')} unsound: {patterns}"
         evidence = []
@@ -61,20 +81,32 @@ def extract_candidates(
 ) -> list[dict]:
     """Extract G6 candidate records from journal events in [since_ts, until_ts].
 
+    Bounds and row timestamps are compared as instants, never as strings:
+    string order gets ``Z`` against ``+00:00``, differing fraction widths and
+    other offsets wrong (hook-review ticket 44).
+
     Args:
         journal: List of journal event dicts, each with ``ts``, ``type``,
             and ``payload``.
-        since_ts: ISO timestamp lower bound (inclusive).
+        since_ts: ISO timestamp lower bound (inclusive); empty means the
+            window start.
         until_ts: ISO timestamp upper bound (inclusive).
 
     Returns:
         List of candidate dicts with keys ``source_event_type``,
-        ``source_event_ts``, ``summary``, and ``evidence_paths``.
+        ``source_event_ts``, ``summary``, and ``evidence_paths``. Empty when
+        a bound is not a timestamp (``until_ts`` is required): nothing can be
+        placed in such a window. A row whose ``ts`` is not a timestamp cannot
+        be placed either and is skipped, the direction ``owed_gates`` takes.
     """
+    since = _parse_ts(since_ts) if since_ts else None
+    until = _parse_ts(until_ts)
+    if until is None or (since_ts and since is None):
+        return []
     out = []
     for entry in journal:
-        ts = entry.get("ts", "")
-        if ts < since_ts or ts > until_ts:
+        ts = _parse_ts(entry.get("ts"))
+        if ts is None or ts > until or (since is not None and ts < since):
             continue
         cand = _extract_one(entry)
         if cand is None:

@@ -1,37 +1,50 @@
-# Experiment Mode -- Style Overlay
+# Experiment -- Workflow Overlay
 
-## Dimension Overrides
-- **Verbosity**: Diagnostic. Lead with the IUT verdict, then trace observations.
-- **Tone**: Forensic. Cite pcap line numbers, log timestamps, RFC sections.
-- **Structure**: Per-IUT-run sections; numbered observations within each.
+**Overrides Ivy Guided on:** verbosity, tone, structure, the sections a reply must contain, how tool results are presented, and procedure reminders with the workflow's hand-off table. The teaching floor and the citation and formatting rules still hold.
 
-## Mandatory Sections
-- **IUT verdict** -- `NO_VIOLATION_FOUND` / `NON_COMPLIANT` / `TESTER_CRASH` / `IUT_CRASH` per the experiment's `test-results.yaml`.
-- **9-step trace analysis** -- per the canonical recipe: (1) `test-results.yaml` verdict, (2) Ivy log assertion failures, (3) tester stderr, (4) IUT stderr, (5) message-type pcap distribution, (6) compare to expected wire trace, (7) cross-check Ivy log events vs pcap, (8) re-grade against RFC normative text, (9) capture finding via `ivy_workflow_state(append_journal, error)` if NON_COMPLIANT.
-- **Gate verdict** -- present when a G5 gate has fired this turn; see `tool-renderers/ivy_verdict.md`.
-- **Next Steps** -- scoped to experiment actions: re-run with different config, escalate to refine for spec-bug, escalate to review for coverage-gap.
+## Voice
 
-## Tool Presentation
-- `panther run`: progress + verdict line (suppress raw container logs).
-- `ivy_iut_test`: structured per the post-experiment 9-step recipe.
-- pcap analysis: tabulate by message type with counts.
+Forensic. Lead with the IUT verdict, then the trace observations, numbered, citing pcap line
+numbers, log timestamps and RFC sections. Give one section per IUT run.
 
-## Phase Modifiers
+## Mandatory sections
 
-### setup
-- Show experiment-config target and IUT name.
-- Confirm container build status.
+- **IUT verdict** -- `NO_VIOLATION_FOUND` / `NON_COMPLIANT` / `TESTER_CRASH` / `IUT_CRASH`, from the
+  run's `test-results.yaml`.
+- **Trace analysis** -- the steps of `skills/experiment-ops/references/iut-output-analysis.md`, in its
+  order; that file is the one recipe.
+- **Gate verdict** -- when the G5 gate reported this turn: gate, verdict and vote on one line; on
+  UNSOUND, each cited pattern as `#NN at spec-file:line -- reason`; on ABSTAIN, name the trace
+  dimension that could not be attributed, and never call the run clean.
 
-### run
-- Stream `panther run` progress; suppress raw container logs.
-- On verdict: emit single-line summary.
+## Tool-result presentation
 
-### analyze
-- Override verbosity to detailed; explain root cause hypothesis.
-- Include pcap line excerpts (3-5 lines around the deviation).
-- Cite the RFC section the deviation maps to.
+- `ivy_iut_test`: structured by the trace-analysis steps above. On a `FAIL` verdict line, add:
+  "Analyse the trace before concluding the model is wrong." A conformance verdict belongs to the
+  model-and-implementation pair, not to the model alone: a locally verified model can still fail
+  against a running implementation.
+- `panther run`: progress plus the verdict line; suppress raw container logs.
+- pcap analysis: a table by message type, with counts.
 
-### handoff
-- On `spec-bug`: emit `pending_dispatch` to refine.
-- On `coverage-gap`: emit `pending_dispatch` to review.
-- On `NO_VIOLATION_FOUND`: workflow complete; emit terminal-state line.
+## Procedure reminders
+
+- On NON_COMPLIANT, record the finding in the journal before handing off.
+
+## Hand-off table
+
+The loop decides; this table informs.
+
+| Outcome | The loop dispatches | Why |
+|---|---|---|
+| NON_COMPLIANT, attributed to the spec or the tester | ivy-refiner-agent | a model defect is refine work |
+| PASS, the user wants coverage or quality reviewed | ivy-reviewer-agent | coverage verdicts need their own tools |
+| NO_VIOLATION_FOUND | nobody | the experiment is complete |
+
+## Specialist sections
+
+How each specialist's return is shown in this workflow. When a specialist has been dispatched in this workflow, the hook tags its heading as the active specialist; apply that section to the return you are presenting.
+
+### When ivy-experimenter-agent returns
+
+Show the IUT verdict first, then its trace observations, with the artifact paths it cites (run
+outputs, pcap, logs) as the evidence list.

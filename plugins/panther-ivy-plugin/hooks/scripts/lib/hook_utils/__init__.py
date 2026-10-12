@@ -1,46 +1,104 @@
 """hook_utils package — re-exports the full public API.
 
 Split layout:
+  agent_identity.py — what kind of agent a hook event is about
   io.py       — stdin parsing, emit_hook_output, emit_noop, emit_dedup
   session.py  — session-ID resolution, activity flag, MCP health state
-  workspace.py — workspace-root resolution, workspace state I/O
+  workspace.py — workspace state I/O, log-dir resolution
+
+The workspace root itself is resolved by the leaf module
+``lib.workspace_root``; ``launcher_workspace_root``, the launcher's rule
+every hook takes its root by, is re-exported here so hook scripts keep a
+single import site. ``plugin_flag`` (a boolean
+plugin option and its environment-variable twin) and ``plugin_string``
+(a string option, its variable first) come from the leaf module
+``lib.plugin_option`` the same way.
 """
 
+from lib.plugin_option import plugin_flag, plugin_string
+from lib.workspace_root import launcher_workspace_root
+
+from .agent_identity import (
+    AUDITORS,
+    CRITICS,
+    DEFAULT_AGENT_TYPE,
+    GATED_SPECIALISTS,
+    META_AGENTS,
+    PLUGIN_PREFIX,
+    SPECIALISTS,
+    AgentIdentity,
+    classify_type,
+    resolve_agent,
+    resolve_agent_type,
+    short_name,
+)
+from .dispatch_registry import lookup_dispatch, record_dispatch
 from .io import (
     MAX_CONSECUTIVE_MCP_FAILURES,
     VALID_EVENT_NAMES,
     _EVENTS_WITH_HOOK_SPECIFIC_OUTPUT,
-    _hook_dedup_cache_path,
     drain_warnings,
     emit_dedup,
     emit_hook_output,
     emit_noop,
+    has_emitted,
+    is_ivy_tool,
+    payload_agent,
     push_warning,
     read_stdin,
+    run_hook_main,
+    set_outcome_detail,
+    split_tool_name,
+    unwrap_tool_response,
+)
+from .tool_params import TOOL_PARAMS, suggest_parameter, unknown_parameters
+from .unfinished import (
+    Reconcile,
+    Unfinished,
+    budgets,
+    model_notice,
+    reconcile,
+    user_lines,
 )
 from .session import (
-    _MCP_HEALTH_STATE_TTL,
-    _session_activity_path,
-    file_contains,
-    get_mcp_health_state_path,
-    is_pid_alive,
+    PsDeadline,
+    bump_mcp_failures,
     is_session_active,
+    log_owner_state,
+    pid_state,
+    pid_state_within,
     mark_session_activity,
-    read_mcp_health_state,
+    mcp_failure_count,
     read_pid_file,
+    reset_mcp_failures,
     resolve_session_id,
-    resolve_sessions_dir,
-    write_mcp_health_state,
 )
 from .workspace import (
-    get_workspace_root,
-    read_active_workspace,
-    resolve_active_group_for_hook,
+    SessionSelection,
+    declare_session_end,
     resolve_log_dir,
-    resolve_workspace_state_path,
+    selection_file_path,
+    session_root,
+    session_selection,
 )
 
 __all__ = [
+    # agent_identity
+    "AUDITORS",
+    "AgentIdentity",
+    "CRITICS",
+    "DEFAULT_AGENT_TYPE",
+    "GATED_SPECIALISTS",
+    "META_AGENTS",
+    "PLUGIN_PREFIX",
+    "SPECIALISTS",
+    "classify_type",
+    "resolve_agent",
+    "resolve_agent_type",
+    "short_name",
+    # dispatch_registry
+    "lookup_dispatch",
+    "record_dispatch",
     # io
     "MAX_CONSECUTIVE_MCP_FAILURES",
     "VALID_EVENT_NAMES",
@@ -48,22 +106,47 @@ __all__ = [
     "emit_dedup",
     "emit_hook_output",
     "emit_noop",
+    "has_emitted",
+    "is_ivy_tool",
+    "payload_agent",
     "push_warning",
     "read_stdin",
+    "run_hook_main",
+    "set_outcome_detail",
+    "split_tool_name",
+    "unwrap_tool_response",
     # session
-    "file_contains",
-    "is_pid_alive",
+    "PsDeadline",
+    "bump_mcp_failures",
+    "log_owner_state",
     "is_session_active",
+    "pid_state",
+    "pid_state_within",
     "mark_session_activity",
-    "read_mcp_health_state",
+    "mcp_failure_count",
     "read_pid_file",
+    "reset_mcp_failures",
     "resolve_session_id",
-    "resolve_sessions_dir",
-    "write_mcp_health_state",
+    # tool_params
+    "TOOL_PARAMS",
+    "suggest_parameter",
+    "unknown_parameters",
+    # unfinished
+    "Reconcile",
+    "Unfinished",
+    "budgets",
+    "model_notice",
+    "reconcile",
+    "user_lines",
+    # plugin_option
+    "plugin_flag",
+    "plugin_string",
     # workspace
-    "get_workspace_root",
-    "read_active_workspace",
-    "resolve_active_group_for_hook",
+    "SessionSelection",
+    "declare_session_end",
+    "launcher_workspace_root",
     "resolve_log_dir",
-    "resolve_workspace_state_path",
+    "selection_file_path",
+    "session_root",
+    "session_selection",
 ]

@@ -1,6 +1,13 @@
 ---
 description: "Failure-recovery contract for specialist agent dispatch (timeout, context exhaustion, partial output, malformed output, tool-not-found, explicit error). Also publishes the canonical <dispatch-context> schema that all specialist agents must implement."
-# Loaded on demand by name from workflow skills; not auto-injected on file edits.
+paths:
+  - "hooks/**"
+  - "agents/**"
+# The old comment here claimed this rule was "not auto-injected". Measured 2026-09-09: with no
+# `paths:` key it auto-loaded on the first Read of ANY plugin file, all 1,878 words of it.
+# The runtime half now ships as a card from hooks/scripts/record/agent-dispatch.py on
+# PreToolUse:Agent -- edit the card and the "Failure recovery" section below together, or they
+# drift. What stays here is the maintainer reference and the <dispatch-context> schema.
 ---
 
 # Agent Dispatch — Failure Recovery
@@ -13,6 +20,12 @@ Every specialist agent (`ivy-refiner-agent`, `ivy-experimenter-agent`, `ivy-buil
 <!-- Canonical <dispatch-context> schema. Every specialist agent must include this block. -->
 <dispatch-context>
   <!-- REQUIRED by all specialists -->
+  <!-- target_files takes concrete paths when the request names them, and an unresolved scope
+       when it does not: "The QUIC index-rebuild parse errors -- locate the affected files" is
+       as complete a value as the path list below. Reading the example as the required shape is
+       what makes a dispatch wait on an investigation the orchestrator should not be doing; see
+       the semantics table under this block. `agents/ivy-triage-agent.md` already ships a
+       scope-shaped value here. -->
   <field name="target_files" required="true"
          example="Focus on bgp_connection.ivy and bgp_frame.ivy"/>
   <field name="workspace" required="true"
@@ -58,7 +71,7 @@ Field semantics:
 
 | Field | Required by | Notes |
 |-------|-------------|-------|
-| `target_files` | all specialists | Files or directories the agent should focus on |
+| `target_files` | all specialists | Files or directories the agent should focus on, **or an unresolved scope the specialist can resolve for itself** — "the QUIC index-rebuild parse errors" is a complete value. Concrete paths are not required and must not be gone looking for: locating them is the specialist's first task, in its own context window with its own tools. Requiring them here is what turns a correctly routed request into an orchestrator-side investigation that never dispatches, which `skills/ivy/SKILL.md` § Dispatch decision forbids in prose but this field silently demanded. |
 | `workspace` | all specialists | Active Ivy workspace name, obtained via `ivy_workspace(action="get")` |
 | `phase_context` | all specialists | Dispatching workflow and phase (e.g., "refine Phase 4 — diagnosis") |
 | `prior_findings` | all specialists (optional) | Findings from a preceding gate or phase that the agent should prioritize |
@@ -80,6 +93,22 @@ This schema enforces the rule from `feedback_agent_orchestrator_three_layer_spli
 
 The orchestrator (`skills/ivy/SKILL.md`) and the six ops-skills (scaffold, refine, experiment, review, triage, meta-self-mod) dispatch specialist agents (`ivy-refiner-agent`, `ivy-experimenter-agent`, `ivy-builder-agent`, `ivy-reviewer-agent`, `ivy-triage-agent`, `ivy-meta-agent`) and generic `Explore` agents for Multi-Perspective Exploration (MPE). The orchestrator additionally fans out the three gate critics (`g-plan-critic`, `g-fidelity-critic`, `g-knowledge-critic`) at G0 / G0b / G6. This rule codifies the failure-recovery contract so callers do not have to guess what to do on timeout, context exhaustion, malformed output, or tool-not-found.
 
+### The named-dispatch trap (execution-debt row 9)
+
+**Dispatch plugin specialists UNNAMED — by `subagent_type` alone.** An `Agent(name=…)` dispatch
+creates a *teammate*, and a teammate inherits the agent's `tools` list but **not** its `mcpServers`.
+The specialist therefore starts with every `ivy_*` MCP tool absent, and the failure presents as a
+dead MCP server rather than as a malformed dispatch — so triage is pointed at infrastructure that is
+working fine.
+
+This is also why `lib/hook_utils/dispatch_registry.py` exists: a named dispatch reaches SubagentStart
+with the *name* in `agent_type` and the specialist type absent from the payload entirely, so the
+journaling-contract injection cannot identify it either (see §9's `Agent(name=...)` failure mode,
+which is an absence, not a stub).
+
+The operative copy of this rule is in `skills/ivy/SKILL.md` § "Dispatch decision", because that is
+where dispatch happens and this file's `paths:` glob fires only on a Read.
+
 ### Canonical failure modes
 
 1. **Timeout** — the agent did not return within the per-tier budget (see "Per-tier timeout defaults" below).
@@ -91,29 +120,29 @@ The orchestrator (`skills/ivy/SKILL.md`) and the six ops-skills (scaffold, refin
 
 ### Canonical recovery pattern
 
-1. **Before dispatch**: append a structured `progress` journal entry:
-   ```
-   ivy_workflow_state(
-     action="append_journal",
-     protocol="<protocol>",
-     event_type="progress",
-     state='{"kind": "agent_dispatch_start", "agent": "<name>", "workflow": "<workflow>", "phase": "<phase>"}'
-   )
-   ```
+1. **Dispatch telemetry is hook-enforced, not appended by the caller.** `hooks/scripts/record/agent-dispatch.py` fires on PreToolUse (matcher `Agent`) and SubagentStop and appends `progress{kind: "agent_dispatch_start", agent: "<name>", workflow: "<workflow>", phase: "<phase>"}` / `progress{kind: "agent_dispatch_complete", ...}` automatically, for the six specialist agents (`ivy-refiner-agent`, `ivy-experimenter-agent`, `ivy-builder-agent`, `ivy-reviewer-agent`, `ivy-triage-agent`, `ivy-meta-agent`), whenever a workflow is active. Do not append `agent_dispatch_start` manually — the caller-side instruction this replaced fired 6 times across a ~2.5 GB session corpus (a request to a language model competes with everything else in context; a hook fires every time).
+
+   The start event is PreToolUse, not SubagentStart, because only the tool-level event carries `tool_input.subagent_type`. An `Agent(name=..., subagent_type=...)` dispatch reaches SubagentStart with the *name* in `agent_type` and the specialist type absent from the payload entirely (`lib/hook_utils/agent_identity.py`), so such dispatches were journalled as "not a plugin specialist" until 2026-09-07. `lib/hook_utils/dispatch_registry.py` closes the gap: PreToolUse records `name -> subagent_type` under the session id, and SubagentStop (plus `journaling/contract-inject.py`) recovers the type by name. A missing registry entry degrades to the prior behaviour rather than failing the dispatch — and be precise about what that behaviour is, because it is easy to over-read: `contract-inject.py` emits an **`[ivy-journal] ERROR ... contract NOT injected`** message and injects **no contract and no stub**. It does not fall back to the critic stub. Neither does the *prefixed but unrecognised* agent name, a different branch that got the critic stub as a "fail-safe" until 2026-09-23: it now emits `[ivy-journal] ERROR: unknown panther-ivy-plugin agent <name>; contract NOT injected` and injects nothing either (hook-review ticket 27's R3, landed by ticket 42). So a specialist dispatched by name with no registry entry runs without the journaling contract, and the only sign is that ERROR line. Expect an absence, not a stub.
+
+   Critics (`g-*-critic`) are **not** recorded by this hook. Their fan-out is already journalled as `gate_dispatched` by `posttooluse/gates/run-gate.py`, and `record/return-shape.py` (`PostToolUse:Agent`) tallies their returns and writes the single `gate_verdict` (contract §1, §6.2); until 2026-09-23 this sentence assigned that verdict to the orchestrator. Generic agents (`Explore`, `general-purpose`, `Plan`) are not recorded either.
+
+   `agent_dispatch_complete` is written only when a workflow is still active at `SubagentStop` time. A specialist that owns and finishes its own workflow typically has its ops-skill clear the active-workflow flag (per the Terminal HARD-GATE in `journaling-contract.md` §5) *before* `SubagentStop` fires, so `WorkflowContext.current()` returns `None` and the hook no-ops instead of writing the completion event. Do not expect a matched `agent_dispatch_start` / `agent_dispatch_complete` pair for every dispatch — a start with no paired complete is normal, by design, not a bug.
 
 2. **Dispatch** with a per-tier timeout. Sonnet agents get 90 s by default; Opus agents get 180 s. Per-agent Failure Modes sections may override.
 
-3. **On failure**: append an `agent_dispatch_failure` progress entry with the classified reason:
+3. **On failure**: append an `agent_dispatch_failure` progress entry with the classified reason. This step stays caller-written — `SubagentStop` cannot always tell *why* an agent failed (timeout vs. malformed output vs. explicit error look identical from the hook's vantage point), so the hook records only what it observes (that the agent completed) and leaves failure classification to the dispatching caller:
    ```
    progress{kind: "agent_dispatch_failure", agent: "<name>", reason: "timeout" | "context_exhaustion" | "partial" | "malformed" | "tool_not_found" | "explicit_error"}
    ```
 
-4. **Auto-retry once** if the failure is transient (`timeout`, `context_exhaustion`, `partial`, `malformed`). Append `progress{kind: "agent_dispatch_retry", agent: "<name>"}` before the retry. Do NOT auto-retry for `tool_not_found` or `explicit_error` — those need user input. Per-agent Failure Modes sections may narrow the transient set (e.g., `ivy-reviewer-agent` disables auto-retry on `context_exhaustion` — prefer partial output rather than re-dispatch given the Opus-tier budget).
+4. **Auto-retry once** if the failure is transient (`timeout`, `context_exhaustion`, `partial`, `malformed`). Do NOT auto-retry for `tool_not_found` or `explicit_error` — those need user input. Per-agent Failure Modes sections may narrow the transient set (e.g., `ivy-reviewer-agent` disables auto-retry on `context_exhaustion` — prefer partial output rather than re-dispatch given the Opus-tier budget). The retry itself is not journalled: `agent_dispatch_retry` was documented here as caller-written on this step, but grepping every ops-skill (2026-09-05) found zero producers — no skill actually appends it. Removed rather than kept as an aspirational, unproduced kind (per `feedback_no_backward_compat_shims`'s sibling principle: don't document what nothing writes).
+
+   **Gate critics are never retried one at a time.** A critic in a gate fan-out that errors, does not complete, returns malformed output or returns nothing has already cast its vote: `record/return-shape.py` tallies its reply as `UNREADABLE`, which counts as ABSTAIN, and the gate closes on the third return. A retry of that one critic would be a fourth vote. The recovery for a fan-out is its gate's ABSTAIN routing — re-dispatch all three, within the gate's cycle cap — never this step (hook-review ticket 27's R4, landed by ticket 42, 2026-09-23; `skills/ivy/references/parallel-dispatch.md` § "Failure recovery").
 
 5. **If retry also fails** (or was skipped), present `AskUserQuestion` with three options:
    - **Retry manually** — user re-dispatches after intervention (e.g., trimming scope, fixing the prompt, restarting tools).
    - **Skip this agent** — proceed with sibling-agent output if any. Append `decision{summary: "Skip agent <name> after dispatch failure", context: "<why>"}`.
-   - **Abandon workflow phase** — clear the active-workflow flag (no `pending_dispatch`; the orchestrator's next-turn cold-start branch re-classifies user intent). Append `decision{summary: "Abandon <workflow> phase after agent dispatch failure", context: "<why>"}` so the journal preserves the causal chain.
+   - **Abandon workflow phase** — clear the active-workflow flag with `ivy_workflow_state(action="clear", protocol="<protocol>", outcome="abandoned", detail="agent <name> dispatch failure: <why>")` (the orchestrator's next-turn cold-start branch re-classifies user intent). Append `decision{summary: "Abandon <workflow> phase after agent dispatch failure", context: "<why>"}` so the journal preserves the causal chain — the `workflow_ended {abandoned}` the clear writes says *that* the workflow ended, the `decision` says why in full.
 
 ### Per-tier timeout defaults
 
@@ -133,9 +162,10 @@ Claude Code's `Agent` tool does not expose a hard wall-clock timeout. The "timeo
 A concrete sequence of journal events showing the recovery pattern in flight, so the abstract steps above have a recognisable shape.
 
 ```text
-ivy_workflow_state(append_journal, progress,
-  '{"kind":"agent_dispatch_start","agent":"ivy-refiner-agent",
-    "workflow":"refine","phase":"diagnose"}')
+[PreToolUse:Agent fires -> hooks/scripts/record/agent-dispatch.py appends
+  progress{kind:"agent_dispatch_start", agent:"ivy-refiner-agent",
+           workflow:"refine", phase:"4"}
+  automatically -- the caller does not append this]
 
 Agent.ivy-refiner-agent(<dispatch-context>…</dispatch-context>)   # 180 s budget (Opus)
 [no return at 185 s — caller patience exceeded]
@@ -143,18 +173,15 @@ Agent.ivy-refiner-agent(<dispatch-context>…</dispatch-context>)   # 180 s budg
 ivy_workflow_state(append_journal, progress,
   '{"kind":"agent_dispatch_failure","agent":"ivy-refiner-agent",
     "reason":"timeout"}')
-ivy_workflow_state(append_journal, progress,
-  '{"kind":"agent_dispatch_retry","agent":"ivy-refiner-agent"}')
 
-Agent.ivy-refiner-agent(...)   # retry; returns at 124 s with diagnosis.
+Agent.ivy-refiner-agent(...)   # retry (not itself journalled); returns at 124 s with diagnosis.
 
 → continue refine Phase 6 with the diagnosis.
 ```
 
-If the retry also fails, the workflow falls through to `AskUserQuestion(retry-manually | skip | abandon)`. The "abandon" branch clears the active-workflow flag without emitting a `pending_dispatch` and appends a `decision{summary: "Abandon refine diagnose after agent dispatch failure"}`; the orchestrator's next-turn cold-start branch re-classifies user intent.
+If the retry also fails, the workflow falls through to `AskUserQuestion(retry-manually | skip | abandon)`. The "abandon" branch clears the active-workflow flag and appends a `decision{summary: "Abandon refine diagnose after agent dispatch failure"}`; the orchestrator's next-turn cold-start branch re-classifies user intent.
 
 ### Relationship to other rules
 
-- **Cluster 1** (`pending_dispatch` journal event): the abandonment path no longer emits `pending_dispatch` (the orchestrator absorbed the navigate role); instead it appends a `decision` entry naming the abandoned phase, so the causal chain stays visible in the journal.
-- **Cluster 7** (structured `progress` events): `agent_dispatch_start` / `agent_dispatch_failure` / `agent_dispatch_retry` reuse the cluster-7 `progress` payload schema (`{kind, ...}`), so `/nct-observability` surfaces them natively alongside `fix_attempt` and `compile_attempt` counters.
+- **Cluster 7** (structured `progress` events): `agent_dispatch_start` / `agent_dispatch_complete` / `agent_dispatch_failure` reuse the cluster-7 `progress` payload schema (`{kind, ...}`), so they stay greppable in the journal alongside `fix_attempt` and `compile_attempt` counters. `agent_dispatch_complete` is frequently absent even on success — see the note under point 1 above.
 - **Cluster 12** (`mcp-tool-reliability.md`): an analogous pattern covers MCP tool call failures. The two rules overlap at the `tool_not_found` failure mode — if an agent's failure is traceable to its MCP tool, the MCP-tool-reliability retry-via-ToolSearch step may precede the agent-dispatch retry.

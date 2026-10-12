@@ -46,7 +46,7 @@ or (when target is omitted for action='set'):
 
 **Recovery:**
 1. Call `ivy_workspace(action="list")` to see available groups (e.g. `"quic"`, `"bgp"`).
-2. Use the exact group name from that list in a subsequent `ivy_workspace(action="set", target="<group>")` call.
+2. Use the exact group name from that list in a subsequent `ivy_workspace(action="set", group="<group>")` call.
 3. To set scope to a specific test file, pass an `.ivy` file path as `target` instead of a group name.
 4. If no groups are listed at all, the workspace configuration has not been loaded — restart the MCP server with a valid workspace config file.
 
@@ -104,24 +104,18 @@ or for search:
   "raw_output": "..."
 }
 ```
-or (compiler not available):
+or (Ivy not importable by the server's interpreter):
 ```json
-{ "success": false, "message": "ivyc CLI not found on PATH and no Docker image configured. ..." }
-```
-or (Docker setup failure):
-```json
-{ "success": false, "message": "Docker setup failed (exit <code>)", "raw_output": "..." }
+{ "success": false, "message": "ivy.ivy_to_cpp is not importable by this server's interpreter ({sys.executable}). ivy_compile runs Ivy in that interpreter, so Ivy must be installed into it.", "outcome": { "status": "ERROR", "reason": "environment_missing", ... } }
 ```
 
 **Tools:** ivy_compile
 
-**Cause:** The Ivy source file contains syntax or semantic errors that prevent compilation, the `ivyc` CLI is not available on `PATH`, or the Docker executor failed during setup.
+**Cause:** The Ivy source file contains syntax or semantic errors that prevent compilation, or `ivy.ivy_to_cpp` (the module behind `ivyc`) is not importable by the MCP server's own interpreter. `ivy_compile` always compiles in that interpreter.
 
 **Recovery:**
-1. If `ivyc` is missing: run `ivy_verify` first — it also checks availability via `ivy_check`. Both tools require Ivy to be installed, typically inside a Docker container built by PANTHER. Run `panther run` with a config to build the Docker environment.
-2. If Docker setup failed: check the `raw_output` field for the exit code and stderr. Common causes are missing base images or Docker daemon not running.
-3. If compilation failed with diagnostics: read the `diagnostics` array. Each entry has `file`, `line`, and `message`. Fix errors starting from the first (errors cascade). Use `ivy_diagnostics(mode="structural")` for a faster structural pre-check before recompiling.
-4. If the result includes `"fallback": "subprocess"` with a `fallback_reason`, Docker failed and compilation fell back to native subprocess — check `fallback_reason` for the Docker error.
+1. If `ivy.ivy_to_cpp` is not importable (ERROR `environment_missing`): Ivy is not installed into the interpreter the MCP server runs in. PATH is not consulted, so an `ivyc` that works in your shell proves nothing about the server. Install Ivy into that interpreter, or start the server from the venv that has it. `ivy_verify` and `ivy_model_info` make the same check for `ivy.ivy_check` and `ivy.ivy_show`, and the `cli_tools` booleans of `ivy_status(mode="capabilities")` report all three.
+2. If compilation failed with diagnostics: read the `diagnostics` array. Each entry has `file`, `line`, and `message`. Fix errors starting from the first (errors cascade). Use `ivy_diagnostics(mode="structural")` for a faster structural pre-check before recompiling.
 
 ---
 
@@ -147,7 +141,7 @@ The `counterexample_trace` field contains a formatted event trace when `ivy_chec
 2. Identify the failing assertion: the last event in the trace that triggers a `require`/`ensure`/`invariant` check.
 3. Use `ivy_diagnostics` to cross-check the same file for structural issues that might indicate a mis-scoped assumption.
 4. To see the full counterexample object, call `ivy_verify` again with `compact=false`.
-5. To see raw `ivy_check` output, call `ivy_verify` with `compact=false` and read `raw_output`.
+5. To see the raw `ivy_check` output, read the file `full_output` names: it holds the whole output whenever the result leaves `raw_output` out or cuts it.
 6. If the violation is in a `require` on an exported action, the requirement is treated as an assumption about the environment — check whether the environment can actually violate it (see ivy_test_compilation rules in project memory).
 
 ---
@@ -165,13 +159,13 @@ or (concurrency slot timeout):
 
 **Tools:** Any tool (enforced by the `safe_tool` decorator)
 
-**Cause:** The tool exceeded its configured timeout (`_TOOL_TIMEOUTS` in `tools/__init__.py`) or waited too long for a concurrency semaphore slot. Blocking tools (ivy_verify: 600s, ivy_compile: 360s, ivy_index: 300s, ivy_iut_test: 180s) are most common. The concurrency slot timeout is 50% of the tool's full timeout.
+**Cause:** The tool exceeded its budget (`TOOL_TIMEOUTS` in the engine's `mcp/tool_budgets.py`, stretched by the tool budget scale) or waited too long for a concurrency semaphore slot. Blocking tools (ivy_verify: 900s, ivy_compile: 360s, ivy_index: 300s, ivy_iut_test: 360s) are most common. The concurrency slot timeout is 50% of the tool's full timeout.
 
 **Recovery:**
 1. For ivy_verify: pass a higher `timeout` parameter (e.g. `timeout=300.0`). The safe_tool decorator uses `max(base_timeout, user_timeout + 30)` to extend the outer wrapper.
 2. For concurrency slot timeouts ("queued too long"): other tools may be blocking slots. Check `ivy_status(mode="health")` for in-flight tool counts. Avoid dispatching 4+ blocking tools in parallel.
 3. Override timeouts via environment variables: `IVY_LSP_TOOL_TIMEOUT_<TOOL_NAME_UPPER>=<seconds>` (e.g. `IVY_LSP_TOOL_TIMEOUT_IVY_VERIFY=900`).
-4. Use `IVY_LSP_TOOL_TIMEOUT_SCALE` for a global multiplier (e.g. `IVY_LSP_TOOL_TIMEOUT_SCALE=2.0` doubles all timeouts).
+4. To stretch every tool's budget together, the user sets the plugin option `tool_timeout_scale` (`/plugin`; from 1 to 10, e.g. 2 doubles them), or the `tool_timeout_scale` key in the workspace's `.ivy-lsp.yaml`, which decides only while the option is at its default, 1. Either applies at each server's next start. `IVY_LSP_TOOL_TIMEOUT_SCALE` set in a Bash command never reaches a running server.
 5. For ivy_verify on complex models: use `isolate=<name>` to verify one isolate at a time rather than the whole model.
 
 ---

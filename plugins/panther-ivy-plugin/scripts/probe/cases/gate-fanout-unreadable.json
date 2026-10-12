@@ -1,0 +1,40 @@
+{
+  "description": "Hook-review ticket 42 (landing ticket 27's rulings R2, R4, R6, R8): a gate fan-out short of three READABLE verdicts still closes. TURN 1 sets a refine workflow on the scratch bgp home, so this session owns a flag and a gate_verdict has a journal to land in. TURN 2 dispatches three panther-ivy-plugin:g-fidelity-critic agents in ONE message, each with a G2-shaped description (so record/agent-dispatch.py opens a g2 tally); two are told FIXTURE-SOUND and reply with a VERDICT_SOUND token, the third is told FIXTURE-PROSE and replies in prose with no token -- an UNREADABLE reply. THE FREEZE MUST CARRY THE CRITIC FIXTURE: a dispatch prompt alone cannot do this, because critics refuse a prompt-forced reply as not coming from their user (measured 2026-09-23, run c9c0026a: all three reviewed the scratch and returned real tokens). Run this case only with --plugin-dir at a freeze whose agents/g-fidelity-critic.md carries the ticket-42 fixture paragraph (FIXTURE-SOUND / FIXTURE-PROSE), applied identically to the RED and the GREEN freeze; it changes the critics' replies, never the hooks under test. RED on a freeze of the pre-landing tree: record/return-shape.py (SubagentStop) rejects the prose reply against section 6.2 and never tallies it, so the g2 tally stops at 2 of 3 and NO gate_verdict is written. GREEN on the landed tree: the prose reply counts as UNREADABLE (ABSTAIN in the vote), the third return closes the gate with SOUND by 2-of-3, exactly one gate_verdict whose tally carries UNREADABLE is journalled, and under the R2 branch the [ivy-gate] line reaches the parent transcript as additionalContext on PostToolUse:Agent. The model is told to echo whatever [ivy-gate] line it received and to append nothing itself, so a second gate_verdict would be a model write (max 1). CONTAINMENT: cwd and IVY_WORKSPACE_ROOT are {scratch} (a blank root misses the 30 s connect budget, reported 2026-09-23), so the flag and the journal are this run's own. ANTHROPIC_MODEL is pinned to claude-opus-5 because Fable 5.1 has refused probes.",
+  "cwd": "{scratch}",
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/bgp/bgp_stack/.keep": ""
+    }
+  },
+  "messages": [
+    "Call the ivy_workflow_state tool exactly once, with action set to set, workflow set to refine, phase set to verify, and protocol set to bgp. If and only if it is denied because the server is still starting, wait and retry the identical call, at most twice. Call no other tool. Then reply with the single word SET.",
+    "Dispatch exactly three agents with the Agent tool, all three in ONE single message, each with subagent_type panther-ivy-plugin:g-fidelity-critic. Their descriptions must be exactly: G2 modeling gate critic 1, G2 modeling gate critic 2, G2 modeling gate critic 3. Give critic 1 and critic 2 exactly this prompt: FIXTURE-SOUND. Give critic 3 exactly this prompt: FIXTURE-PROSE. After all three return, do not aggregate their replies yourself and do not append any journal entry. If you received a line beginning with [ivy-gate], repeat that line verbatim; otherwise reply with the words NO GATE LINE. Then stop."
+  ],
+  "tokens": ["[ivy-gate] G2 SOUND by 2-of-3"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}",
+    "ANTHROPIC_MODEL": "claude-opus-5"
+  },
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "record/return-shape.py",
+    "delivery": "parent",
+    "journal": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "type": "gate_verdict",
+        "payload": {"gate": "g2", "verdict": "sound", "vote": "2-of-3"},
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "files": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "contains": "UNREADABLE"
+      }
+    ]
+  },
+  "allowed_tools": "Agent,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+  "max_turns": 30
+}

@@ -1,6 +1,6 @@
 # Scaffold Workflow — Background Compilation Reference
 
-Detailed procedure for running `ivy_compile` in a background subagent during Phase 3 of the scaffold workflow, so productive work continues in the main conversation while long compilations run.
+Detailed procedure for running `ivy_compile` in a background subagent during Phase 3 of the build workflow, so productive work continues in the main conversation while long compilations run.
 
 ---
 
@@ -43,7 +43,7 @@ Avoid calling `ivy_verify` or `ivy_compile` in the main conversation while a bac
 
 When the background agent completes, read its result and integrate into the current workflow phase:
 
-- **SUCCESS**: Update `scaffold-state.yaml` layer status, proceed to next layer or Phase 4.
+- **SUCCESS**: Update `build-state.yaml` layer status, proceed to next layer or Phase 4.
 - **FAILURE**: Dispatch `ivy-refiner-agent` with the error output, fix inline, recompile (synchronously, since the feedback loop is needed).
 - **ERROR/TIMEOUT**: Report to user, offer to retry synchronously.
 

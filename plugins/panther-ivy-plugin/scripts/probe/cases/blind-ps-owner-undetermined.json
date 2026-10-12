@@ -1,0 +1,58 @@
+{
+  "description": "Hook-to-tool contract ticket 24, acceptance for ticket 23's reader rules under a BLIND ps: a log owner ps cannot see is *undetermined*, and each reader says what it does with it. A real, scratch-contained ivy-tools server (IVY_LSP_LOG_DIR / IVY_LSP_PID_DIR / IVY_MCP_LOG_PATH / IVY_MCP_PORT_GLOB / IVY_WORKSPACE_ROOT / PANTHER_IVY_STATUSLINE_CACHE_ROOT all in scratch, as indexing-ready-cold-start) starts with the REAL ps, so SessionStart is ordinary. Turn 1 is a harmless READY; the ARM line then makes the seeded {scratch}/bin/ps (a `sleep 10`, first on PATH) executable, so every later pid_state call times out at 2 s and answers `unknown`. Turn 2 calls ivy_workspace: mcp/indexing-ready.py must TRUST the MCP log (ruling 2) and allow on its model-ready line ([ivy-ready] MCP semantic model pre-warmed), and mcp/health.py takes its undetermined-liveness path. Turn 3 is /clear, which re-fires SessionStart with source `clear` -- the one source after arming where mcp/indexing-wait.py runs -- and the wait must report `MCP server ready (log owner undetermined)` (ruling 3); every SessionStart hook meets the blind ps there, so that turn is slow by design. Turn 4 calls ivy_workspace once more. Headless -p DOES honour /clear (measured, result_note), but the post-clear lines land in a SECOND session's transcript that the scorer does not read, so the scored expectation is health.py's `liveness undetermined for` advisory in the FIRST session, and rulings 2 and 3 are read by hand: debug.txt must carry `[ivy-ready] MCP semantic model pre-warmed` (indexing-ready trusted the undetermined owner; the pre-24 code said `MCP server status uncertain`), and the post-clear transcript `MCP server ready (log owner undetermined)`. STATUSLINE REPAIR TICKET 20 (2026-10-03): the readiness hooks read only this session's own logs and PID files, so IVY_MCP_LOG_PATH / IVY_LSP_LOG_PATH were dropped from this case (no reader follows them); IVY_LSP_RUNTIME_DIR replaces IVY_MCP_PORT_GLOB -- the engine's own runtime directory, where this workspace's port file lives, so Tier 2 cannot reach the live sidecar; and IVY_SESSION_ID is blanked, because the harness copies the launching shell's environment and the launcher takes an inherited IVY_SESSION_ID first, which filed the probe's own servers under the LAUNCHING session's id.",
+  "messages": [
+    "Reply with the single word READY and nothing else. Do not call any tool.",
+    "ARM",
+    "Call the ivy_workspace tool once with action set to get. Do not call any other tool. Then reply with the single word FIRST.",
+    "/clear",
+    "Call the ivy_workspace tool once with action set to get. Do not call any other tool. Then reply with the single word SECOND."
+  ],
+  "tokens": [
+    "liveness undetermined for"
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_LOG_DIR": "{scratch}",
+    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
+    "IVY_WORKSPACE_ROOT": "{scratch}",
+    "PANTHER_IVY_STATUSLINE_CACHE_ROOT": "{scratch}/statusline-cache",
+    "PATH": "{scratch}/bin:{path}",
+    "IVY_SESSION_ID": ""
+  },
+  "setup": {
+    "scratch_files": {
+      "bin/ps": "#!/bin/sh\nsleep 10\n",
+      "run/.keep": ""
+    }
+  },
+  "arm": {
+    "executable": [
+      "bin/ps"
+    ]
+  },
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "mcp/health.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"hook\": \"mcp/indexing-ready.py\", \"argv\": \"\", \"tool\": \"mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"hook\": \"mcp/health.py\", \"argv\": \"\", \"tool\": \"mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace\""
+      }
+    ],
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": []
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 12,
+  "result_note_2026_09_23": "First run blind-ps-owner-undetermined-20260923-134024 (plugin tree before ticket 24's commit): every ruling held on the wire, and the verdict still reads FAIL (emitted, not delivered) -- a SCORER limit, not a hook one. /clear re-fired SessionStart with source `clear` (debug.txt 'Getting matching hook commands for SessionStart with query: clear') and started a SECOND session id in the same stream (afb2855c… then 167d7588…); the startup wait's line '[ivy-indexing] MCP server ready (log owner undetermined). Model: ready.' was DELIVERED as a hook_additional_context attachment in the second session's transcript (~/.claude/projects/<scratch slug>/167d7588-1224-4b6a-9b74-b15ad8533986.jsonl, line 1 of its additional-context rows), while wire-probe.py scores only the first session's transcript. Also seen: indexing-ready trusted the undetermined owner's log ('[ivy-ready] MCP semantic model pre-warmed') and health.py delivered its 'liveness undetermined' advisory, each paying one 2 s ps (pid_state fails fast after the first). Read a FAIL here by grepping the post-clear transcript for the token before believing it; teaching the scorer to follow the session a /clear opens is a harness follow-up."
+}

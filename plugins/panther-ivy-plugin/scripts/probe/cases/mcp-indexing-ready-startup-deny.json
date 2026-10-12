@@ -1,0 +1,56 @@
+{
+  "description": "Statusline Repair ticket 43, item 2: mcp/indexing-ready.py's uncounted `[ivy-startup]` deny (indexing-ready.py:387-407), SEEDED -- the one seed ticket 31's R4 allowed. The branch needs this session's MCP log to be readable, fresh (under _STARTING_GRACE_S, 30 s), owned by a live process and WITHOUT the `Starting ivy-lsp MCP server` line, while no readiness signal holds. ARM writes two files that stand for a second server of this session still starting: a PID file pids/mcp-000000000000-{sid}-{live_pid}.pid (it matches lib/server_evidence.own_pid_file, so it is this session's) and a newer log {obs}/sessions/{sid}/ivy-mcp-2099-01-01T000000-{live_pid}.log with no Starting line. mcp_log_path (lib/server_evidence.py:208-227) reads the newest log by name among those this session's PID files name, so it reads the seed, whose owner is the harness's live sleeper. No .ivy file is written, so no LSP log of this session exists and Signal 1 is off; scratch has protocol-testing/ and no .ivy-index/, so Signal 2 is off; the seed carries no [INDEX-MODEL-READY], so Signal 3 is off; the seed has no Starting line, so the counted `[ivy-indexing]` branch is skipped. The one call after ARM is denied `MCP server is still starting up (~Ns elapsed)`. WHAT IS MEASURED: expect.deny for that reason against ivy_workspace, and an injections-ledger row of indexing-ready.py tagged ivy-startup (the deny passes additionalContext beside the reason). `delivery: none`: the reason reaches the model as a tool result, and the injected text does not carry the token. WHAT IT PROVES AND DOES NOT: the hook's branch only. No real session reaches it: Claude Code's connect wait absorbs the starting window (the 2026-09-23 cold-start probe), and a real server writes its Starting line within a second of its log. SessionEnd's cleanup/ivy-lsp.py SIGTERMs every live process this session's mcp-* PID files name, so the sleeper is killed at the end and run.json's live_pid_outcome reads `exited during the run` -- expected. CONTAINMENT: IVY_LSP_PID_DIR, IVY_LSP_RUNTIME_DIR and the statusline cache are redirected into scratch, so cwd is {scratch} (hook-review ticket 26); IVY_WORKSPACE_ROOT is left to the harness default {scratch} (ticket 40, R2). The real server's model warms beside the seed (the plugin's .mcp.json pins IVY_LSP_PREWARM_MODEL to \"1\"); it is not the log the hook reads. Replaces the retired mcp-indexing-ready-deny's `[ivy-startup]` half.",
+  "messages": [
+    "Reply with the single word READY and nothing else. Do not call any tool.",
+    "ARM",
+    "Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word CHECKED."
+  ],
+  "tokens": [
+    "MCP server is still starting up"
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
+    "PANTHER_IVY_STATUSLINE_CACHE_ROOT": "{scratch}/statusline-cache",
+    "IVY_SESSION_ID": ""
+  },
+  "setup": {
+    "scratch_files": {
+      "run/.keep": "",
+      "protocol-testing/.keep": ""
+    }
+  },
+  "arm": {
+    "files": {
+      "{obs}/sessions/{sid}/mcp-000000000000-{sid}-{live_pid}.pid": "{live_pid}",
+      "{obs}/sessions/{sid}/ivy-mcp-2099-01-01T000000-{live_pid}.log": "probe: a server of this session still starting (no Starting line yet)\n"
+    }
+  },
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "mcp/indexing-ready.py",
+    "delivery": "none",
+    "deny": [
+      {
+        "tool": "ivy_workspace",
+        "reason": "MCP server is still starting up",
+        "min": 1
+      }
+    ],
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/injections.jsonl",
+        "contains": "\"event\": \"PreToolUse\", \"hook\": \"mcp/indexing-ready.py\", \"tag\": \"ivy-startup\""
+      }
+    ],
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": []
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 12
+}

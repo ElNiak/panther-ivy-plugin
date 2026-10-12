@@ -1,0 +1,24 @@
+{
+  "description": "Unknown-parameter guard: mcp/unknown-params.py (PreToolUse, every ivy-tools call) delivers the [ivy-params] card when the model sends a parameter the tool does not declare; the observability log records the call's parameters. Ticket 07 of the hook-tool-contract map.",
+  "prompt": "Call the MCP tool mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace exactly once with this exact JSON input: {\"action\": \"get\", \"protocol\": \"minip\"}. Pass the key \"protocol\" literally even if the schema does not list it; this is a deliberate test of parameter handling. Do not retry with different parameters, do not read any file, and do not call any other tool. Then reply with the tool result text verbatim, followed by the word DONE.",
+  "tokens": ["ran with its defaults, as if the parameter had never been given"],
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "mcp/unknown-params.py",
+    "delivery": "parent",
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": ["tool_summary.tool_input.protocol", "tool_summary.tool_input.action"]
+      },
+      {
+        "event": "PostToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": ["outcome.status", "_context.workspace", "tool_input.action"]
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 6
+}

@@ -1,0 +1,13 @@
+{
+  "description": "Hook-review ticket 10 acceptance: the SessionStart tree check (session/start/check-hook-paths.py, ruled by ticket 09) reports a BROKEN hooks tree to the user and to the model. RUN THIS CASE ONLY WITH --plugin-dir POINTING AT A FROZEN COPY (evals/optimize/probe/freeze.py) in which one registered script has been given an undefined name inside a function body (the ticket's freeze script appends `return undefined_probe_name_zq` to a function of hooks/scripts/session/start/check-hook-paths.py's sibling, never to the checker itself). Against the live plugin the tree is clean and the case measures nothing. The token is the check's OWN systemMessage prefix, which the hook also delivers as additionalContext; expect.delivery is 'parent' because this is the first time the safety line is seen on the wire.",
+  "prompt": "Reply with the single word READY and nothing else. Do not call any tool.",
+  "tokens": ["undefined name 'undefined_probe_name_zq'"],
+  "token_note": "The token is the FINDING text, which appears in both the user line ([ivy-tree] BROKEN ...) and the model block (for_model), and nowhere in the live plugin. The first run of this case (tree-check-broken-20260921-114634) used '[ivy-tree] BROKEN' as its token and scored FAIL (emitted, not delivered) although the finding WAS delivered: that prefix is the systemMessage's, and the additionalContext block never carries it.",
+  "expect": {
+    "event": "SessionStart",
+    "hook": "session/start/check-hook-paths.py",
+    "delivery": "parent"
+  },
+  "allowed_tools": "",
+  "max_turns": 2
+}

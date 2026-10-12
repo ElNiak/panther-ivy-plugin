@@ -1,0 +1,15 @@
+{
+  "session_id": "f2102acf-fff9-48c2-816b-40b59d45ba3b",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_compile",
+  "tool_input": {
+    "relative_path": "protocol-testing/minip/minip_stack/ping_application.ivy",
+    "target": "test",
+    "isolate": null,
+    "scope": ""
+  },
+  "tool_response": "{\"success\": false, \"diagnostics\": [{\"file\": \"ping_application.ivy\", \"line\": 5, \"severity\": \"error\", \"message\": \"unknown type: ip.endpoint\", \"source\": \"ivy_check\"}], \"diagnostic_count\": 1, \"error_summary\": \"ping_application.ivy:5: unknown type: ip.endpoint\", \"raw_output\": \"ping_application.ivy: line 5: error: unknown type: ip.endpoint\", \"target\": \"test\", \"duration_seconds\": 1.2}",
+  "_rendered_markdown": "**Error** -- Unknown error",
+  "_provenance": "ivy-lsp MCP server, session f2102acf-fff9-48c2-816b-40b59d45ba3b, 2026-09-07",
+  "_provenance_note": "Both shapes are verbatim from ONE real CallToolResult in this session's ivy-mcp log, and `tool_input` is that call's own params.arguments from the same log: `tool_response` is what a hook receives (Claude Code hands it JSON.stringify(structuredContent) and drops the text blocks), and `_rendered_markdown` is the text block the same response carried, which a server without structuredContent would deliver instead. Nothing here is reconstructed."
+}

@@ -19,4 +19,6 @@ captured for stable eval input.
 ## Used by
 
 - `evals/workflow_dispatch_eval.json` — verify cases (4), build cases (4), review cases (3), and the gate-firing cases that reference this fixture path.
-- `evals/gate_critic_outcome_eval.json` — gate dispatch loci that cite the BGP layers as evidence anchor.
+*(`evals/gate_critic_outcome_eval.json` also cited these layers. It was retired 2026-09-11 with the
+other eight trigger evals — 278 lines describing a runner that never existed; the gates are pinned
+by `tests/test_gate_coverage.py` now.)*

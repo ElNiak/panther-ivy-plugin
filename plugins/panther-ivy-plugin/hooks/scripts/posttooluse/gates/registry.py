@@ -29,10 +29,17 @@ class Gate:
     describe matchers and scope. The three callable fields describe
     the handler pipeline the runner threads `ctx` through:
 
-      tool_name in watched_tools  →  parse_input(hook_input) → ctx
-                                  →  predicate(ctx)
-                                  →  workflow gate (if workflow_required)
-                                  →  dispatch(ctx)  # appends journal + emits hook output
+      run-gate._watches(gate, tool_name)
+          →  parse_input(hook_input) → ctx
+          →  predicate(ctx)
+          →  workflow gate (if workflow_required)
+          →  dispatch(ctx)  # appends journal + emits hook output
+
+    `watched_tools` holds BARE names in both vocabularies. Built-in tools
+    arrive verbatim and match by equality; an `ivy_`-prefixed entry names an
+    MCP tool that arrives under its full `mcp__<server>__<tool>` name, and
+    `run-gate._watches` resolves it against the ivy-tools server. A bare
+    `ivy_*` name is never a match -- PostToolUse does not deliver one.
 
     `dispatch` consolidates payload-build, journal-append, message
     composition, and `emit_hook_output` into a single per-gate
@@ -46,18 +53,24 @@ class Gate:
     id: str
     name: str
     watched_tools: FrozenSet[str]
-    workflow_required: Optional[str]
+    workflow_required: Optional[FrozenSet[str]]
     parse_input: Callable
     predicate: Callable
     dispatch: Callable
 
+
+# The workflows that edit model code. G2 and G3 follow the edit: a layer or a
+# test spec written under any of these is audited where it is written. Triage
+# repairs the tool stack and experiment runs an implementation, so neither
+# authors `.ivy` and neither is here.
+EDIT_PATH_WORKFLOWS: FrozenSet[str] = frozenset({"build", "refine", "review"})
 
 GATES: "dict[str, Gate]" = {
     "g2": Gate(
         id="g2",
         name="modeling-gate",
         watched_tools=frozenset({"Edit", "Write", "NotebookEdit"}),
-        workflow_required="scaffold",
+        workflow_required=EDIT_PATH_WORKFLOWS,
         parse_input=gate_handlers.parse_g2,
         predicate=gate_handlers.predicate_g2,
         dispatch=gate_handlers.dispatch_g2,
@@ -66,7 +79,7 @@ GATES: "dict[str, Gate]" = {
         id="g3",
         name="test-spec-gate",
         watched_tools=frozenset({"Edit", "Write", "NotebookEdit"}),
-        workflow_required="scaffold",
+        workflow_required=EDIT_PATH_WORKFLOWS,
         parse_input=gate_handlers.parse_g3,
         predicate=gate_handlers.predicate_g3,
         dispatch=gate_handlers.dispatch_g3,

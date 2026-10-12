@@ -1,0 +1,146 @@
+{
+  "cases": [
+    {
+      "name": "clean",
+      "text": "#lang ivy1.7\nobject o = {}\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "native block with a commented-out C++ brace (protocol-testing/apt/apt_protocols/quic/quic_utils/quic_deser.ivy)",
+      "text": "#lang ivy1.7\nobject quic_deser = {}\n<<< impl\n        quic_deser(const std::vector<char> &inp) : ivy_binary_deser_128(inp),state(quic_s_init) {\n        //quic_deser(const std::vector<char> &inp) : ivy_binary_deser(inp),state(quic_s_init) {\n            // pos = 42; // skip 42 bytes of IP and UDP header\n            fence = 0;\n        }\n>>>\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "a // comment holding a brace inside a native block",
+      "text": "#lang ivy1.7\nobject o = {\n<<< impl\n    //class x : public y {\n    int g;\n>>>\n}\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "a C++ string holding the block terminator",
+      "text": "#lang ivy1.7\nobject o = {\n<<< impl\nchar *s = \">>>\";\nint f(){\n>>>\n}\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "braces inside a C++ string and a // comment",
+      "text": "#lang ivy1.7\nobject o = {\n  <<< impl\n  char *s = \"}}}\";  // }\n  >>>\n}\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "an escaped quote inside a C++ string",
+      "text": "#lang ivy1.7\nobject o = {\n<<< impl\nconst char *s = \"a\\\"}\";\n>>>\n}\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "a native block on one line",
+      "text": "#lang ivy1.7\nobject o = { <<< int f(){ >>> }\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "an unterminated native block runs to the end of the file",
+      "text": "#lang ivy1.7\nobject o = {\n}\n<<< impl\nint f(){\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "an imbalance after a native block is still found",
+      "text": "#lang ivy1.7\nobject o = {\n  <<< impl\n  int f(){}\n  >>>\n}\n}\n",
+      "header": false,
+      "braces": true
+    },
+    {
+      "name": "no header, braces balanced",
+      "text": "object o = {}\n",
+      "header": true,
+      "braces": false
+    },
+    {
+      "name": "the header after a blank line",
+      "text": "\n#lang ivy1.7\nobject o = {}\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "the header of another Ivy version",
+      "text": "#lang ivy1.6\nobject o = {}\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "the header after leading spaces",
+      "text": "   #lang ivy1.7\nobject o = {}\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "the header text not at the start of the file",
+      "text": "x #lang ivy1.7\nobject o = {}\n",
+      "header": true,
+      "braces": false
+    },
+    {
+      "name": "an empty file",
+      "text": "",
+      "header": true,
+      "braces": false
+    },
+    {
+      "name": "a backslash ends an unterminated C++ string",
+      "text": "#lang ivy1.7\nobject o = {\n<<< impl\n\"abc >>> }\\",
+      "header": false,
+      "braces": true
+    },
+    {
+      "name": "an Ivy quoted symbol does not run past its line",
+      "text": "#lang ivy1.7\nobject o = {\n  a := \"x\n  } \" \n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "a closing brace inside an Ivy quoted symbol",
+      "text": "#lang ivy1.7\nobject o = {\n  after init { marker := \"}\" }\n}\n",
+      "header": false,
+      "braces": false,
+      "engine_differs": {
+        "check": "braces",
+        "reason": "The engine reads an Ivy quoted symbol as code, while the Ivy lexer reads \".*?\" as one token: the hook is right here, and the row turns red when the engine stops reading quoted symbols as code."
+      }
+    },
+    {
+      "name": "a hash inside an Ivy quoted symbol",
+      "text": "#lang ivy1.7\nobject o = {\n  after init { marker := \"#\" }\n}\n",
+      "header": false,
+      "braces": false,
+      "engine_differs": {
+        "check": "braces",
+        "reason": "The engine reads an Ivy quoted symbol as code, while the Ivy lexer reads \".*?\" as one token: the hook is right here, and the row turns red when the engine stops reading quoted symbols as code."
+      }
+    },
+    {
+      "name": "a native-block opener inside an Ivy quoted symbol",
+      "text": "#lang ivy1.7\nobject o = {\n  attribute a = \"<<<\"\n}\n",
+      "header": false,
+      "braces": false,
+      "engine_differs": {
+        "check": "braces",
+        "reason": "The engine reads an Ivy quoted symbol as code, while the Ivy lexer reads \".*?\" as one token: the hook is right here, and the row turns red when the engine stops reading quoted symbols as code."
+      }
+    },
+    {
+      "name": "a closing brace before its opener",
+      "text": "#lang ivy1.7\n}\n{\n",
+      "header": false,
+      "braces": false,
+      "engine_differs": {
+        "check": "braces",
+        "reason": "The hook compares the counts of opening and closing braces; the engine tracks their depth."
+      }
+    }
+  ]
+}

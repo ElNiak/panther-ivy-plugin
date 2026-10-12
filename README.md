@@ -37,11 +37,30 @@ This is a **Claude Code plugin** for the PANTHER-Ivy tester. It provides methodo
 
 ## Installation
 
-Claude Code auto-discovers plugins via the `.claude-plugin/` directory. No `pip install` is needed for the plugin itself.
+Claude Code auto-discovers plugins via the `.claude-plugin/` directory. No `pip install` is needed for the plugin itself. Developing the plugin's hooks does need one package — `pip install pyflakes` — because the SessionStart tree check hard-requires it and reports the hooks tree BROKEN when it is absent rather than checking less.
 
 1. Ensure the panther-ivy-plugin is present as a submodule (or cloned) at `panther/plugins/services/testers/panther_ivy/submodules/panther-ivy-plugin/`
 2. The `.mcp.json` file configures the `ivy-tools` MCP server and the `.lsp.json` file configures the native Ivy LSP
 3. Claude Code will automatically load the plugin's agents, skills, commands, and hooks
+
+**Developing the plugin in a shared checkout (maintainers only).** Start sessions with
+`plugins/panther-ivy-plugin/scripts/launch/ivy-claude [claude args]`, run by path, instead of
+`claude --plugin-dir <live plugin dir>`. It exports the committed `HEAD` into
+`<PANTHER root>/.plugin-snapshots/<sha>/` and runs the session from there, so a peer's half-finished
+edit never reaches it. A session that lands hook changes uses `IVY_PLUGIN_LIVE=1 …/ivy-claude`. The
+`[ivy-workspace]` card's `Plugin:` line says which one a session runs. It needs no shell
+configuration, and an installed plugin never uses it. Never run `git clean -fdx` at the PANTHER
+worktree root, because running sessions execute those snapshots. See
+[ADR 0004](docs/adr/0004-sessions-run-a-pinned-session-snapshot.md).
+
+**Engine code reaches a server only once it is committed (maintainers only).** With a local engine
+tree, each server the plugin starts exports that tree's current commit to
+`<PANTHER root>/.engine-snapshots/<sha>/` and runs the export for its whole life, so a peer's
+uncommitted engine edit never reaches it. Commit an engine change, then restart the server (`/mcp`
+for the MCP server, a fresh session for the Language Server). A session that lands engine code and
+must run its own uncommitted edits starts with `IVY_ENGINE_LIVE=1`. Each server's log names the
+commit it runs. The same rule about `git clean -fdx` holds: running servers execute those
+snapshots. See [ADR 0008](docs/adr/0008-each-server-runs-an-engine-snapshot.md).
 
 ## Components
 
@@ -49,11 +68,11 @@ Counts below are computed by `plugins/panther-ivy-plugin/scripts/inventory_count
 
 | Component | Count | Description | Details |
 |-----------|-------|-------------|---------|
-| Agents | 9 (6 specialist + 3 critic) | Specialists (`ivy-builder`, `ivy-experimenter`, `ivy-meta`, `ivy-refiner`, `ivy-reviewer`, `ivy-triage`) handle workflow execution; critics (`g-plan`, `g-fidelity`, `g-knowledge`) run adversarial-vote gates | [agents/](plugins/panther-ivy-plugin/agents/) |
-| Commands | 2 (shortcuts) | `/nct-health` (9-step diagnostic runbook), `/nct-iut-test` (IUT experiment via PANTHER) | [commands/](plugins/panther-ivy-plugin/commands/) |
+| Agents | 10 (7 specialist + 3 critic) | Specialists (`ivy-builder`, `ivy-experimenter`, `ivy-meta`, `ivy-refiner`, `ivy-reviewer`, `ivy-triage`) handle workflow execution, and `ivy-readback-auditor` renders blind read-backs of tagged assertions; critics (`g-plan`, `g-fidelity`, `g-knowledge`) run adversarial-vote gates | [agents/](plugins/panther-ivy-plugin/agents/) |
+| Commands | 6 (shortcuts) | `/nct-health` (9-step diagnostic runbook), `/nct-iut-test` (IUT experiment via PANTHER), `/set-workspace` and `/clear-workspace` (verification scope), `/injections` (what the hooks put in front of the model), `/hook-outcomes` (how every hook run ended, and how long each takes) | [commands/](plugins/panther-ivy-plugin/commands/) |
 | Skills | 15 (1 orchestrator + 6 ops + 8 knowledge) | Orchestrator (`ivy`) routes intent; ops skills (`scaffold-ops`, `refine-ops`, `experiment-ops`, `review-ops`, `triage-ops`, `meta-self-mod-ops`) own workflow procedures; knowledge skills (`methodology`, `specification-patterns`, `propagation-patterns`, `ivy-syntax`, `ivy-toolkit`, `verification-failures`, `apt-attack-patterns`, `reference-drift`) provide domain references | [skills/](plugins/panther-ivy-plugin/skills/) |
-| Hooks | 46 commands / 38 matchers across 12 events | PreToolUse, PostToolUse, PostToolUseFailure, SessionStart/End, Stop, SubagentStart/Stop, PreCompact, UserPromptSubmit, Notification, PermissionRequest | [hooks/](plugins/panther-ivy-plugin/hooks/) |
-| Rules | 15 | Auto-loaded `.claude/rules/` files (iron-laws, agent-dispatch, journaling-contract, gate-verdicts, ivy-formatting, plan-mode, output-style, mcp-tool-reliability, postuse-hook-ordering, propagation-authority, gap-markers, skill-conventions, scaffold-anti-patterns, refine-anti-patterns, experiment-anti-patterns) | [.claude/rules/](plugins/panther-ivy-plugin/.claude/rules/) |
+| Hooks | 65 commands / 44 matchers across 12 events | PreToolUse, PostToolUse, PostToolUseFailure, SessionStart/End, Stop, SubagentStart/Stop, PreCompact, UserPromptSubmit, Notification, PermissionRequest | [hooks/](plugins/panther-ivy-plugin/hooks/) |
+| Rules | 13 | Auto-loaded `.claude/rules/` files (iron-laws, agent-dispatch, journaling-contract, journaling-writers, journaling-internals, gate-verdicts, plan-mode, output-style, mcp-tool-reliability, postuse-hook-ordering, gap-markers, skill-conventions, orchestrator-entry) | [.claude/rules/](plugins/panther-ivy-plugin/.claude/rules/) |
 
 ## Tooling Architecture
 
@@ -67,37 +86,35 @@ The plugin relies on one MCP server plus native LSP support:
 
 A **PreToolUse hook** (`hooks/scripts/pretooluse/block-direct-ivy.py`) intercepts Bash tool calls and warns about direct invocations of `ivy_check`, `ivyc`, `ivy_show`, and `ivy_to_cpp`, suggesting the corresponding MCP tool. This encourages all Ivy operations to go through the MCP server for consistent behavior and structured output.
 
-A **PostToolUse hook** (`hooks/scripts/posttooluse/lint/ivy.py`) runs fast structural checks on `.ivy` files after Write/Edit operations, providing immediate feedback on missing `#lang` headers or unbalanced braces.
+A **PostToolUse hook** (`hooks/scripts/posttooluse/lint/ivy.py`) runs fast structural checks on `.ivy` files a subagent writes or edits, reporting missing `#lang` headers or unbalanced braces to that subagent, which receives no Language Server diagnostics for its own edits. The main session gets the Language Server's diagnostics instead.
 
 A **SessionStart hook** (`hooks/scripts/workspace/detect.py`) detects the Ivy workspace root and injects context for Claude, including the path to protocol models and MCP server scope.
 
 ## Quick Start
 
+Most work goes through the orchestrator rather than a command: ask Claude in plain language and it routes to the owning specialist. Earlier versions of this README advertised `nct-check`, `nct-compile`, `nct-model-info`, `nct-observability` and `nct-learn` as slash commands; none of them were ever defined, and the four that exist are listed under Components above.
+
 **Explore an existing model:**
-```
-/nct-model-info file=protocol-testing/quic/quic_stack/quic_connection.ivy
-```
+Ask Claude to describe a model's structure -- the orchestrator routes it to `ivy-reviewer-agent`, which reads the model through the `ivy_model_info` MCP tool.
 
 **Verify a specification file:**
-```
-/nct-check file=protocol-testing/quic/quic_stack/quic_packet.ivy
-```
+Ask Claude to verify the file -- the orchestrator routes it to `ivy-refiner-agent`, which owns the compile / `ivy_verify` / diagnose cycle.
 
 **Build a new protocol model:**
 Ask Claude "I need to write an Ivy specification for the CoAP protocol" to activate the `build` workflow, which scaffolds layers, generates templates, and guides you through the 14-layer architecture.
 
 For interactive guidance, ask Claude directly -- workflow routing activates automatically:
-- "Walk me through the QUIC protocol specification structure" (activates `navigate` workflow)
-- "I need to write an Ivy specification for the CoAP protocol" (activates `build` workflow)
-- "Which MUST requirements from RFC 9000 are we missing?" (activates `review` workflow)
+- "Walk me through the QUIC protocol specification structure" (handled inline by the orchestrator; there is no separate `navigate` workflow)
+- "I need to write an Ivy specification for the CoAP protocol" (activates `build`)
+- "Which MUST requirements from RFC 9000 are we missing?" (activates `review`)
 
 ## Methodology Overview
 
 | | NCT | NACT | NSCT |
 |---|-----|------|------|
 | **Description** | Formal spec plays one role against an IUT to verify RFC compliance | Extends NCT with APT lifecycle to model attacks | Runs specs in Shadow NS for deterministic, large-scale testing |
-| **Entry Workflow** | `build` / `verify` | `build` / `verify` | `build` / `verify` |
-| **Methodology Skill** | `methodology-reference` | `methodology-reference` | `methodology-reference` |
+| **Entry Workflow** | `build` / `refine` | `build` / `refine` | `build` / `refine` |
+| **Methodology Skill** | `methodology` | `methodology` | `methodology` |
 | **Key Concepts** | Role inversion, before/after monitors, `_finalize`, Z3/SMT | APT 6-stage lifecycle, attack entities, protocol bindings | Shadow NS, topology control, deterministic replay, scale testing |
 | **Typical Workflow** | 10-step: RFC analysis to compiled test binary | 9-step: threat model to attack test binary | NCT specs + Shadow NS config for simulated execution |
 
@@ -125,18 +142,19 @@ panther-ivy-plugin/
 │       ├── .lsp.json        # LSP configuration (co-located)
 │       ├── routing-rules.json # Smart routing rules for UserPromptSubmit hook
 │       ├── settings.json    # Plugin settings
-│       ├── agents/          # 9 agents: 6 specialist (ivy-*) + 3 critic (g-*)
+│       ├── agents/          # 10 agents: 7 specialist (ivy-*) + 3 critic (g-*)
 │       │   ├── README.md
 │       │   ├── ivy-builder-agent.md, ivy-experimenter-agent.md, ivy-meta-agent.md
 │       │   ├── ivy-refiner-agent.md, ivy-reviewer-agent.md, ivy-triage-agent.md
+│       │   ├── ivy-readback-auditor.md   # blind read-back; not a gate critic
 │       │   └── g-plan-critic.md, g-fidelity-critic.md, g-knowledge-critic.md
-│       ├── commands/        # 2 shortcut commands
+│       ├── commands/        # 6 shortcut commands
 │       │   ├── README.md
 │       │   ├── nct-health.md        # /nct-health   -- 9-step diagnostic runbook
 │       │   └── nct-iut-test.md      # /nct-iut-test -- IUT experiment via PANTHER
 │       ├── hooks/
-│       │   ├── hooks.json   # 46 commands / 38 matchers across 12 events
-│       │   └── scripts/     # Hook implementations (Python; ~37 entry points + shared libs)
+│       │   ├── hooks.json   # 65 commands / 44 matchers across 12 events
+│       │   └── scripts/     # Hook implementations (Python; 40 entry points + shared libs)
 │       ├── skills/          # 15 skills: 1 orchestrator + 6 ops + 8 knowledge
 │       │   ├── README.md
 │       │   ├── ivy/                     # ORCHESTRATOR — session entry, warm resume, intent routing, gate-critic dispatch

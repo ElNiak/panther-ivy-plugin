@@ -1,51 +1,53 @@
 ---
-paths: ["**/*.ivy", "**/*.spec", "**/skills/*/SKILL.md"]
+paths:
+  - "skills/**/SKILL.md"
+  - "agents/**/*.md"
+  - "hooks/scripts/workspace/**"
 ---
 
 <purpose>
-Four canonical guidelines cited by the `scaffold`, `refine`, `experiment`, and `review` skills.
-The text below is the canonical guidance; the workflow skills reference it
-rather than duplicating the wording.
-
-Skills MUST NOT re-cite iron-law text in their `SKILL.md` bodies — the rule
-auto-loads on every skill entry via the `**/skills/*/SKILL.md` glob, so the
-canonical wording, branch conditions, and worked examples below are always
-in context. The per-workflow binding table at the top of this rule lists
-which iron laws bind which workflow; consult it instead of restating in
-SKILL.md.
+Canonical text of the four iron laws, and the maintainer's source of truth for the compact
+iron-law card that `hooks/scripts/workspace/scope.py` emits on every `.ivy` Write/Edit.
 </purpose>
 
 <context>
-The orchestrator's `skills/ivy/SKILL.md` body inlines a short iron-law
-primer for main-thread visibility on every dispatch decision. This rule
-auto-loads the full `<iron-law>` block detail on `.ivy`/`.spec` edits via
-the `paths:` glob. Both surfaces stay in sync via this rule being the
-canonical source — the primer is a summary derived from the rule body.
-Edits here propagate to the orchestrator on the next refactor pass.
+**Delivery, measured 2026-09-09 — read this before changing how the laws reach the model.**
 
-The advisory surface is the project-scoped `PreToolUse` hook at
-`hooks/scripts/pretooluse/block-direct-ivy.py` (registered in `hooks/hooks.json` for
-the `Bash` matcher). It surfaces an `[ivy-block] direct CLI call detected`
-status line plus an MCP-tool suggestion table when `ivyc`, `ivy_check`,
-`ivy_show`, or `ivy_to_cpp` is invoked from Bash, and **always exits 0**.
-It is informational only — the actual enforcement of `NO_FIX_WITHOUT_VERIFY`
-relies on workflow self-discipline (cite a fresh `ivy_verify` /
-`ivy_compile` result before proposing a fix). See `ivy-toolkit/SKILL.md`
-Enforcement section.
+This rule used to claim two delivery paths, and neither worked:
 
-These guidelines are suspended during plan authoring (when the `navigate`
-skill detects plan mode). The G0 plan-gate enforces conformance when a plan
-is approved and the workflow re-activates at Phase 1.5.
+1. *"the rule auto-loads on every skill entry via the `**/skills/*/SKILL.md` glob"* — `paths:` globs
+   fire on a **Read** of a matching file, never on `Skill()` invocation. A workflow invokes skills;
+   it does not read `SKILL.md` files.
+2. *"auto-loads the full `<iron-law>` block detail on `.ivy`/`.spec` edits via the `paths:` glob"* —
+   plugin globs resolve **plugin-root-relative**, so `**/*.ivy` matches only the three test fixtures
+   under `tests/fixtures/`. The 674 real models live in `panther_ivy/protocol-testing/`, outside the
+   plugin, and can never match.
+
+On the strength of claim 1, the ops-skills were stripped of their iron-law text. The laws therefore
+reached a real Ivy workflow through nothing but the short primer inlined in `skills/ivy/SKILL.md`.
+
+**The laws are now delivered by a hook**, which fires every time: `workspace/scope.py` (PreToolUse,
+matcher `Write|Edit`) emits a compact card — the four laws plus the gate-verdict semantics — on every
+`.ivy` edit, which is exactly when they bind. This file keeps the canonical wording, branch
+conditions and worked examples for maintainers; **edit the card in `scope.py` and this file
+together, or they drift.**
+
+The advisory surface is unchanged: `hooks/scripts/pretooluse/block-direct-ivy.py` (Bash matcher)
+surfaces an `[ivy-block]` hint when `ivyc` / `ivy_check` / `ivy_show` / `ivy_to_cpp` is invoked
+directly, and **always exits 0**.
+
+These guidelines are suspended during plan authoring. The G0 plan-gate enforces conformance when a
+plan is approved and the workflow re-activates at Phase 1.5.
 </context>
 
-## Iron Laws (scaffold, refine, experiment, review workflows)
+## Iron Laws (build, refine, experiment, review workflows)
 
 | Law | Workflow | Enforcement site |
 |---|---|---|
 | NO_FIX_WITHOUT_VERIFY | refine | workflow self-discipline + hooks/scripts/pretooluse/block-direct-ivy.py (advisory hint) |
-| NO_LAYER_WITHOUT_SCAFFOLD | scaffold | ivy_diagnostics(mode="structural") call before new-layer writes |
+| NO_LAYER_WITHOUT_SCAFFOLD | build | ivy_diagnostics(mode="structural") call before new-layer writes |
 | NO_QUALITY_WITHOUT_COVERAGE | review | ivy_coverage / ivy_quality citation at verdict time |
-| STALENESS RULE | scaffold, refine, experiment, review | ivy_analysis(mode="includes") closure + tool timestamp |
+| STALENESS_RULE | build, refine, experiment, review | ivy_analysis(mode="includes") closure + tool timestamp |
 
 <iron-law name="NO_FIX_WITHOUT_VERIFY" workflow="refine" enforcement="hooks/scripts/pretooluse/block-direct-ivy.py (advisory) + workflow self-discipline">
 
@@ -72,7 +74,7 @@ is approved and the workflow re-activates at Phase 1.5.
 
 </iron-law>
 
-<iron-law name="NO_LAYER_WITHOUT_SCAFFOLD" workflow="scaffold" enforcement="ivy_diagnostics(mode=structural) precondition in scaffold Phase 3">
+<iron-law name="NO_LAYER_WITHOUT_SCAFFOLD" workflow="build" enforcement="ivy_diagnostics(mode=structural) precondition in build Phase 3">
 
   <instructions>
   Before writing a *net-new* layer file (e.g., creating `quic_8.ivy` when
@@ -130,7 +132,7 @@ is approved and the workflow re-activates at Phase 1.5.
 
 </iron-law>
 
-<iron-law name="STALENESS_RULE" workflow="scaffold, refine, experiment, review" enforcement="ivy_analysis(mode=includes) closure + tool result timestamp">
+<iron-law name="STALENESS_RULE" workflow="build, refine, experiment, review" enforcement="ivy_analysis(mode=includes) closure + tool result timestamp">
 
   <instructions>
   A tool result for file `F` is *stale* if `F` itself or any file in `F`'s
@@ -143,10 +145,10 @@ is approved and the workflow re-activates at Phase 1.5.
   - The recorded timestamp is whatever the tool returns (commonly
     `started_at` for `ivy_verify`; if absent, treat the result's age as
     zero only for the current turn).
-  - A workflow dispatched via `pending_dispatch` is a new causal frame;
-    prior tool results in the emitting workflow remain valid unless the
-    dispatched workflow edits files in the emitting workflow's include
-    closure.
+  - A workflow the orchestrator dispatches after another one returns is a
+    new causal frame; prior tool results in the earlier workflow remain
+    valid unless the dispatched workflow edits files in the earlier
+    workflow's include closure.
   - Stale results don't count as evidence — re-run the relevant tool
     before claiming <severity class="tool-outcome" value="PASS"/>,
     transitioning phases, or proposing a concrete patch.
@@ -162,7 +164,7 @@ is approved and the workflow re-activates at Phase 1.5.
   - **verify**: Phase 2 runs `ivy_diagnostics` on recently modified files
     before `ivy_verify`; Phase 4 re-runs `ivy_verify` if any file in the
     target's include closure changed since the prior PASS.
-  - **scaffold**: Phase 3 re-runs `ivy_diagnostics(mode="structural")` on a
+  - **build**: Phase 3 re-runs `ivy_diagnostics(mode="structural")` on a
     predecessor layer if the closure includes a file edited since the
     prior structural pass — the NO_LAYER_WITHOUT_SCAFFOLD gate consumes
     a fresh result, not a cached one.
@@ -176,8 +178,8 @@ is approved and the workflow re-activates at Phase 1.5.
 <integration
   cited-by="skills/scaffold-ops, skills/refine-ops, skills/experiment-ops, skills/review-ops"
   enforcement-hook="hooks/scripts/pretooluse/block-direct-ivy.py (advisory hint)"
-  suspended-during="plan mode (navigate Phase 0)"
-  re-checked-at="G0 plan-gate on plan approval (navigate Phase 1.5)"/>
+  suspended-during="plan mode (the orchestrator's Phase 0)"
+  re-checked-at="G0 plan-gate on plan approval (the orchestrator's Phase 1.5)"/>
 
 ## Worked application
 
@@ -186,7 +188,7 @@ Each iron law applied to a real artifact, so the abstract `<instructions>` block
 ### NO_FIX_WITHOUT_VERIFY in flight
 
 ```text
-Turn N    : ivy_verify(quic_server_test_handshake.ivy)
+Turn N    : ivy_verify(quic_server_test_handshake.ivy, protocol="quic")
             → {"status":"FAIL","counterexample":{...},"started_at":"…14:02Z"}
 Turn N+1  : ivy-refiner-agent proposes  + require initial_received(scid);
             (allowed — upstream activity, not a claim)
@@ -214,7 +216,7 @@ Patches to existing layer files (bug fixes, refactors) are out of scope — the 
 ```text
 Reviewer wants to claim: "Coverage looks good for RFC 9000 §17.2".
 Iron law:                cite a fresh ivy_coverage / ivy_quality output.
-            → ivy_coverage(test_file=…) returns {gaps:[], covered:42/42}.
+            → ivy_coverage(relative_path=…) returns {gaps:[], covered:42/42}.
             → "Coverage SOUND for §17.2" claim now licensed; cite the
               tool result by timestamp.
 ```

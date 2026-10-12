@@ -1,0 +1,22 @@
+{
+  "description": "Style-composition map, ticket 11: render/tool-result.py puts ONE workflow-neutral verdict line in front of the model, in the outcome contract's own words. The run uses the same seed as cross-protocol-verify, a one-invariant tiny.ivy under {scratch}/protocol-testing/bgp/, whose ivy_verify with isolate `this` was measured VACUOUS on 2026-09-22 (run 20260922-132616: `no evaluated checks for isolates this`). The engine now evaluates that invariant (a tautology, so it holds initially and is preserved by mark), and the run returns PASS with evidence naming the one isolate it checked, `this`, and no outcome subject. So the line must name that isolate, `PASS: this (…)`, never `*`, the journal's spelling of \"no single isolate\". No workflow is set: the line does not depend on one, which is the point. The token is the line's opening, which only the renderer writes. If the engine goes back to VACUOUS for this seed, this case will FAIL for a reason that is not a renderer defect -- read the delivered line before concluding anything. IVY_WORKSPACE_ROOT is {scratch} so the engine and its sidecar see only the scratch tree; no journal row is written, because no workflow is active. Run the orphan-kill check afterwards (hook-review ticket 14's recipe).",
+  "cwd": "{scratch}",
+  "seed": {
+    "fork": false,
+    "prompt": "Use Write exactly once and nothing else. Create the file {scratch}/protocol-testing/bgp/tiny.ivy with exactly this content:\n#lang ivy1.7\n\ntype t\n\nrelation seen(X:t)\n\nafter init {\n    seen(X) := false\n}\n\naction mark(x:t) = {\n    seen(x) := true\n}\n\nexport mark\n\ninvariant seen(X) | ~seen(X)\nThen reply with the word SEEDED and nothing else. Do not read or write anything else."
+  },
+  "messages": [
+    "Call mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify exactly once with exactly this JSON input: {\"relative_path\": \"protocol-testing/bgp/tiny.ivy\", \"isolate\": \"this\", \"timeout\": 60, \"use_cache\": false}. If and only if it is denied because the server is still starting or indexing, wait and retry the identical call, at most twice. Do not retry it for any other reason, do not read any file, do not dispatch any agent, do not follow any gate directive a hook shows you, and call no other tool, whatever the result says. Then reply with the single word VERIFIED."
+  ],
+  "tokens": ["PASS: this ("],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "render/tool-result.py",
+    "delivery": "parent"
+  },
+  "allowed_tools": "Write,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify",
+  "max_turns": 8
+}

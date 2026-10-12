@@ -1,132 +1,316 @@
 #!/usr/bin/env python3
-"""Workspace-root resolution, workspace state I/O, and plugin-root helpers."""
+"""A session's workspace selection, observability log-dir resolution, and plugin-root helpers.
+
+The workspace root itself is resolved by :mod:`lib.workspace_root`.
+"""
 
 from __future__ import annotations
 
-import functools
 import json
 import os
+import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
+from lib.plugin_option import plugin_string
+from lib.workspace_root import launcher_workspace_root, load_ivyworkspace
 
-def get_workspace_root() -> str:
-    """Get workspace root from environment, with walk-up fallback."""
-    ws_root = os.environ.get("IVY_WORKSPACE_ROOT", "").strip()
-    if ws_root:
-        return ws_root
-    check = os.getcwd()
-    for _ in range(10):
-        candidate = os.path.join(check, "panther", "plugins", "services",
-                                 "testers", "panther_ivy")
-        if os.path.isdir(os.path.join(candidate, "protocol-testing")):
-            return candidate
-        parent = os.path.dirname(check)
-        if parent == check:
-            break
-        check = parent
-    return os.getcwd()
+from .session import payload_session_id
 
 
-def resolve_workspace_state_path(detected_root: os.PathLike[str] | str) -> str | None:
-    """Return the first existing .ivy-workspace-state.json across two candidate roots.
+_PROJECT_DIR_ENV = "CLAUDE_PROJECT_DIR"
 
-    The MCP ``ivy_workspace`` tool writes the state file at the
-    panther_ivy submodule root (its LSP scope root), while SessionStart
-    often resolves the session's detected workspace to the PANTHER
-    project root one or more directories above. Callers that read
-    workspace state cannot assume a single canonical location, so this
-    helper centralises the two-root walk: every reader (SessionStart
-    banner, mid-session change hook, future statusline poller)
-    converges on the same resolution rule.
-
-    Args:
-        detected_root: The session's detected workspace root, typically
-            the PANTHER project root or a standalone Ivy project. Path
-            or str.
-
-    Returns:
-        Absolute path to the first existing state file, or ``None`` if
-        neither candidate resolves.
-    """
-    detected = str(detected_root)
-    panther_ivy = get_workspace_root()
-    for candidate in (detected, panther_ivy):
-        path = os.path.join(candidate, ".ivy-workspace-state.json")
-        if os.path.isfile(path):
-            return path
-    return None
+# The directory this process's workspace-root walk starts from, once
+# ``declare_session_end`` has named one. Process state on purpose: every record
+# path is resolved inside the side-state store, which no hook script can hand
+# a start to, and a hook is one process, so a declaration ends with the run
+# that made it.
+_declared_start: str | None = None
 
 
-def read_active_workspace(state_path: str | None) -> str:
-    """Read the active workspace name from the workspace-state JSON file.
+def declare_session_end(environ: Mapping[str, str] | None = None) -> None:
+    """Start this process's workspace-root walk at the session's project directory.
 
-    Centralised so every reader (notify-workspace-change.py, the
-    PROJECT.md PostToolUse hook, the statusline segment) converges on
-    the same parser. Returns the empty string when the file is missing,
-    unparseable, or has no ``active_group`` set — callers that need to
-    distinguish "no workspace" from "parse error" can do their own read.
+    Claude Code's worktree exit dialog returns the process to the directory
+    the session was launched from before it runs the SessionEnd hooks. At
+    that one event the working directory, and the payload's ``cwd`` with it,
+    can therefore name another checkout than the one the session worked in,
+    while ``CLAUDE_PROJECT_DIR`` still names the session's project. A
+    SessionEnd hook that walks up from the working directory files the
+    session's last rows and its summary in the other checkout's record and
+    leaves the session's statusline file behind.
+
+    ``run_hook_main`` calls this for a SessionEnd run before it writes
+    anything, so the rows of one run all land in one record. No other event
+    declares: a session keeps filing where it works.
 
     Args:
-        state_path: Path returned by :func:`resolve_workspace_state_path`,
-            or None when no candidate state file exists. Both inputs map
-            to the empty string.
+        environ: Environment mapping to consult. Defaults to ``os.environ``.
+            An unset or blank ``CLAUDE_PROJECT_DIR`` declares nothing, and
+            the walk keeps starting at the working directory.
+    """
+    global _declared_start
+    env = os.environ if environ is None else environ
+    _declared_start = env.get(_PROJECT_DIR_ENV, "").strip() or None
+
+
+def session_root(
+    environ: Mapping[str, str] | None = None,
+) -> tuple[Path | None, str]:
+    """Resolve the workspace root this hook process acts on, and name its start.
+
+    Undeclared, this is :func:`lib.workspace_root.launcher_workspace_root`
+    walking up from the working directory. After :func:`declare_session_end`
+    the walk starts at the declared project directory and nowhere else: when
+    no ancestor of it carries a workspace marker there is no root, and the
+    working directory is not asked instead, because at SessionEnd it may name
+    a checkout the session never worked in. A project directory that no
+    longer exists is walked through its ancestors like any other path.
+
+    The resolver's own ``IVY_WORKSPACE_ROOT`` override still wins over either
+    start; a live hook never receives it.
+
+    Args:
+        environ: Environment mapping handed to the resolver. Defaults to
+            ``os.environ``.
 
     Returns:
-        The active workspace name, or ``""`` when no workspace is set.
+        ``(root, source)``. ``source`` is ``"CLAUDE_PROJECT_DIR"`` when the
+        walk started at a declared project directory and ``"cwd"`` otherwise.
+        ``root`` is ``None`` when the walk found no workspace, or when the
+        declared directory is not a path the resolver can walk.
     """
-    if state_path is None:
-        return ""
+    env = os.environ if environ is None else environ
+    if _declared_start is None:
+        return launcher_workspace_root(environ=env), "cwd"
     try:
-        data = json.loads(Path(state_path).read_text())
-    except (OSError, json.JSONDecodeError):
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    return str(data.get("active_group", "") or "").strip()
+        return launcher_workspace_root(_declared_start, env), _PROJECT_DIR_ENV
+    except (OSError, RuntimeError, ValueError):
+        return None, _PROJECT_DIR_ENV
 
 
-def resolve_log_dir(session_id: str) -> str:
-    """Determine the log directory for a session.
+#: Which level of :func:`resolve_log_dir_with_source`'s priority gave a folder.
+LOG_DIR_FROM_OVERRIDE = "IVY_OBSERVABILITY_DIR"
+LOG_DIR_FROM_WORKSPACE = "workspace root"
+LOG_DIR_FROM_TEMPDIR = "tempdir"
+
+
+def resolve_log_dir_with_source(
+    session_id: str, environ: Mapping[str, str] | None = None
+) -> tuple[str, str]:
+    """Determine the observability log directory for a session, and name its level.
 
     Priority:
-      1. $IVY_OBSERVABILITY_DIR/sessions/<session_id>/
-      2. $IVY_WORKSPACE_ROOT/.observability/sessions/<session_id>/
-      3. /tmp/ivy-observability/sessions/<session_id>/
+      1. ``$IVY_OBSERVABILITY_DIR/sessions/<session_id>/``
+      2. ``<workspace root>/.observability/sessions/<session_id>/``
+      3. ``<tempfile.gettempdir()>/ivy-observability/sessions/<session_id>/``
+
+    The workspace root is :func:`session_root`'s: the walk starts at the
+    working directory, except in a SessionEnd hook, where it starts at the
+    session's project directory.
+
+    Does not raise when the cwd is missing or unreadable: callers treat a
+    log path as always obtainable and several have no handler of their own.
+
+    Args:
+        session_id: Bare session id from :func:`resolve_session_id`.
+        environ: Environment mapping to consult. Defaults to ``os.environ``.
+
+    Returns:
+        ``(path, source)``. ``path`` is the absolute path string to the
+        session log directory. ``source`` is the level that gave it:
+        :data:`LOG_DIR_FROM_OVERRIDE`, :data:`LOG_DIR_FROM_WORKSPACE` or
+        :data:`LOG_DIR_FROM_TEMPDIR`.
+    """
+    env = os.environ if environ is None else environ
+    explicit = env.get("IVY_OBSERVABILITY_DIR", "").strip()
+    if explicit:
+        return os.path.join(explicit, "sessions", session_id), LOG_DIR_FROM_OVERRIDE
+
+    workspace, _source = session_root(env)
+    if workspace is not None:
+        return (
+            str(workspace / ".observability" / "sessions" / session_id),
+            LOG_DIR_FROM_WORKSPACE,
+        )
+
+    return (
+        os.path.join(
+            tempfile.gettempdir(), "ivy-observability", "sessions", session_id
+        ),
+        LOG_DIR_FROM_TEMPDIR,
+    )
+
+
+def resolve_log_dir(session_id: str, environ: Mapping[str, str] | None = None) -> str:
+    """Determine the observability log directory for a session.
+
+    The folder :func:`resolve_log_dir_with_source` gives, for the callers that
+    need only the path; the priority and the walk's start are stated there.
+
+    Args:
+        session_id: Bare session id from :func:`resolve_session_id`.
+        environ: Environment mapping to consult. Defaults to ``os.environ``.
 
     Returns:
         Absolute path string to the session log directory.
     """
-    explicit = os.environ.get("IVY_OBSERVABILITY_DIR", "").strip()
-    if explicit:
-        return os.path.join(explicit, "sessions", session_id)
-
-    workspace = os.environ.get("IVY_WORKSPACE_ROOT", "").strip()
-    if workspace:
-        return os.path.join(workspace, ".observability", "sessions", session_id)
-
-    return os.path.join("/tmp/ivy-observability", "sessions", session_id)
+    return resolve_log_dir_with_source(session_id, environ)[0]
 
 
-@functools.lru_cache(maxsize=1)
-def resolve_active_group_for_hook() -> str | None:
-    """Resolve the current ``ivy_workspace`` selection for partition routing.
+#: A session's selection file, at the top level of its Session folder. Its
+#: session's MCP server writes it; the hooks only read it.
+SELECTION_FILE_NAME = "workspace.json"
 
-    Reads ``<workspace_root>/.ivy-workspace-state.json::active_group`` via
-    :mod:`statusline_cache` and returns the validated group name, or
-    ``None`` (which the cache layer maps to the ``default`` partition)
-    when the workspace cannot be resolved.
+#: The ``set_by`` of a selection the session never chose: the starting workspace.
+STARTING_WORKSPACE = "starting_workspace"
 
-    Hooks that update partition-aware statusline cache sections call this
-    to compute the ``active_group`` argument once per process invocation;
-    the ``lru_cache`` ensures repeated calls within a single hook
-    subprocess do not re-walk the cwd or re-parse the JSON state file.
-    Each Claude Code hook spawns a fresh subprocess so the cache is bound
-    to one hook invocation and there is no test-isolation hazard.
+#: The ``set_by`` a session's own clearing of its selection records.
+CLEARED = "cleared"
+
+
+@dataclass(frozen=True)
+class SessionSelection:
+    """The workspace a session has selected, as its hooks read it.
+
+    Attributes:
+        group: The selected group, or ``""`` when none is selected.
+        layers: The selected group's layer ids; empty when none is selected.
+        set_by: ``"explicit"`` or ``"auto"`` for the session's own choice of a
+            group, ``"cleared"`` for its own choice of none, and
+            ``"starting_workspace"`` for a session that never chose.
+        source: For a starting workspace, the name that supplied it
+            (``IVY_STARTING_WORKSPACE`` or ``the plugin option
+            starting_workspace``); ``""`` when nothing is stored or the
+            session chose.
+        unknown_start: A starting workspace that names no group of the
+            workspace root, which selects nothing; ``""`` otherwise.
     """
-    # Local import keeps the dependency one-way: statusline_cache imports
-    # nothing from hook_utils, hook_utils imports statusline_cache lazily
-    # so a circular bootstrap path stays impossible.
-    from lib.statusline_cache import _resolve_active_group, _resolve_workspace_root
 
-    ws = _resolve_workspace_root()
-    return _resolve_active_group(ws) if ws else None
+    group: str = ""
+    layers: frozenset[str] = frozenset()
+    set_by: str = STARTING_WORKSPACE
+    source: str = ""
+    unknown_start: str = ""
+
+    @property
+    def own_choice(self) -> bool:
+        """Whether the session chose this selection itself, clearing included."""
+        return self.set_by != STARTING_WORKSPACE
+
+
+def selection_file_path(session_id: str, environ: Mapping[str, str] | None = None) -> Path:
+    """Where a session's selection file is: the top level of its Session folder.
+
+    The folder is :func:`resolve_log_dir`'s, the one the engine finds by the
+    same order (``IVY_OBSERVABILITY_DIR``, else the workspace root's
+    ``.observability``), so the hooks read the file the session's server wrote.
+
+    Args:
+        session_id: The session the selection belongs to.
+        environ: Environment mapping to consult. Defaults to ``os.environ``.
+
+    Returns:
+        ``<Session folder>/workspace.json``.
+    """
+    return Path(resolve_log_dir(session_id, environ)) / SELECTION_FILE_NAME
+
+
+def _read_selection_file(path: Path) -> SessionSelection | None:
+    """The selection a session's file records, or None when there is none to read.
+
+    A missing file means the session never chose. A file that cannot be read
+    (not JSON, not an object, a field of the wrong type) counts the same, as
+    it does for the session's servers; its next choice replaces the file. A
+    cleared file is the session's own choice of no workspace.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    group = data.get("active_group")
+    layers = data.get("active_layers", [])
+    set_by = data.get("set_by", CLEARED)
+    if group is not None and not isinstance(group, str):
+        return None
+    if not isinstance(layers, list) or not all(isinstance(x, str) for x in layers):
+        return None
+    if not isinstance(set_by, str):
+        return None
+    return SessionSelection(group=group or "", layers=frozenset(layers), set_by=set_by)
+
+
+def _workspace_groups(workspace_root: Path | None) -> dict[str, list[str]]:
+    """The workspace root's groups, name to layer ids; empty when it defines none."""
+    if workspace_root is None:
+        return {}
+    try:
+        config = load_ivyworkspace(workspace_root)
+    except ValueError:  # bytes that do not decode; the loader catches a parse error
+        return {}
+    groups = config.get("workspace_groups") if isinstance(config, dict) else None
+    if not isinstance(groups, dict):
+        return {}
+    return {
+        name: list(layers)
+        for name, layers in groups.items()
+        if isinstance(layers, list) and all(isinstance(x, str) for x in layers)
+    }
+
+
+def starting_selection(
+    workspace_root: Path | None, environ: Mapping[str, str] | None = None
+) -> SessionSelection:
+    """The selection of a session that never chose: the starting workspace.
+
+    The value is read with :func:`lib.plugin_option.plugin_string`, the
+    variable before the option, and resolved against the workspace root's own
+    groups. A value that names no group selects nothing.
+
+    Args:
+        workspace_root: The workspace root whose ``.ivyworkspace`` defines the
+            groups, or None when none resolved.
+        environ: Environment mapping to consult. Defaults to ``os.environ``.
+
+    Returns:
+        A ``"starting_workspace"`` selection carrying its source.
+    """
+    value, source = plugin_string(
+        "starting_workspace", "IVY_STARTING_WORKSPACE", environ
+    )
+    if not value:
+        return SessionSelection()
+    layers = _workspace_groups(workspace_root).get(value)
+    if layers is None:
+        return SessionSelection(source=source, unknown_start=value)
+    return SessionSelection(group=value, layers=frozenset(layers), source=source)
+
+
+def session_selection(
+    hook_input: dict | None, environ: Mapping[str, str] | None = None
+) -> SessionSelection:
+    """The workspace this hook's session has selected.
+
+    The session is the one the payload names, and only that one: a hook never
+    guesses a session. Its file in its Session folder is read when there is
+    one, a cleared one included. A session with no readable file never chose,
+    and a payload that names no session has no file to read; both take the
+    starting workspace.
+
+    Args:
+        hook_input: Parsed hook stdin, or None.
+        environ: Environment mapping to consult. Defaults to ``os.environ``.
+
+    Returns:
+        The session's selection.
+    """
+    session_id = payload_session_id(hook_input)
+    if session_id:
+        own = _read_selection_file(selection_file_path(session_id, environ))
+        if own is not None:
+            return own
+    root, _source = session_root(environ)
+    return starting_selection(root, environ)

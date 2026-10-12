@@ -12,7 +12,7 @@ An adversarial quality gate (G1 exploration, G2 per-layer modeling, G3 test-spec
 [GAP: #NN <short reason>]
 ```
 
-- `#NN` references an entry in the `ivy-error-patterns` skill's numbered catalog (`verifier_patterns.md`). Every GAP marker cites exactly one pattern ID.
+- `#NN` references an entry in the `verification-failures` skill's numbered catalog (`verifier_patterns.md`). Every GAP marker cites exactly one pattern ID.
 - `<short reason>` is a single-line explanation in plain English (no line breaks).
 - A marker is placed at the file:line location the critic identified, appended to the existing line or on a dedicated line above it.
 
@@ -21,7 +21,7 @@ An adversarial quality gate (G1 exploration, G2 per-layer modeling, G3 test-spec
 The marker MUST be embedded in a way the host file's parser ignores. The orchestrator selects placement based on file extension:
 
 - **`.ivy` files** — append after the relevant line as a `# [GAP: …]` comment (Ivy uses `#` as line comments). Or place a comment line above the cited construct. Inline trailing form is preferred when the line is short.
-- **`.yaml` files** (e.g., `scaffold-state.yaml`) — embed ONLY as a YAML comment using `# [GAP: …]` at end of a key line. Never insert a bare `[GAP: …]` token into a YAML document — bracket syntax is a flow sequence in YAML and corrupts parsing. Multi-line GAP rationale on YAML belongs in a leading `# [GAP: …]` comment block above the key.
+- **`.yaml` files** (e.g., `build-state.yaml`) — embed ONLY as a YAML comment using `# [GAP: …]` at end of a key line. Never insert a bare `[GAP: …]` token into a YAML document — bracket syntax is a flow sequence in YAML and corrupts parsing. Multi-line GAP rationale on YAML belongs in a leading `# [GAP: …]` comment block above the key.
 - **`.md` / scope notes** — embed as `<!-- [GAP: …] -->` HTML comment OR as a normal `> [GAP: …]` blockquote line (clearly authored, not consumed by markdown formatters).
 - **`.json` files** — JSON has no comment syntax. Do NOT write GAP markers into JSON. Surface the finding in the verdict block and journal entry only.
 
@@ -65,7 +65,7 @@ grep -rn "\[GAP:" protocol-testing/bgp/
 
 ## GAP count in workflow-journal
 
-Each `gate_verdict` event with `verdict: UNSOUND` records the number of `[GAP:]` markers written. The `render/summary/main.py` Stop hook can aggregate these counts across a session so the final summary reports: "N GAPs across M files, L of which were resolved this session".
+Each `gate_verdict` event with `verdict: UNSOUND` records the number of `[GAP:]` markers written. The session summary (`render/summary/main.py`, SessionEnd) lists each run's `gate_verdict` rows (gate, verdict, vote); it does not yet count `[GAP:]` markers, since a template may name only the fields the hook computes (`tests/test_summary_templates.py`).
 
 ## Interaction with the trigger-eval
 

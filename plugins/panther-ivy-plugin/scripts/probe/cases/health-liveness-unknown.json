@@ -1,0 +1,62 @@
+{
+  "description": "mcp/health.py's Tier 1 is tri-state since hook-tool-contract ticket 20 (from ticket 15's ruling 3): a ps that hangs or cannot run yields `unknown`, which is NOT death -- the PID file is kept, the breaker is not bumped, and the hook says so before falling through to the TCP check. Until then the hook ran ps inline with no timeout and read any non-zero exit as death: a hung ps blocked past the 5 s budget or, where ps could not run, RAISED into the crash guard ([ivy-hook] ERROR, no verdict); where it returned, it unlinked a LIVE server's PID file and counted toward the deny-at-3. This is the first wire probe health.py has ever had. HOW IT INDUCES `unknown`: `env` prepends {scratch}/bin to the harness's own PATH ({path} -- env is applied wholesale) and setup seeds bin/ps as a `sleep 10` script. setup.scratch_files are written with write_text, so the seed is NOT executable and Python's exec search skips it for /bin/ps -- which is what keeps the ~30 SessionStart hooks (pid_state, the log owner gate, the stale-pids sweep) on the real ps. After a harmless turn 1, the harness's ARM line (ticket 24; see arm_note) makes it executable and writes the PID file AFTER startup, like compact-sweep-scope, so the startup sweep cannot touch the file. The next turn makes one ivy-tools call: health.py fires, pid_state runs the fake ps under its 2 s timeout -> TimeoutExpired -> unknown -> Tier 2 finds no port file -> `allowed(unknown)`: the call is allowed and the hook records `unknown`, not `up` (Statusline Repair ticket 19). Why no port file is found is in reseed_note_2026_10_05. WHAT IS MEASURED (re-scored by Statusline Repair ticket 42): delivery of the advisory's `unknown`-branch clause (the token), health.py's `liveness unknown (Tier 1 undetermined; no port file for the TCP check); recorded mcp status to` line in debug.txt, and the seeded PID file still present afterwards (a regression guard: an `unknown` never unlinks). WHAT IT DOES NOT PROVE: that the breaker stayed at zero (the MCP_FAILURES slot lives under the side-state root, which the harness does not redirect); that row rests on tests/test_hook_utils.py::TestHealthTierOneIsTriState. Redirecting IVY_LSP_PID_DIR keeps the case off the real /tmp/ivy-lsp-pids; IVY_MCP_PORT_GLOB keeps it off the developer's live sidecar port, which Tier 2 would otherwise connect to. STATUSLINE REPAIR TICKET 20 (2026-10-03): the readiness hooks read only this session's own logs and PID files, so IVY_MCP_LOG_PATH / IVY_LSP_LOG_PATH were dropped from this case (no reader follows them); IVY_LSP_RUNTIME_DIR replaces IVY_MCP_PORT_GLOB -- the engine's own runtime directory, where this workspace's port file lives, so Tier 2 cannot reach the live sidecar; and IVY_SESSION_ID is blanked, because the harness copies the launching shell's environment and the launcher takes an inherited IVY_SESSION_ID first, which filed the probe's own servers under the LAUNCHING session's id. RE-SEEDED BY TICKET 20: the armed PID file is THIS session's, mcp-000000000000-{sid}-424242.pid -- health.py reads only the payload session's own PID files now, so the old unscoped mcp-probe-live-424242.pid was no session's and the undetermined hint never fired. The harness expands {sid} in an arm file name since the same ticket.",
+  "messages": [
+    "Reply with the single word READY and nothing else. Do not call any tool.",
+    "ARM",
+    "Call the ivy_workspace tool once with action set to get. Do not call any other tool. Then reply with the single word CHECKED."
+  ],
+  "tokens": [
+    "No port file was there for the TCP check either, so the statusline records the server as unknown"
+  ],
+  "cwd": "{scratch}",
+  "cwd_note_2026_09_21": "Hook-review ticket 26. This case redirects IVY_LSP_PID_DIR and, run with the live cwd on 2026-09-18 at 12:18:16 CEST, ended every MCP server on the machine (five): cleanup/stale-pids.py's SessionStart orphan sweep saw an empty PID directory and resolved the live workspace root, so every live server matched as an orphan. The harness now refuses that combination; the session runs inside scratch, where no workspace root resolves. NOT YET RE-VALIDATED on the wire under the scratch cwd (quota-blocked on 2026-09-21): whether the tool call and the health.py preflight still behave as this case expects from a directory with no workspace is owed to the case's owner (hook-to-tool contract ticket 20/13). If the case needs the live cwd, it waits for hook-review ticket 34 (the orphan rule), not for a relaxed harness.",
+  "workspace_root_note_2026_09_23": "Hook-to-tool contract ticket 21. The first run under the scratch cwd (health-liveness-unknown-20260923-122435) FAILED before health.py ever ran: IVY_WORKSPACE_ROOT was blanked by the harness default, so start-ivy-server.sh:48 walked up from scratch and rooted the server at the whole macOS temp root, indexed every .ivy under it (other sessions' ivy-lsp-stage-* staging included) past Claude Code's 30 s connect budget, and ivy-tools failed with CONNECT_TIMEOUT -- which also put it in ~/.claude/mcp-needs-auth-cache.json, so new sessions skipped it for a while. IVY_WORKSPACE_ROOT={scratch} short-circuits the walk (:39) and still hides the live root, which is what the blank was for; indexing-ready-cold-start and workflow-ended-expired set it the same way. WITH THE ROOT FIXED THE CASE STILL COULD NOT ARM (2026-09-23, superseded by arm_note: the harness arms it now, PASS health-liveness-unknown-20260923-133934): turn 1 is refused by the model, not by a hook -- Opus 5 returned an AUP safeguard error on it (health-liveness-unknown-20260923-124311) and Sonnet 5 declined it as 'process-masquerading' (…-124428), so the fake ps is never made executable, no PID file is written, and health.py takes its ordinary OK path (both runs: [ivy-health] OK). The unknown branch is therefore unit-tested only (TestHealthTierOneIsTriState, test_server_evidence.py::TestMcpPids); the user accepted that for ticket 21. Arming the seed without a model turn (a harness-side executable flag and PID write) would restore the case.",
+  "env": {
+    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
+    "IVY_WORKSPACE_ROOT": "{scratch}",
+    "PATH": "{scratch}/bin:{path}",
+    "IVY_SESSION_ID": "",
+    "PANTHER_IVY_STATUSLINE_CACHE_ROOT": "{scratch}/statusline-cache"
+  },
+  "setup": {
+    "scratch_files": {
+      "bin/ps": "#!/bin/sh\nsleep 10\n",
+      "run/.keep": "",
+      "protocol-testing/.keep": ""
+    }
+  },
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "mcp/health.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/mcp-000000000000-{sid}-424242.pid",
+        "contains": "424242"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-health] liveness unknown (Tier 1 undetermined; no port file for the TCP check); recorded mcp status to "
+      }
+    ],
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": []
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 8,
+  "arm": {
+    "files": {
+      "{obs}/sessions/{sid}/mcp-000000000000-{sid}-424242.pid": "424242"
+    },
+    "executable": [
+      "bin/ps"
+    ]
+  },
+  "arm_note_2026_09_23": "Hook-to-tool contract ticket 24 (ruling 8 of 23). The fake ps and the PID file are armed by the HARNESS on the ARM line (wire-probe.py _arm_scratch), after turn 1 has finished and so after SessionStart, and never by a model: both Opus 5 and Sonnet 5 refused to do it in a turn (health-liveness-unknown-20260923-124311 / -124428). Turn 1 is a harmless READY so the ARM line cannot race SessionStart, where a live fake ps would cost every hook its 2 s timeout.",
+  "reseed_note_2026_10_05": "Statusline Repair ticket 42, re-seeded from ticket 31's ruling R1. Until now the case reached allowed(unknown) (health.py:453-456) but recorded nothing: its scratch held no protocol-testing/, so no Workspace root resolved and the session-file write was refused `no workspace root` (found by lsp-to-claude-97 in health-liveness-unknown-GREEN-190f7ff-20261003-071832). protocol-testing/.keep now makes scratch the Workspace root, and PANTHER_IVY_STATUSLINE_CACHE_ROOT keeps the session file in scratch (the map's Footing rule). THE TOKEN is the hint's clause that only the unknown branch emits (health.py:242-254), because the summary line `liveness unknown (Tier 1 undetermined; no port file for the TCP check)` is the systemMessage, which reaches the user and never the model; that line is asserted in {run}/debug.txt instead, up to `recorded mcp status to ` -- the `recorded` wording appears only when the write landed (health.py:493-496), and the cache hash after it is not known in advance. The hint's PID-file count is not asserted: the real MCP server's own PID file and the armed one both read undetermined. WHY NO PORT FILE: Tier 2 takes its workspace hash from this session's NEWEST PID file (server_evidence.py:563-586), which is the armed mcp-000000000000-{sid}-424242.pid, so it looks for ivy-mcp-000000000000.port and finds none whether or not a sidecar runs; this case never opens a .ivy file, so no LSP sidecar starts anyway. WHAT IT DOES NOT PROVE: that the breaker stayed at zero (MCP_FAILURES is side-state, not redirected; tests/test_hook_utils.py::TestHealthTierOneIsTriState holds it), or the recorded value itself -- SessionEnd removes the session file, so only the hook's own line is evidence of the write."
+}

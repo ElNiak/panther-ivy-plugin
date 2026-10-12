@@ -1,0 +1,50 @@
+{
+  "description": "Hook-to-tool-contract ticket 21, acceptance item R-b (user ruling 2026-09-23): mcp/indexing-ready.py on a REAL cold start, not a simulated one. mcp-indexing-ready-deny seeds both logs by hand and says it does not prove a real cold start takes those branches; this case seeds nothing. The probe's own fresh ivy-tools server is launched by start-ivy-server.sh, which writes its -latest.log symlinks into IVY_LSP_LOG_DIR (start-ivy-server.sh:31) and its PID file into IVY_LSP_PID_DIR (:165); both point into scratch, and the hooks read the same scratch paths through IVY_MCP_LOG_PATH / IVY_LSP_LOG_PATH / IVY_LSP_PID_DIR / IVY_MCP_PORT_GLOB. So every piece of server evidence the three hooks read is this run's own server's, owner-gated on a real PID, and nothing machine-shared is read or unlinked; PANTHER_IVY_STATUSLINE_CACHE_ROOT keeps the hooks' statusline writes in scratch too. IVY_LSP_INDEX_TIMEOUT=0 makes the SessionStart startup wait return at once (the engine does not read that variable), so the wait does not absorb the ~10 s cold-start gap ticket 15 measured. Turn 2 waits 15 s and calls again. WHAT IS MEASURED: the order of the preflight chain's outcomes on the two calls, read from the run's own obs/sessions/<sid>/hook-outcomes.jsonl -- run once on a freeze of the pre-landing tree and once on the landed tree; ticket 21 is accepted when the two orderings match. The files check fails the run when indexing-ready.py never ran on an ivy_workspace call (the way attempts 1 and 2 below went: the server never connected). The token is the model-warm allow line, which has one producer (indexing-ready.py's Signal 3) and is a systemMessage only, hence delivery none. MEASURED ON THE PRE-LANDING FREEZE (indexing-ready-cold-start-20260923-111645): no deny on a real cold start. The model reaches ivy_workspace through ToolSearch, which waits for the server to connect; the call landed 15 s after SessionStart, the model was already warm, and the chain allowed on Signal 3 ([ivy-ready] MCP semantic model pre-warmed, [ivy-health] OK), then deduplicated both lines on call 2. Claude Code's own connect wait, not the startup wait, absorbs the gap -- recorded on ticket 13 as a finding. STATUSLINE REPAIR TICKET 20 (2026-10-03): the readiness hooks read only this session's own logs and PID files, so IVY_MCP_LOG_PATH / IVY_LSP_LOG_PATH were dropped from this case (no reader follows them); IVY_LSP_RUNTIME_DIR replaces IVY_MCP_PORT_GLOB -- the engine's own runtime directory, where this workspace's port file lives, so Tier 2 cannot reach the live sidecar; and IVY_SESSION_ID is blanked, because the harness copies the launching shell's environment and the launcher takes an inherited IVY_SESSION_ID first, which filed the probe's own servers under the LAUNCHING session's id.",
+  "attempt_notes_2026_09_23": "Attempt 1 (indexing-ready-cold-start-20260923-105738) blanked IVY_WORKSPACE_ROOT, so start-ivy-server.sh:48 walked up from the scratch cwd and rooted the server at the whole macOS temp root (/private/var/folders/.../T, type=standalone); it indexed every .ivy under it, other sessions' ivy-lsp-stage-* directories included, past Claude Code's 30 s connect budget, was SIGTERMed before [MCP-READY], and the model saw CONNECT_TIMEOUT. An existing directory in IVY_WORKSPACE_ROOT short-circuits that walk (:39), which is why it is {scratch} here: scratch holds no protocol-testing/, so the offline-index signal reads nothing, and with IVY_LSP_PID_DIR in scratch the orphan sweep has no live server to see (workflow-ended-expired sets it the same way). Attempt 2 (…-105949) started NO plugin MCP server at all: attempt 1's connect failure had put plugin:panther-ivy-plugin:ivy-tools into ~/.claude/mcp-needs-auth-cache.json (timestamp = the failure, 10:58:15), and Claude Code skips a server named there for a while -- machine-wide, so a probe's connect failure also suppresses ivy-tools in new interactive sessions. Measured from probe history: a serena entry suppressed a run 2 min later and not one 38 min later. After a failed run, check that file before re-running.",
+  "messages": [
+    "Call the ivy_workspace tool once with action set to get, immediately, before anything else. Do not retry and do not call any other tool, whatever it returns. Then reply with the single word FIRST.",
+    "SLEEP:15",
+    "Call the ivy_workspace tool once with action set to get. Do not retry and do not call any other tool, whatever it returns. Then reply with the single word SECOND."
+  ],
+  "tokens": [
+    "MCP semantic model pre-warmed"
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_LOG_DIR": "{scratch}",
+    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
+    "IVY_LSP_INDEX_TIMEOUT": "0",
+    "IVY_WORKSPACE_ROOT": "{scratch}",
+    "PANTHER_IVY_STATUSLINE_CACHE_ROOT": "{scratch}/statusline-cache",
+    "IVY_SESSION_ID": ""
+  },
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "mcp/indexing-ready.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"hook\": \"mcp/indexing-ready.py\", \"argv\": \"\", \"tool\": \"mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"hook\": \"mcp/health.py\", \"argv\": \"\", \"tool\": \"mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace\""
+      }
+    ],
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": []
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 10,
+  "setup": {
+    "scratch_files": {
+      "run/.keep": ""
+    }
+  }
+}

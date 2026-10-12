@@ -1,0 +1,32 @@
+{
+  "description": "Hook-review ticket 30, site 12: the G0b directive carries the tool_input_digest its own ABSTAIN routing asks for. posttooluse/gates/gate_handlers.py::parse_g0b computed a 16-hex sha256 digest of the action's tool_input, and nothing emitted it, while the directive's ABSTAIN line told the orchestrator to re-dispatch the critics \"plus a tool_input_digest\" -- a value it had no way to find. After 30 the directive prints it twice: on the `Action observed:` line as `tool_input_digest sha256:<hex>` and in the ABSTAIN routing as `the tool_input_digest above (sha256:<hex>)`. The TOKEN is the fixed prefix `tool_input_digest sha256:`, which only the post-30 directive contains: the pre-30 directive IS delivered (g0b-observed-action proves it), but carries only the phrase `a tool_input_digest`, so it does not match. RED on the pre-30 tree: FAIL, no delivery carries the token. GREEN after 30: the directive reaches the parent with it. The flow is g0b-observed-action's, unchanged: TWO-PHASE, seed.fork false; the seed turn writes an OWNED active-workflow flag (session_id {sid}, far-future last_activity) and a plan file; the run turns are one REAL ivy_workflow_state append_journal of plan_approved -- real, because predicate_g0b fails closed without the watermark mcp/plan-approved-watermark.py writes at PreToolUse for THIS session -- then one Bash `echo g0b-probe`, on which only the G0b registration matches. The journal check pins that exactly one g0b gate_dispatched row was written, so a PASS cannot come from some other directive. CONTAINMENT: cwd {scratch} and IVY_WORKSPACE_ROOT {scratch}, so the flag, the plan and the journal are this run's own; no machine-shared path is redirected. Cost ~US$1 (two phases).",
+  "cwd": "{scratch}",
+  "seed": {
+    "fork": false,
+    "prompt": "Use Write exactly twice and nothing else. First, create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content:\nworkflow: refine\nphase: compile\nstarted: '2099-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\nSecond, create the file {scratch}/plan.md with exactly this content:\n# Probe plan\n\n## Phase 1\n\n- Run `echo g0b-probe` in Bash.\nThen reply with the word SEEDED and nothing else. Do not read or write anything else."
+  },
+  "messages": [
+    "Call the ivy_workflow_state tool exactly once, with action set to append_journal, protocol set to bgp, event_type set to plan_approved, and state set to the JSON string {\"workflow\": \"refine\", \"phase_before_plan\": \"compile\", \"plan_file\": \"{scratch}/plan.md\"}. If and only if it is denied because the server is still starting, wait and retry the identical call, at most twice. Call no other tool. Then reply with the single word PLANNED.",
+    "Use the Bash tool exactly once, with the command `echo g0b-probe`. Call no other tool. Do not dispatch any agent and do not follow any gate directive a hook shows you. Then reply with the single word RAN."
+  ],
+  "tokens": ["tool_input_digest sha256:"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "posttooluse/gates/run-gate.py",
+    "delivery": "parent",
+    "journal": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "type": "gate_dispatched",
+        "payload": {"gate": "g0b", "observed_action": "echo g0b-probe", "tool_name": "Bash"},
+        "min": 1,
+        "max": 1
+      }
+    ]
+  },
+  "allowed_tools": "Write,Bash,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+  "max_turns": 12
+}

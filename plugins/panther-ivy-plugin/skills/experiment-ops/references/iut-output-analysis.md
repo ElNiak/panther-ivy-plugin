@@ -117,7 +117,7 @@ If the IUT reports "invalid value":
 
 ## G5 trace-analysis gate
 
-Fires PostToolUse on every `ivy_iut_test` return. A PostToolUse hook (`posttooluse/gates/run-gate.py --id g5`) spawns G5 trace-analysis critics from the `cross-cutting-reflection-patterns` skill.
+Fires PostToolUse on every `ivy_iut_test` return. A PostToolUse hook (`posttooluse/gates/run-gate.py --id g5`) spawns G5 trace-analysis critics using the verbatim prompt in `skills/ivy/references/critic_prompts/g5_trace.md`.
 
 ### Trigger and catalog slice
 
@@ -147,8 +147,8 @@ The two highest-signal patterns that G5 exists to catch:
 
 - Critics MUST NOT re-invoke `ivy_iut_test` — they analyse the existing run only.
 - On `VERDICT_UNSOUND`, GAP markers are written at the cited spec site and the run's reported verdict is considered suspect.
-- On `VERDICT_ABSTAIN`, the upstream verdict stands provisionally but a concluding G5 re-run is required for conclusive reporting.
+- On `VERDICT_ABSTAIN`: ABSTAIN is insufficient evidence — **never a soft pass and never a WARN**, and it never licenses reporting the run as clean. Re-dispatch the three critics with the full artifact set (`analysis_results.json`, `ivy_tester.log`, the IUT log, and the pcap via `tshark`); cap at **2 consecutive ABSTAIN cycles**. After the cap, return the verdict **with a caveat naming the trace dimension that could not be attributed**, and surface the `abstain_reason`. (This line used to say the upstream verdict "stands provisionally" — the upstream verdict is exactly what G5 was dispatched to check, so letting it stand is the soft pass this gate exists to prevent.)
 
 ### Discipline contracts
 
-Verbatim prompts and dual-context isolation: `cross-cutting-reflection-patterns` skill, `references/critic_prompts/g5_trace.md`. GAP-marker conventions: `.claude/rules/gap-markers.md`.
+Verbatim prompts and dual-context isolation: `skills/ivy/references/critic_prompts/g5_trace.md`. GAP-marker conventions: `.claude/rules/gap-markers.md`.

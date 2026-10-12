@@ -441,7 +441,7 @@ protocol-testing/{prot}/
 
 ## Common NCT Mistakes (quick-reference)
 
-See the `ivy-error-patterns` skill for the full error-to-fix lookup table. Most frequent NCT-specific mistakes:
+See the `verification-failures` skill for the full error-to-fix lookup table. Most frequent NCT-specific mistakes:
 
 - Missing `after init` (error pattern #12) — relations start with arbitrary values.
 - Ungrounded variables (error pattern #2) — `invariant sent(P,N)` means "for ALL P, N".

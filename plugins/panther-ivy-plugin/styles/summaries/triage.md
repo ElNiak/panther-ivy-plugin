@@ -1,15 +1,8 @@
-# Triage Session Summary
+## Triage ({home})
 
-## Sections (in order)
-
-### Health Status
-- Final status per component: LSP, MCP, workspace, indexing
-
-### Issues Fixed
-- What was broken and what fix was applied
-
-### Remaining Issues
-- What still needs attention
-
-### Lint Issues
-- Only if modified .ivy files have issues: "{file}: {issue}"
+- From {started} to {ended}; outcome: {outcome}
+- Phases: {phases}
+- Gate verdicts: {gate_verdicts}
+- Specialists dispatched: {dispatches}
+- Errors recorded: {errors}
+- Decisions recorded: {decisions}

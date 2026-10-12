@@ -36,7 +36,7 @@ Per-gate slices (canonical):
 - **G4**: `#200-249` + `#250-299` + `#400-499`.
 - **G5**: `#100-107` + `#500-559` + (`#560-589` if NSCT).
 
-Gates load only their range slice plus the active methodology overlay. The active methodology comes from `scaffold-state.yaml`'s `methodology` field. NCT-tagged entries always load; NACT entries load when `methodology: nact`; NSCT entries load when `methodology: nsct`.
+Gates load only their range slice plus the active methodology overlay. The active methodology comes from `build-state.yaml`'s `methodology` field. NCT-tagged entries always load; NACT entries load when `methodology: nact`; NSCT entries load when `methodology: nsct`.
 
 ---
 
@@ -553,6 +553,16 @@ Gates load only their range slice plus the active methodology overlay. The activ
 </catalog_entry>
 
 <catalog_entry>
+### #407: Totality axiom over an uninterpreted sort
+- **Trigger:** `ivy_verify` returns `PASS` on a model whose axioms include a totality (trichotomy) axiom — `forall X, Y. R(X,Y) | R(Y,X) | X = Y` — over a sort declared `type T` with no `interpret`. Verification passes and the generated tester never reaches `__init`.
+- **What to check:** Run `ivy_assumptions(relative_path=<verified file>, mode="audit")`. A `trusted: false` verdict means the `PASS` cannot be acted on, and each entry in `errors` names the offending axiom and the uninterpreted sorts it ranges over. Do NOT infer the verdict by reading the file: the check needs the compiled signature, because it depends on whether the sort is uninterpreted, which the source text alone does not tell you.
+- **Why a PASS is not enough:** `ivy_check` reasons over a finite abstraction, where the axioms are satisfiable. The generated C++ tester registers the sort with `mk_int`, making it an infinite Z3 `Int`, and totality then forces MBQI into unbounded instantiation. `ivy_compile`, `ivy_check` and the requirement manifest all report healthy. Irreflexivity and transitivity over the same relation are harmless — Z3 satisfies them with the empty relation — so only totality is ERROR-severity, and the same shape over an interpreted sort is not a finding.
+- **Source:** Memory `feedback_ivy_totality_axiom_over_uninterpreted_sort`; measured 25 s with no answer versus `sat` in 0.01 s with the single totality line removed. No BGP tester reached `__init` between 2026-04-28 and 2026-08-28 (`bgp_type.ivy:19-22`).
+- **Methodology tag:** `Plugin-Memory`
+
+</catalog_entry>
+
+<catalog_entry>
 ### #410: Missing guard (counterexample classification)
 - **Trigger:** Counterexample reaches an action without a required precondition being true; a state variable the assertion depends on is never set.
 - **What to check:** The trace's first step shows an action firing without a `require` in its `before` clause that should be present; e.g., `stream.send` fires while `connected = false`.
@@ -622,7 +632,7 @@ Gates load only their range slice plus the active methodology overlay. The activ
 <catalog_entry>
 ### #503: RFC quoted partially in finding
 - **Trigger:** Finding cites `[rfcNNNN:X.Y]` but truncates the normative quote, dropping MUST / SHOULD / MAY text.
-- **What to check:** Each `[rfcNNNN:X.Y]` citation is followed by the complete sentence from the RFC including every normative keyword, matching the `.claude/rules/ivy-formatting.md` convention.
+- **What to check:** Each `[rfcNNNN:X.Y]` citation is followed by the complete sentence from the RFC including every normative keyword, matching the `output-styles/ivy-guided.md` § "Citation and formatting" convention.
 - **Source:** `feedback_rfc_quotes_complete`; `feedback_always_quote_rfc`.
 - **Methodology tag:** `Plugin-Memory`
 

@@ -74,7 +74,7 @@ def journal_with_candidates() -> list[dict]:
             "type": "gate_verdict",
             "payload": {"gate": "g4", "verdict": "unsound", "patterns": ["#321"]},
         },
-        {"ts": _ts(50), "type": "session_end", "payload": {"reason": "stop"}},
+        {"ts": _ts(50), "type": "turn_end", "payload": {"reason": "clean_stop"}},
     ]
 
 
@@ -97,6 +97,68 @@ def test_extract_candidates_skips_sound_gate_verdict(kc, journal_with_candidates
     assert all(c["source_event_type"] != "gate_verdict" for c in cands)
 
 
+def test_g6s_own_verdict_is_never_a_candidate(kc):
+    """A verdict ON the knowledge batch is not itself knowledge (hook-review 33).
+
+    G6's window opens at the newest g6 verdict's ts, inclusively, so an unsound
+    g6 verdict ("nothing worth capturing") would otherwise be the next batch's
+    one fresh candidate, and re-arm G6 at every turn end after it.
+    """
+    journal = [
+        {
+            "ts": _ts(10),
+            "type": "gate_verdict",
+            "payload": {"gate": "g6", "verdict": "unsound", "patterns": []},
+        },
+        {
+            "ts": _ts(20),
+            "type": "gate_verdict",
+            "payload": {"gate": "g2", "verdict": "unsound", "patterns": ["#12"]},
+        },
+    ]
+    cands = kc.extract_candidates(journal, since_ts=_ts(10), until_ts=_ts(20))
+    assert [c["summary"] for c in cands] == ["g2 unsound: #12"]
+
+
+def _classification(ts: str) -> dict:
+    """The row the loop appends when it shows a prose turn its typed twin."""
+    return {
+        "ts": ts,
+        "type": "decision",
+        "payload": {
+            "kind": "classification",
+            "summary": "prose → /ivy refine bgp",
+            "context": "a proof fails",
+            "prompt_excerpt": "the proof of the hold timer fails",
+            "twin": "/ivy refine bgp",
+            "route": "refine",
+        },
+    }
+
+
+def test_a_classification_row_is_never_a_candidate(kc):
+    """How a prose turn was routed is a record of routing, not a learning.
+
+    The loop writes one on most prose turns, so as a candidate it would refill
+    the batch after every verdict and keep the knowledge gate owed.
+    """
+    journal = [_classification(_ts(10))]
+    assert kc.extract_candidates(journal, since_ts=_ts(0), until_ts=_ts(50)) == []
+
+
+def test_a_decision_of_another_kind_is_still_a_candidate(kc):
+    """Only the classification kind is left out, not every decision that carries one."""
+    journal = [
+        {
+            "ts": _ts(10),
+            "type": "decision",
+            "payload": {"kind": "scope", "summary": "kept the tcp framing", "context": "c"},
+        },
+    ]
+    cands = kc.extract_candidates(journal, since_ts=_ts(0), until_ts=_ts(50))
+    assert [c["summary"] for c in cands] == ["kept the tcp framing"]
+
+
 def test_extract_candidates_includes_summary_and_evidence(kc, journal_with_candidates):
     cands = kc.extract_candidates(
         journal_with_candidates, since_ts=_ts(0), until_ts=_ts(50)
@@ -112,6 +174,69 @@ def test_extract_candidates_respects_window(kc, journal_with_candidates):
     )
     types = {c["source_event_type"] for c in cands}
     assert types == {"decision", "error"}
+
+
+# ------------------------------------------- the window compares instants, not strings
+#
+# Hook-review ticket 44 (33's residue): `extract_candidates` compared ISO strings,
+# which orders `Z` against `+00:00`, differing fraction widths and other offsets
+# wrongly. Latent while every live `ts` shares one shape; each case below is one
+# string order gets wrong. It reuses `owed_gates._parse`, which accepts `Z`.
+
+
+def _decision(ts: str, summary: str = "d") -> dict:
+    return {"ts": ts, "type": "decision", "payload": {"summary": summary}}
+
+
+def test_the_lower_bound_is_an_instant(kc):
+    """`.123400+00:00` is after `.123Z`, though it sorts before it as a string."""
+    journal = [_decision("2026-05-05T12:00:00.123400+00:00")]
+    cands = kc.extract_candidates(
+        journal, since_ts="2026-05-05T12:00:00.123Z", until_ts="2026-05-05T12:01:00Z"
+    )
+    assert [c["summary"] for c in cands] == ["d"]
+
+
+def test_the_upper_bound_is_an_instant(kc):
+    """`12:00:00.250+00:00` is after `12:00:00Z`, though it sorts before it as a string."""
+    journal = [_decision("2026-05-05T12:00:00.250+00:00")]
+    cands = kc.extract_candidates(
+        journal, since_ts="2026-05-05T11:59:00Z", until_ts="2026-05-05T12:00:00Z"
+    )
+    assert cands == []
+
+
+def test_another_offset_is_the_same_instant(kc):
+    """`14:00+02:00` is `12:00Z`, inside a window the string `14:...` is not."""
+    journal = [_decision("2026-05-05T14:00:00+02:00")]
+    cands = kc.extract_candidates(
+        journal, since_ts="2026-05-05T11:59:00+00:00", until_ts="2026-05-05T12:01:00+00:00"
+    )
+    assert [c["summary"] for c in cands] == ["d"]
+
+
+def test_an_empty_since_is_the_window_start(kc, journal_with_candidates):
+    cands = kc.extract_candidates(journal_with_candidates, since_ts="", until_ts=_ts(50))
+    assert {c["source_event_type"] for c in cands} == {
+        "progress", "decision", "error", "gate_verdict",
+    }
+
+
+@pytest.mark.parametrize(
+    "since_ts,until_ts",
+    [("not-a-time", "2026-05-05T12:01:00Z"), ("", "garbage"), ("", "")],
+    ids=["since", "until", "empty-until"],
+)
+def test_a_bound_that_is_not_a_timestamp_places_nothing(kc, since_ts, until_ts):
+    """Nothing can be placed in a window whose bound is not an instant."""
+    journal = [_decision("2026-05-05T12:00:00+00:00")]
+    assert kc.extract_candidates(journal, since_ts=since_ts, until_ts=until_ts) == []
+
+
+def test_a_row_whose_ts_is_not_a_timestamp_is_skipped(kc):
+    journal = [_decision("", "no ts"), _decision("2026-05-05T12:00:00Z", "stamped")]
+    cands = kc.extract_candidates(journal, since_ts="", until_ts="2026-05-05T12:01:00Z")
+    assert [c["summary"] for c in cands] == ["stamped"]
 
 
 # ---------------------------------------------------------------- compute_candidate_id

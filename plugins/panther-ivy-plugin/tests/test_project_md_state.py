@@ -10,11 +10,14 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 
 from lib.project_md_state import (  # noqa: E402
+    IDLE_PHASE,
     PROJECT_MD_KEYS,
+    VALID_IUT_VERDICT,
     ProjectMdSchemaError,
     load_project_md,
     write_project_md,
 )
+from lib.workflow_state.context import _EVENT_VALUE_ENUMS  # noqa: E402
 
 
 def _idle_state(protocol: str = "bgp") -> dict:
@@ -22,7 +25,7 @@ def _idle_state(protocol: str = "bgp") -> dict:
         "protocol": protocol,
         "version": "rfc4271",
         "mode": "idle",
-        "phase": 0,
+        "phase": IDLE_PHASE,
         "journal_pointer": ".panther-ivy/workflow-journal.yaml#null",
         "last_verify": {"status": "NOT_RUN", "timestamp": None, "isolate": None},
         "rfc_sections_covered": [],
@@ -70,19 +73,17 @@ def test_load_rejects_unknown_mode(tmp_path):
         load_project_md(target)
 
 
-def test_load_rejects_phase_out_of_range(tmp_path):
+def test_load_rejects_empty_phase(tmp_path):
     target = tmp_path / "PROJECT.md"
-    state = _idle_state()
-    state["phase"] = 11
     write_path = target
     write_path.write_text(
-        "---\nprotocol: bgp\nversion: rfc4271\nmode: idle\nphase: 11\n"
+        "---\nprotocol: bgp\nversion: rfc4271\nmode: idle\nphase: ''\n"
         "journal_pointer: '.panther-ivy/workflow-journal.yaml#null'\n"
         "last_verify:\n  status: NOT_RUN\n  timestamp: null\n  isolate: null\n"
         "rfc_sections_covered: []\nopen_counterexamples: []\n"
         "last_iut_run: null\ndeferred_layers: []\n---\n"
     )
-    with pytest.raises(ProjectMdSchemaError, match="phase"):
+    with pytest.raises(ProjectMdSchemaError, match="phase must be a non-empty string"):
         load_project_md(target)
 
 
@@ -141,29 +142,31 @@ def test_last_iut_run_with_valid_verdict(tmp_path):
 def test_mode_idle_with_nonzero_phase_rejected(tmp_path):
     target = tmp_path / "PROJECT.md"
     state = _idle_state()
-    state["phase"] = 4
-    with pytest.raises(ProjectMdSchemaError, match="mode=idle requires phase=0"):
+    state["phase"] = "4"
+    with pytest.raises(ProjectMdSchemaError, match="mode=idle requires phase='0'"):
         write_project_md(target, state)
 
 
-def test_mode_nonidle_with_zero_phase_rejected(tmp_path):
+def test_a_workflow_mode_at_the_opening_phase_is_valid(tmp_path):
+    """A workflow that has just started sits at phase "0": none is finished yet."""
     target = tmp_path / "PROJECT.md"
     state = _idle_state()
-    state["mode"] = "scaffold"
-    state["phase"] = 0
-    with pytest.raises(ProjectMdSchemaError, match="requires phase in"):
-        write_project_md(target, state)
-
-
-def test_mode_scaffold_with_valid_phase_accepted(tmp_path):
-    target = tmp_path / "PROJECT.md"
-    state = _idle_state()
-    state["mode"] = "scaffold"
-    state["phase"] = 4
+    state["mode"] = "build"
+    state["phase"] = IDLE_PHASE
     write_project_md(target, state)
     loaded = load_project_md(target)
-    assert loaded["mode"] == "scaffold"
-    assert loaded["phase"] == 4
+    assert (loaded["mode"], loaded["phase"]) == ("build", IDLE_PHASE)
+
+
+def test_mode_build_with_valid_phase_accepted(tmp_path):
+    target = tmp_path / "PROJECT.md"
+    state = _idle_state()
+    state["mode"] = "build"
+    state["phase"] = "4"
+    write_project_md(target, state)
+    loaded = load_project_md(target)
+    assert loaded["mode"] == "build"
+    assert loaded["phase"] == "4"
 
 
 def test_last_iut_run_rejects_invalid_verdict(tmp_path):
@@ -172,3 +175,13 @@ def test_last_iut_run_rejects_invalid_verdict(tmp_path):
     state["last_iut_run"] = {"iut": "frr", "verdict": "BOGUS", "timestamp": None}
     with pytest.raises(ProjectMdSchemaError, match="last_iut_run.verdict"):
         write_project_md(target, state)
+
+
+def test_the_iut_verdicts_are_the_journals_verdict_set():
+    """PROJECT.md accepts exactly the IUT verdicts the journal accepts.
+
+    The set is the journal's own ``iut_result`` verdict table, read rather than
+    typed a second time, so a verdict added there reaches ``last_iut_run``. An
+    equal copy is not enough: it would stay behind when the table changes.
+    """
+    assert VALID_IUT_VERDICT is _EVENT_VALUE_ENUMS["iut_result"]["verdict"]

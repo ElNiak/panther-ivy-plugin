@@ -1,6 +1,6 @@
 ---
-name: nct-iut-test
 description: Run an Ivy test against an IUT via PANTHER's experiment pipeline
+argument-hint: "<protocol> <test_name> <iut_name> [version] [timeout]"
 arguments:
   - name: protocol
     description: Protocol name (e.g., "bgp", "quic")
@@ -21,7 +21,7 @@ arguments:
 <purpose>
 Shortcut command. Directly calls `ivy_iut_test` against a compiled Ivy
 test binary and a real Implementation Under Test via PANTHER's experiment
-pipeline. For guided testing with failure diagnosis, use the `verify`
+pipeline. For guided testing with failure diagnosis, use the `refine`
 workflow.
 </purpose>
 
@@ -83,7 +83,7 @@ Test executed successfully against the IUT.
 ### Suggested Actions
 - Inspect the full output: `Read {output_dir}/experiment_summary.json`
 - Check IUT logs: `Read {output_dir}/{test_subdir}/test.log`
-- Use the `verify` workflow for guided failure diagnosis
+- Use the `refine` workflow for guided failure diagnosis
 ```
 </outcome>
 
@@ -101,7 +101,7 @@ Test executed successfully against the IUT.
 ### Suggested Actions
 - Check Docker is running: `docker ps`
 - Verify IUT plugin exists: check `panther/plugins/services/iut/{protocol}/{iut_name}/`
-- Try compiling first: `/nct-compile {test_file}`
+- Try compiling first: `ivy_compile` on `{test_file}` (there is no `nct-compile` command)
 ```
 </outcome>
 

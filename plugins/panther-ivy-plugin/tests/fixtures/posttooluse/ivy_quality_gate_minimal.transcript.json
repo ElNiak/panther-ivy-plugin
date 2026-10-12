@@ -1,0 +1,18 @@
+{
+  "session_id": "f2102acf-fff9-48c2-816b-40b59d45ba3b",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_quality",
+  "tool_input": {
+    "mode": "gate",
+    "file_path": null,
+    "line": null,
+    "context": null,
+    "protocol": "bgp",
+    "gate_level": "minimal",
+    "max_items": 50
+  },
+  "tool_response": "{\"protocol\": \"bgp\", \"gate_level\": \"minimal\", \"passed\": false, \"checks_passed\": 2, \"checks_total\": 3, \"checks\": [{\"check\": \"lang_header\", \"level\": \"minimal\", \"passed\": true, \"detail\": \"All files have #lang header\"}, {\"check\": \"includes_resolve\", \"level\": \"minimal\", \"passed\": true, \"detail\": \"All includes resolve\", \"unresolved\": []}, {\"check\": \"minimum_files\", \"level\": \"minimal\", \"passed\": false, \"detail\": \"0 .ivy files found\"}]}",
+  "_rendered_markdown": "## Quality Gate: FAILED (minimal)\n**Protocol**: `bgp`\n2/3 checks passed\n\n- [+] **lang_header** (minimal): All files have #lang header\n- [+] **includes_resolve** (minimal): All includes resolve\n- [X] **minimum_files** (minimal): 0 .ivy files found",
+  "_provenance": "ivy-lsp MCP server, session f2102acf-fff9-48c2-816b-40b59d45ba3b, 2026-09-07",
+  "_provenance_note": "Both shapes are verbatim from ONE real CallToolResult in this session's ivy-mcp log: `tool_response` is what a hook receives (Claude Code hands it JSON.stringify(structuredContent) and drops the text blocks), and `_rendered_markdown` is the text block the same response carried, which a server without structuredContent would deliver instead. `tool_input` is the request's own `params.arguments` from the same log, so nothing here is reconstructed, so a [wire, markdown] parametrization over this fixture compares two real renders of the same result rather than a guess."
+}

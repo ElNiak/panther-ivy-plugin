@@ -1,0 +1,42 @@
+{
+  "description": "The SessionStart sweep removes a Session folder only while the Session folders of the root it reads exceed the folder cap together; age alone never removes one. TWO-PHASE, seed.fork: false. The observability root and the statusline cache are both redirected into scratch for the whole run; the headless session's Bash sandbox refuses writes under the harness's run directory, which is why the seed goes under {scratch}. The seed session's one Bash command creates a foreign Session folder under {scratch}/obs/sessions, `probe-foreign-old`, whose file and directory are dated 2026-09-01, and the `by-start/` link a session start writes for it. The run session is a fresh `claude -p` whose own SessionStart runs workspace/detect.py; its one turn calls no tool. WHAT IS MEASURED: `probe-foreign-old` is PRESENT with its file, although its newest entry is weeks old, because the root holds a few kilobytes against a 10 GB cap -- RED on a tree that removes a foreign folder seven days after its last write; its `by-start/` link still resolves; no `removals.jsonl` exists, because nothing was removed; and the run's own {scratch}/obs/sessions/{sid}/hook-events.jsonl holds this run's SessionStart row. delivery is `none` on purpose, with a token no hook emits: a sweep that removes nothing under the cap says nothing, and what a sweep does say rides detect.py's systemMessage, which never reaches the model. WHAT IT DOES NOT PROVE: a removal over the cap (the case folder-cap-removal), the statusline tie and the dead-workspace pass (tests/test_session_residue_sweep.py). CONTAINMENT: cwd {scratch}, IVY_WORKSPACE_ROOT {scratch}, IVY_OBSERVABILITY_DIR {scratch}/obs, PANTHER_IVY_STATUSLINE_CACHE_ROOT {scratch}/statusline-cache, IVY_LSP_PID_DIR {scratch}. Both redirects are needed: with the Session folders alone redirected, a statusline directory of the real cache whose file carries no root stamp has no folder to be looked up under, and goes once it is a day old. The folder cap is left at its default. Run the orphan-kill check after the run.",
+  "seed": {
+    "fork": false,
+    "prompt": "Using the Bash tool exactly once and nothing else, run exactly this command: mkdir -p {scratch}/obs/sessions/probe-foreign-old {scratch}/obs/sessions/by-start && echo old-session-row > {scratch}/obs/sessions/probe-foreign-old/events.jsonl && ln -s ../probe-foreign-old {scratch}/obs/sessions/by-start/2026-09-01T0000-probe-foreign-old && touch -t 202609010000 {scratch}/obs/sessions/probe-foreign-old/events.jsonl {scratch}/obs/sessions/probe-foreign-old && ls -la {scratch}/obs/sessions {scratch}/obs/sessions/by-start\nThen reply with the word SEEDED and nothing else. Do not read or write anything else."
+  },
+  "messages": [
+    "Without calling any tool at all, reply with the single word STARTED."
+  ],
+  "tokens": ["no-hook-emits-this-token-observability-sweep"],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}",
+    "IVY_OBSERVABILITY_DIR": "{scratch}/obs",
+    "PANTHER_IVY_STATUSLINE_CACHE_ROOT": "{scratch}/statusline-cache"
+  },
+  "expect": {
+    "event": "SessionStart",
+    "hook": "workspace/detect.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{scratch}/obs/sessions/probe-foreign-old/events.jsonl",
+        "contains": "old-session-row"
+      },
+      {
+        "path": "{scratch}/obs/sessions/by-start/2026-09-01T0000-probe-foreign-old/events.jsonl",
+        "contains": "old-session-row"
+      },
+      {
+        "path": "{scratch}/obs/sessions/removals.jsonl",
+        "absent": true
+      },
+      {
+        "path": "{scratch}/obs/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"event_type\": \"SessionStart\""
+      }
+    ]
+  },
+  "allowed_tools": "Bash",
+  "max_turns": 6
+}

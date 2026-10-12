@@ -48,6 +48,220 @@ class TestPluginJson:
         for part in parts:
             assert part.isdigit(), f"Version part '{part}' is not numeric"
 
+    def test_user_config_holds_only_options_that_reach_a_consumer(self, plugin_root):
+        """Statusline Repair ticket 15: every option is wired or deleted.
+
+        ``statusline_mode`` and ``statusline_debug`` are gone (ticket 07 Q1):
+        the renderer runs as the user's own ``statusLine`` command, which no
+        option can reach, so its two environment variables are its only
+        configuration.
+        """
+        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
+        assert set(data["userConfig"]) == {
+            "log_level",
+            "enable_serena",
+            "force_reinstall",
+            "observability_enabled",
+            "observability_log_level",
+            "injection_mirror",
+            "enable_knowledge_capture",
+            "enable_ticket_claim",
+            "session_folders_cap_gb",
+            "starting_workspace",
+            "startup_wait_seconds",
+            "performance_profile",
+            "tool_timeout_scale",
+            "enable_rfc_offline",
+        }
+
+    def test_the_performance_profile_is_a_closed_choice_that_defaults_to_balanced(
+        self, plugin_root
+    ):
+        """The launchers read the member when they start a server.
+
+        A server already running keeps the counts it started with, so the
+        description promises a change only from the next session start.
+        """
+        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
+        option = data["userConfig"]["performance_profile"]
+        assert option["title"] == "Performance Profile"
+        assert option["type"] == "string"
+        assert option["options"] == ["low", "balanced", "high"]
+        assert option["default"] == "balanced"
+        assert option["sensitive"] is False
+        assert option["description"] == (
+            "How much parallel work each server the plugin starts may do: low, balanced or "
+            "high. balanced, the default, sets nothing, so each server keeps its own defaults. "
+            "low does less at once, which suits a busy machine or many open sessions; high does "
+            "more at once, which suits one session on an idle machine. A count already set in "
+            "its own environment variable (IVY_LSP_FAST_INDEX_WORKERS, IVY_LSP_PARSE_WORKERS, "
+            "IVY_LSP_BULK_WORKERS, IVY_LSP_COMPILE_WORKERS, IVY_LSP_MAX_CONCURRENT_TOOLS) wins "
+            "for that count. A change applies from the next session start."
+        )
+
+    def test_the_startup_wait_can_only_shorten_the_wait(self, plugin_root):
+        """Claude Code's setters refuse a number outside ``min``/``max``, so 10 is the longest
+        wait the option can set; a longer one is the environment variable's, and the description
+        is where a user learns that and that 0 switches the wait off.
+        """
+        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
+        option = data["userConfig"]["startup_wait_seconds"]
+        assert option["title"] == "Startup Wait (seconds)"
+        assert option["type"] == "number"
+        assert (option["default"], option["min"], option["max"]) == (10, 0, 10)
+        assert option["sensitive"] is False
+        assert option["description"] == (
+            "How long, in seconds, a session start waits for this session's Ivy MCP server to "
+            "be ready, from 0 to 10. The wait usually ends at this limit, because the semantic "
+            "model takes minutes to build. 0 switches the wait off: nothing waits at session "
+            "start, and the ivy-tools checks judge the server at the first ivy-tools call. "
+            "Fractions are allowed. A change applies at the next session start. A longer wait, "
+            "up to 25 seconds, is set with the environment variable IVY_LSP_INDEX_TIMEOUT, which "
+            "decides before this option."
+        )
+
+    def test_the_tool_budget_scale_can_only_stretch_the_budgets(self, plugin_root):
+        """Claude Code's setters refuse a number outside ``min``/``max``, so the option can
+        only stretch the budgets, up to ten times. The launchers read it when they start a
+        server, so the description promises a change only at each server's next start, and
+        it says the default ``ivy_verify`` call's 120 s is the caller's, not this option's.
+        """
+        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
+        option = data["userConfig"]["tool_timeout_scale"]
+        assert option["title"] == "Tool Budget Scale"
+        assert option["type"] == "number"
+        assert (option["default"], option["min"], option["max"]) == (1, 1, 10)
+        assert option["sensitive"] is False
+        assert option["description"] == (
+            "How many times longer every ivy-tools call may run before its server stops it, "
+            "from 1 to 10. 1, the default, sets nothing, so the variable "
+            "IVY_LSP_TOOL_TIMEOUT_SCALE or the tool_timeout_scale key in .ivy-lsp.yaml decides. "
+            "Fractions are allowed. Raise it on a slow or busy machine. The variable, when set, "
+            "decides before this option; this option decides before .ivy-lsp.yaml. A change "
+            "applies at each server's next start; until every server has restarted, a server "
+            "may warn that another serves different tool budgets. It does not change the 120 "
+            "seconds a default ivy_verify call is given: that is the call's own timeout "
+            "argument."
+        )
+
+    def test_rfc_offline_mode_is_off_by_default_and_says_what_it_refuses(self, plugin_root):
+        """The engine's mode serves a cached RFC at any age and refuses the rest, search
+        included. The launchers read the option when they start a server, so a change
+        applies at the next server start, and under ADR 0005 the old variable can turn the
+        mode on but, while the option is on, not off.
+        """
+        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
+        option = data["userConfig"]["enable_rfc_offline"]
+        assert option["title"] == "RFC Offline Mode"
+        assert option["type"] == "boolean"
+        assert option["default"] is False
+        assert option["sensitive"] is False
+        assert option["description"] == (
+            "Fetch no RFC from the network. Every ivy-tools call that needs an RFC's text or "
+            "record is served from the cache, whatever the cached copy's age, or from a local "
+            "file; an RFC in neither is refused with an error that names this mode, and RFC "
+            "search is unavailable. Off by default. The variable IVY_LSP_RFC_OFFLINE=1 also "
+            "turns it on; while this option is on, the variable cannot turn it off. A change "
+            "applies at the next server start."
+        )
+
+    def test_the_starting_workspace_is_a_free_string_that_is_empty_by_default(self, plugin_root):
+        """Groups are defined per workspace root, so the option offers no closed choice.
+
+        An empty default is what a server block's placeholder renders while nothing is
+        stored, and the description is where a user learns that empty means every file.
+        """
+        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
+        option = data["userConfig"]["starting_workspace"]
+        assert option["title"] == "Starting Workspace"
+        assert option["type"] == "string"
+        assert option["default"] == ""
+        assert "options" not in option
+        assert option["sensitive"] is False
+        assert option["description"] == (
+            "The workspace a session starts with when it has chosen none of its own: the name "
+            "of a group that the workspace root's `.ivyworkspace` file defines. Empty by "
+            "default, which means none: such a session starts with no workspace, which means "
+            "every file. A session that has chosen a workspace, or cleared its choice, keeps "
+            "that across its launches and does not read this option. A name the workspace root "
+            "does not define counts as none. The option is the same for every session of one "
+            "user. `IVY_STARTING_WORKSPACE`, when it is set and not blank, decides before it. "
+            "A change applies to sessions started after it."
+        )
+
+    def test_the_folder_cap_declares_its_range_and_says_a_removal_is_permanent(
+        self, plugin_root
+    ):
+        """Claude Code's setters refuse a number outside ``min``/``max``.
+
+        The range is therefore what keeps a slip of the hand from removing
+        every Session folder older than a day, and the description is the one
+        place a user is told that a removal cannot be undone.
+        """
+        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
+        option = data["userConfig"]["session_folders_cap_gb"]
+        assert option["title"] == "Session Folders Cap (GB)"
+        assert option["type"] == "number"
+        assert (option["default"], option["min"], option["max"]) == (10, 1, 1000)
+        assert option["sensitive"] is False
+        assert option["description"] == (
+            "The size, in gigabytes, that the Session folders of one workspace root may reach "
+            "together (1 GB = 1,000,000,000 bytes). At each session start, while they exceed "
+            "it, the plugin removes whole Session folders of other sessions, the least "
+            "recently written first. A removal is permanent: the folder's logs, records and "
+            "answered questions go with it. The current session's folder and any folder "
+            "written in the last 24 hours are never removed. Fractions are allowed. A change "
+            "applies at the next session start."
+        )
+
+    def test_ticket_claim_is_off_by_default_and_says_what_it_reads(self, plugin_root):
+        """The description says what the option gates: the files read, the join and the notice."""
+        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
+        option = data["userConfig"]["enable_ticket_claim"]
+        assert option["title"] == "Enable Ticket Claim"
+        assert option["type"] == "boolean"
+        assert option["default"] is False
+        assert option["sensitive"] is False
+        assert option["description"] == (
+            "Record which tickets of a `.scratch/` tracker this session holds. When on, a hook "
+            "reads the header of every `.scratch/<map>/issues/*.md` under the nearest directory, "
+            "from the session's own upward, that holds a `.scratch/<map>/map.md`. It records in "
+            "the session's statusline cache each ticket whose `Status:` is `open` or `claimed` "
+            "and whose `Claimed:` line carries this session's full id, and it says so when an "
+            "edit writes a `Claimed:` line without that id. Off by default: nothing is scanned "
+            "or recorded. A change applies from the next session start."
+        )
+
+    def test_knowledge_capture_is_on_by_default_and_says_when_a_change_applies(self, plugin_root):
+        """A hook reads the option each time it runs, from the environment it was started with.
+
+        Whether a value stored in the middle of a session reaches that session's
+        next hook run is not known, so the description promises only what holds
+        either way: the next session start.
+        """
+        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
+        option = data["userConfig"]["enable_knowledge_capture"]
+        assert option["title"] == "Enable Knowledge Capture"
+        assert option["type"] == "boolean"
+        assert option["default"] is True
+        assert "On by default" in option["description"]
+        assert "next session start" in option["description"]
+
+    def test_force_reinstall_says_where_it_has_no_effect(self, plugin_root):
+        """Ticket 16 ruling 1: the option acts only on the local-source ``uvx`` branch."""
+        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
+        description = data["userConfig"]["force_reinstall"]["description"]
+        assert ".venv" in description
+        assert "remote" in description
+
+    def test_the_plugin_ships_no_settings_json(self, plugin_root):
+        """Ticket 14: a plugin ``settings.json`` honours only ``agent`` and
+        ``subagentStatusLine``, so its ``env`` block reached nothing. The file held
+        only that block and was deleted (ticket 15 site 5); a plugin option reaches
+        a hook as ``CLAUDE_PLUGIN_OPTION_<KEY>`` and a server by placeholder.
+        """
+        assert not (plugin_root / "settings.json").exists()
+
 
 # ===================================================================
 # hooks.json
@@ -92,7 +306,8 @@ class TestHooksJson:
     def test_script_paths_reference_existing_files(self, plugin_root):
         """Every hook command references a script via
         ``${CLAUDE_PLUGIN_ROOT}/hooks/scripts/<name>.{py,sh}`` — verify those
-        files exist relative to the plugin root."""
+        files exist relative to the plugin root.
+        """
         data = json.loads(
             (plugin_root / "hooks" / "hooks.json").read_text()
         )

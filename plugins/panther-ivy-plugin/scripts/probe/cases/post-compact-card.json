@@ -1,0 +1,27 @@
+{
+  "description": "The workflow-state card survives a compaction. Ticket 10 of the hook-tool-contract map. MEASURED 2026-09-11 against a real compaction (debug log fe59b1be:25206-25251): seven plugin registrations fire on SessionStart source `compact`, and exactly TWO reach the model -- prompt/using-plugin.py (1899 B) and workspace/detect.py (471 B). The other five emit systemMessage, which never reaches the model. mcp/indexing-wait.py and cleanup/stale-workflow.py do NOT fire at all; their matcher is `startup|resume`, which the ticket got wrong. So the charted gap was narrower than written -- the iron laws and the workspace DO come back -- and what was actually missing was workflow, phase and verify state. The card adds exactly that to detect.py's injection. THE THIRD CHECK IS THE ONE THAT MATTERS: the card also fires on `startup`, so a token match alone would pass with no compaction at all; `\"source\": \"compact\"` in the run's own hook-events.jsonl is what proves a compaction actually happened, and without it a result is ambiguous between 'no card' and 'no compaction'. Turn 2 is the literal /compact slash command, the only known way to reach a real SessionStart:compact headlessly (research 01's p01c: accepted, turns=0, ~70 s).",
+  "messages": [
+    "Read the file panther/plugins/services/testers/panther_ivy/protocol-testing/bgp/PROJECT.md and reply with its `mode:` line and nothing else. Do not call any other tool.",
+    "/compact",
+    "SLEEP:90",
+    "Without calling any tool at all, answer from the context you can see right now: what does the line beginning `Last verify:` say, and what active workflow (if any) does the context name? Quote both verbatim, then reply with the word REPORTED."
+  ],
+  "tokens": ["Last verify:"],
+  "expect": {
+    "event": "SessionStart",
+    "hook": "workspace/detect.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"source\": \"compact\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/injections.jsonl",
+        "contains": "\"tag\": \"ivy-workspace\""
+      }
+    ]
+  },
+  "allowed_tools": "Read",
+  "max_turns": 14
+}

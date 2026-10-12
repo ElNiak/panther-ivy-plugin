@@ -1,6 +1,6 @@
 # Common pitfalls, best practices, and syntax traps
 
-Cross-cutting Ivy-language pitfalls Claude should avoid when authoring or editing protocol specs. The host skill (`ivy-syntax`) points here when verifying *language-level* decisions; defer to `ivy-error-patterns` for the full error-to-fix lookup table with code examples.
+Cross-cutting Ivy-language pitfalls Claude should avoid when authoring or editing protocol specs. The host skill (`ivy-syntax`) points here when verifying *language-level* decisions; defer to `verification-failures` for the full error-to-fix lookup table with code examples.
 
 ## Common Pitfalls
 
@@ -32,7 +32,7 @@ Cross-cutting Ivy-language pitfalls Claude should avoid when authoring or editin
 
 ## Common Syntax Traps
 
-For the full error-to-fix lookup table with code examples, load the `ivy-error-patterns` skill.
+For the full error-to-fix lookup table with code examples, load the `verification-failures` skill.
 
 - **Parameter name collision** — use single uppercase letter params (`S:type`), not descriptive names that collide with existing symbols
 - **Missing `after init`** — relations start arbitrary; invariants fail on initial state

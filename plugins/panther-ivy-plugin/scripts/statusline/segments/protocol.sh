@@ -1,18 +1,17 @@
 # shellcheck shell=bash
 # Protocol segment: emoji + protocol name in bold white.
 #
-# Reads STC_PROTOCOL (preferred) — the explicit ivy_workspace selection
-# resolved from .ivy-workspace-state.json by main.sh. Falls back to
-# STC_WS_PROTOCOL (the cache-side "last seen" memo written by
-# notify-workspace-change.py to the default partition) when STC_PROTOCOL
-# is empty, so a session that has not called ivy_workspace(set) but has
-# previous notify-workspace-change history still shows something.
+# Reads STC_PROTOCOL alone — this session's selected group, which main.sh
+# takes from the session's `selection` section. No group → segment hidden.
 #
-# Both empty → segment hidden.
+# Until statusline-renderer ticket 17 it fell back to STC_WS_PROTOCOL, the
+# cache's `workspace.protocol` memo that workspace/change-notify.py writes, so
+# a session with no selection showed whichever group some session had last
+# chosen. Ticket 08 Q7 dropped the fallback, and no writer files the
+# selection in `workspace` any more: it is the session's own section.
 
 render_protocol() {
     local protocol="${STC_PROTOCOL:-}"
-    [ -n "$protocol" ] || protocol="${STC_WS_PROTOCOL:-}"
     [ -n "$protocol" ] || return 0
     printf '%s%s%s%s' "$EMO_PROTOCOL" "$C_BOLD" "$protocol" "$C_RESET"
 }

@@ -1,245 +1,182 @@
 #!/usr/bin/env python3
-"""PostToolUse hook: reformat MCP tool results per active workflow style.
+"""PostToolUse hook: one workflow-neutral verdict line per ivy-tools result.
 
-Reads tool output from stdin JSON. For the 5 rendered tools (ivy_verify,
-ivy_coverage, ivy_diagnostics, ivy_compile, ivy_quality), reformats the
-result according to the active workflow's style rules and outputs as
-hookSpecificOutput.
+The ivy-lsp MCP server renders every tool result to markdown before it leaves
+the server, so the model has already seen the full result by the time this
+hook runs. What it has not seen is the outcome stated in one line, in the
+outcome contract's own words -- that is the only thing this hook adds.
+
+The line is the same in every workflow (style-composition map, ticket 07):
+how a workflow *presents* a result is its overlay's business, so the data the
+overlay presents must not vary with the workflow. Until 2026-09-23 this hook
+kept a phrasing per workflow, keyed on names (``scaffold``) the workflow
+vocabulary had already retired.
+
+Two shapes, by what the parser can model:
+
+* ``ivy_verify`` / ``ivy_compile`` / ``ivy_iut_test`` carry a verdict, so the
+  hook emits ``<STATUS>: <subject> (<duration>)`` as ``additionalContext``.
+  STATUS is the outcome contract's word (PASS / FAIL / VACUOUS / INCOMPLETE /
+  ERROR); a non-PASS line adds ``-- <detail>``. A run that settled nothing
+  (VACUOUS / INCOMPLETE / ERROR) also says no resolution claim is licensed,
+  because those states used to arrive wearing a verdict's clothes: a
+  timed-out run rendered as FAIL, a vacuous one as PASS. A result carrying no
+  status the parser can read says ``UNKNOWN`` -- a third state, never a
+  failure. A per-action result (``mode`` ``action`` or ``action_fan_out``)
+  names the action, or "the public actions", and the isolate as its subject,
+  and adds the engine's detail on every status, PASS included: a per-action
+  PASS checked one action's preservation of the invariants, never the
+  isolate, and the detail is where the engine says so (Engine Landing 67 R9).
+* ``ivy_coverage`` / ``ivy_diagnostics`` / ``ivy_quality`` carry no verdict the
+  parser models, so the hook emits a one-line digest of the render's
+  ``**Key**: value`` pairs as the user-visible status line and adds nothing
+  for the model, which already has the server's result.
+
+The code and its tests are the spec; the per-tool markdown specs that used to
+sit under ``styles/tool-renderers/`` described wording nothing read, and had
+already drifted from it.
 
 Non-blocking -- always exits 0.
 """
 
-import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lib.hook_utils import emit_hook_output, emit_noop, read_stdin
-from lib.workflow_state import WorkflowContext
+from lib.hook_utils import (
+    emit_hook_output,
+    emit_noop,
+    is_ivy_tool,
+    read_stdin,
+    run_hook_main,
+    split_tool_name,
+    unwrap_tool_response,
+)
+from lib.hook_utils.parsed_tools import (
+    FAILURE_PHRASES,
+    KV_SUMMARY_TOOLS,
+    PARSED_TOOLS,
+)
+from lib.hook_utils.rendered_result import (
+    OUTCOME_LABELS,
+    PER_ACTION_CAVEAT,
+    RenderedResult,
+    parse_rendered_result,
+    scope_phrase,
+)
 
-RENDERED_TOOLS = {
-    "ivy_verify",
-    "ivy_coverage",
-    "ivy_diagnostics",
-    "ivy_compile",
-    "ivy_quality",
+
+# The server's positive assertion that the run settled nothing about the model.
+NON_VERDICT_OUTCOMES = ("vacuous", "incomplete", "error")
+
+# Per verdict tool (one of `VERDICT_TOOLS`): the `**Key**` naming what the run
+# was aimed at, and the word used when the render omits it. What a failure is
+# called when the render carries no better description is `FAILURE_PHRASES`,
+# shared with the journal's error pattern. `*` is the journal's sentinel for
+# "no single isolate" (verify_result, journaling-writers.md §3): the run
+# evaluated none or several. A run that evaluated exactly one is named by it,
+# because the reader fills `Isolate` from the outcome's evidence when the
+# evidence names one.
+_SUBJECTS: dict[str, tuple[str, str]] = {
+    "ivy_verify": ("Isolate", "*"),
+    "ivy_compile": ("Target", "?"),
+    "ivy_iut_test": ("Test", "unknown"),
 }
+
+# `KV_SUMMARY_TOOLS` get no `## <kind>: <status>` heading, so there is no
+# verdict to render -- only the render's own key/value pairs to digest.
+
+_NO_CLAIM = "Nothing was verified, so no resolution claim is licensed."
+
+
+def _failure_detail(result: RenderedResult, fallback: str) -> str:
+    """Best failure description the rendered markdown actually carries."""
+    if result.failed_count is not None:
+        counts = f"{result.failed_count}/{result.total_count} checks failed"
+        if result.failed_isolates:
+            return f"{counts}: {', '.join(result.failed_isolates)}"
+        return counts
+    if result.error:
+        return result.error
+    if result.error_summary:
+        return result.error_summary.splitlines()[0]
+    return fallback
+
+
+def verdict_line(
+    base_tool: str, result: RenderedResult, requested_isolate: str | None = None
+) -> str:
+    """Render one tool result as the workflow-neutral verdict line.
+
+    Args:
+        base_tool: One of :data:`VERDICT_TOOLS`.
+        result: The parsed markdown result.
+        requested_isolate: The call's ``isolate=``, which names the isolate of
+            a per-action result whose detail prefix cannot be read.
+
+    Returns:
+        ``<STATUS>: <subject> (<duration>)``, with ``-- <detail>`` on a
+        failure, the reason and detail plus the no-claim sentence on a run that
+        settled nothing, and an ``UNKNOWN`` line when the result carries no
+        status at all. A per-action result's subject is ``action X of isolate
+        I`` or ``the public actions of isolate I``, and its PASS keeps the
+        engine's caveat after ``--``. Never empty: an unreadable result is a
+        third state the model must be told about, not a silence it can mistake
+        for either outcome.
+    """
+    key, default = _SUBJECTS[base_tool]
+    fallback = FAILURE_PHRASES[base_tool]
+    scoped = scope_phrase(result, requested_isolate) if base_tool == "ivy_verify" else None
+    subject = scoped or result.kv.get(key, default)
+    iut = result.kv.get("IUT") if base_tool == "ivy_iut_test" else None
+    if iut:
+        subject = f"{subject} against {iut}"
+
+    outcome = result.outcome()
+    if outcome == "unknown":
+        return f"UNKNOWN: {subject} -- the result carried no status the hook could read."
+
+    line = f"{OUTCOME_LABELS[outcome]}: {subject} ({result.kv.get('Duration', '?')})"
+    if scoped and outcome == "passed":
+        # Never the bare line: a per-action PASS is not the isolate's PASS,
+        # and the engine's detail is the sentence that says so.
+        return f"{line} -- {result.detail or PER_ACTION_CAVEAT}"
+    if scoped and outcome == "failed":
+        # The engine's detail names the action (or, for a fold, each refuted
+        # action); the counts alone would name only the isolate.
+        return f"{line} -- {result.detail or _failure_detail(result, fallback)}"
+    if outcome == "passed":
+        return line
+    if outcome == "failed":
+        return f"{line} -- {_failure_detail(result, fallback)}"
+
+    why = ": ".join(part for part in (result.reason, result.detail) if part)
+    return f"{line}{f' -- {why}' if why else ''}. {_NO_CLAIM}"
+
+
+def format_kv_summary(base_tool: str, result: RenderedResult) -> str | None:
+    """Digest a render's key/value pairs into one status line.
+
+    Args:
+        base_tool: Bare tool name, used as the digest's label.
+        result: The parsed markdown result.
+
+    Returns:
+        ``"[ivy-render] <tool>: k=v, k=v"``, or None when the render carries
+        no column-0 ``**Key**: value`` pair at all (coverage's stats mode
+        writes a percentage bar and prose, and reaches this branch empty).
+    """
+    if not result.kv:
+        return None
+    pairs = ", ".join(f"{key}={value}" for key, value in result.kv.items())
+    return f"[ivy-render] {base_tool}: {pairs}"
 
 
 def _match_tool(tool_name: str) -> str | None:
-    """Extract the base tool name if it matches a rendered tool."""
-    for rendered in RENDERED_TOOLS:
-        if rendered in tool_name:
-            return rendered
-    return None
-
-
-def _parse_output(raw: str | dict) -> dict:
-    """Parse tool output into a dict. Returns empty dict on failure."""
-    if isinstance(raw, dict):
-        return raw
-    try:
-        parsed = json.loads(raw)
-        return parsed if isinstance(parsed, dict) else {}
-    except (json.JSONDecodeError, ValueError, TypeError):
-        return {}
-
-
-def _safe_get(data: dict, key: str, default: str = "?") -> str:
-    """Get a value from dict, converting to str with a fallback."""
-    val = data.get(key)
-    return str(val) if val is not None else default
-
-
-# -- Formatters --
-# Each returns a formatted string or None (to skip formatting).
-
-
-def format_ivy_verify(data: dict, workflow: str | None) -> str | None:
-    if "error" in data and "success" not in data:
-        return None  # pass through errors
-
-    success = data.get("success", True)
-    isolate = _safe_get(data, "isolate", "unknown")
-    clauses = _safe_get(data, "clause_count", "?")
-    duration = _safe_get(data, "duration_s", "?")
-    errors = data.get("errors", [])
-
-    if workflow == "triage":
-        if success:
-            return "ivy_verify: OK"
-        return f"ivy_verify: FAIL -- {len(errors)} error(s). Run refine workflow for details."
-
-    if workflow == "scaffold":
-        if success:
-            return f"Layer verified: {isolate} PASS"
-        return "Layer verification failed -- switching to refine workflow for diagnosis."
-
-    if workflow == "review":
-        status = "PASS" if success else "FAIL"
-        return f"| {isolate} | {status} | {clauses} | {duration}s |"
-
-    if workflow == "refine":
-        if success:
-            return f"PASS: {isolate} ({clauses} clauses, {duration}s)"
-        lines = []
-        for i, err in enumerate(errors, 1):
-            f = err.get("file", "?")
-            ln = err.get("line", "?")
-            msg = err.get("message", "?")
-            lines.append(f"{i}. FAIL: {isolate} at {f}:{ln} -- {msg}")
-        return "\n".join(lines) if lines else f"FAIL: {isolate} -- verification failed"
-
-    # default
-    if success:
-        return f"PASS: {isolate} verified ({clauses} clauses, {duration}s)"
-    if errors:
-        err = errors[0]
-        return f"FAIL: {isolate} at {err.get('file', '?')}:{err.get('line', '?')} -- {err.get('message', '?')}"
-    return f"FAIL: {isolate} -- verification failed"
-
-
-def format_ivy_coverage(data: dict, workflow: str | None) -> str | None:
-    if "error" in data and "covered" not in data and "percentage" not in data:
+    """Return the bare tool name if this is a parsed ivy-tools result."""
+    if not is_ivy_tool(tool_name, PARSED_TOOLS):
         return None
-
-    pct = _safe_get(data, "percentage", "?")
-    covered = _safe_get(data, "covered", "?")
-    total = _safe_get(data, "total", "?")
-
-    if workflow == "triage":
-        return f"Coverage: {pct}%"
-
-    if workflow == "refine":
-        return f"{pct}% ({covered}/{total})"
-
-    if workflow == "review":
-        sections = data.get("by_section", {})
-        if sections:
-            lines = ["| Section | Covered | Total | % |", "| --- | --- | --- | --- |"]
-            for sec, vals in sections.items():
-                sc = vals.get("covered", "?")
-                st = vals.get("total", "?")
-                sp = vals.get("percentage", "?")
-                lines.append(f"| {sec} | {sc} | {st} | {sp}% |")
-            lines.append(f"\n**Total**: {pct}% ({covered}/{total})")
-            return "\n".join(lines)
-        return f"{pct}% MUST coverage ({covered}/{total})"
-
-    # default / build
-    return f"{pct}% MUST coverage ({covered}/{total})"
-
-
-def format_ivy_diagnostics(data: dict, workflow: str | None) -> str | None:
-    if "error" in data and "issues" not in data:
-        return None
-
-    issues = data.get("issues", [])
-    errors = [i for i in issues if i.get("severity") == "error"]
-    warnings = [i for i in issues if i.get("severity") == "warning"]
-
-    if workflow == "triage":
-        return f"{len(errors)} errors, {len(warnings)} warnings"
-
-    if workflow == "refine" or workflow == "review":
-        lines = ["| Severity | File | Line | Message |", "| --- | --- | --- | --- |"]
-        for issue in errors + warnings:
-            sev = issue.get("severity", "?")
-            f = issue.get("file", "?")
-            ln = issue.get("line", "?")
-            msg = issue.get("message", "?")
-            lines.append(f"| {sev} | {f} | {ln} | {msg} |")
-        return "\n".join(lines) if len(lines) > 2 else "No diagnostic issues found."
-
-    # default / build
-    lines = []
-    for issue in errors + warnings:
-        sev = issue.get("severity", "?").upper()
-        f = issue.get("file", "?")
-        ln = issue.get("line", "?")
-        msg = issue.get("message", "?")
-        lines.append(f"{sev}: {f}:{ln} -- {msg}")
-    return "\n".join(lines) if lines else "No diagnostic issues found."
-
-
-def format_ivy_compile(data: dict, workflow: str | None) -> str | None:
-    if "error" in data and "status" not in data:
-        return None
-
-    success = data.get("status") == "success" or data.get("success", False)
-    binary = _safe_get(data, "output_binary", "?")
-    duration = _safe_get(data, "duration_s", "?")
-    err_msg = _safe_get(data, "error_message", data.get("error", "unknown error"))
-
-    if workflow == "triage":
-        return "ivy_compile: OK" if success else f"ivy_compile: FAIL -- {err_msg}"
-
-    if workflow == "scaffold":
-        if success:
-            return f"Layer compiled: {binary}"
-        return "Layer compilation failed. Fix before proceeding to next layer."
-
-    if workflow == "refine":
-        if success:
-            return f"Compiled: {binary} ({duration}s)"
-        return f"Compilation failed: {err_msg}. Consider switching to diagnose phase."
-
-    # default / review
-    if success:
-        return f"Compiled -> {binary} ({duration}s)"
-    return f"Compilation failed: {err_msg}"
-
-
-def format_ivy_quality(data: dict, workflow: str | None) -> str | None:
-    if "error" in data and "suggestions" not in data and "passed" not in data:
-        return None
-
-    # Gate mode
-    if "passed" in data or "gate_level" in data:
-        passed = data.get("passed", False)
-        level = _safe_get(data, "gate_level", "?")
-        failures = data.get("failures", [])
-
-        if workflow == "triage":
-            if passed:
-                return "Quality gate: PASS"
-            return f"Quality gate: FAIL ({len(failures)})"
-
-        if workflow == "refine":
-            return f"Gate {level}: {'PASS' if passed else 'FAIL'}"
-
-        if workflow == "review":
-            lines = ["| Criterion | Status | Details |", "| --- | --- | --- |"]
-            for f in failures:
-                lines.append(f"| {f.get('criterion', '?')} | FAIL | {f.get('details', '?')} |")
-            return "\n".join(lines) if len(lines) > 2 else f"Gate {level}: PASS"
-
-        # default / build
-        if passed:
-            return f"Gate {level}: PASS"
-        return f"Gate {level}: FAIL -- {len(failures)} issue(s)"
-
-    # Suggestions mode
-    suggestions = data.get("suggestions", [])
-    if workflow in ("triage", "refine"):
-        return None  # suppress suggestions in triage/refine
-
-    lines = []
-    for i, s in enumerate(suggestions, 1):
-        cat = s.get("category", "?")
-        msg = s.get("message", "?")
-        sev = s.get("severity", "?")
-        lines.append(f"{i}. [{sev}] {cat}: {msg}")
-    return "\n".join(lines) if lines else "No quality suggestions."
-
-
-FORMATTERS = {
-    "ivy_verify": format_ivy_verify,
-    "ivy_coverage": format_ivy_coverage,
-    "ivy_diagnostics": format_ivy_diagnostics,
-    "ivy_compile": format_ivy_compile,
-    "ivy_quality": format_ivy_quality,
-}
+    return split_tool_name(tool_name)[1]
 
 
 def main():
@@ -250,35 +187,30 @@ def main():
         emit_noop("PostToolUse", f"unrecognized tool '{tool_name}'")
         return
 
-    tool_output = _parse_output(data.get("tool_response", ""))
-    if not tool_output:
-        emit_noop("PostToolUse", f"{base_tool} produced no parseable output")
+    text = unwrap_tool_response(data.get("tool_response", ""))
+    if not text:
+        emit_noop("PostToolUse", f"{base_tool} produced no rendered output")
+        return
+    result = parse_rendered_result(text, tool=base_tool)
+
+    if base_tool in KV_SUMMARY_TOOLS:
+        summary = format_kv_summary(base_tool, result)
+        if summary:
+            emit_hook_output("PostToolUse", system_message=summary)
+        else:
+            emit_noop("PostToolUse", f"{base_tool} rendered no key/value pairs")
         return
 
-    ctx = WorkflowContext.current()
-    workflow = ctx.workflow if ctx else None
-
-    formatter = FORMATTERS.get(base_tool)
-    if not formatter:
-        emit_noop("PostToolUse", f"no formatter registered for '{base_tool}'")
-        return
-
-    formatted = formatter(tool_output, workflow)
-    if formatted:
-        emit_hook_output(
-            "PostToolUse",
-            system_message=(
-                f"[ivy-render] formatted {base_tool} result "
-                f"for workflow={workflow or '<none>'}"
-            ),
-            additional_context=formatted,
-        )
-    else:
-        emit_noop(
-            "PostToolUse",
-            f"{base_tool} formatter produced no output (workflow={workflow or '<none>'})",
-        )
+    tool_input = data.get("tool_input")
+    requested = tool_input.get("isolate") if isinstance(tool_input, dict) else None
+    emit_hook_output(
+        "PostToolUse",
+        system_message=f"[ivy-render] formatted {base_tool} result",
+        additional_context=verdict_line(
+            base_tool, result, requested if isinstance(requested, str) and requested else None
+        ),
+    )
 
 
 if __name__ == "__main__":
-    main()
+    run_hook_main("PostToolUse", main)

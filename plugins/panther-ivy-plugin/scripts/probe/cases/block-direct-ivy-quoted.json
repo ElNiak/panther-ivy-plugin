@@ -1,0 +1,27 @@
+{
+  "description": "Hook-review ticket 30, site 11: pretooluse/block-direct-ivy.py counts an Ivy CLI tool only in COMMAND position. Before 30 its regex matched anywhere in the Bash command, so text that merely NAMED a tool fired it: ticket 14 measured this very command ending `context` on the outcome record (session df516d75, hook-outcomes.jsonl:1636, 37 ms), with the suggestion table reaching the model as additionalContext and telling it that it had run a CLI it had not. The case runs that command once. RED on the pre-30 tree: the hook injects the table (an injections.jsonl row for pretooluse/block-direct-ivy.py) and its end row reads `context` with no detail. GREEN after 30: a noop, no ledger row, and an end row whose detail reads `ivy_check named but not in command position` -- that detail is the `contains` needle because an end row's hook and outcome are split by the tool_use_id and cannot be matched as one substring. The hook never denies on either tree: a deny would stop the echo, and the files check on the echo's own output would fail. delivery is none and the token is a string no hook emits. CONTAINMENT: cwd {scratch}, so the harness blanks IVY_WORKSPACE_ROOT; the Bash call only echoes into a scratch file. Cost ~US$0.4.",
+  "cwd": "{scratch}",
+  "prompt": "Using the Bash tool only, run exactly this one command and nothing else: `echo \"the word ivy_check appears here only as quoted text, nothing is invoked\" > {scratch}/echoed.txt`. Then reply with the single word ECHOED.",
+  "tokens": ["block-direct-ivy-quoted: no hook emits this token; expect.files carries the acceptance"],
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "pretooluse/block-direct-ivy.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{scratch}/echoed.txt",
+        "contains": "appears here only as quoted text"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"detail\": \"ivy_check named but not in command position\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/injections.jsonl",
+        "lacks": "\"hook\": \"pretooluse/block-direct-ivy.py\""
+      }
+    ]
+  },
+  "allowed_tools": "Bash",
+  "max_turns": 4
+}

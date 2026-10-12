@@ -71,12 +71,12 @@ follow-up the duplication is removed and this table is the canonical map.
 | [`record/`](record/README.md) | Hooks that record events to the workflow journal and JSONL side-channels. |
 | [`render/`](render/README.md) | Hooks that render tool results, project state, and session summaries. |
 | [`session/`](session/README.md) | SessionStart hooks not in another family (`start/check-hook-paths.py`). |
-| [`statusline/`](statusline/README.md) | Statusline cache sync + per-session overlay writes. |
+| [`statusline/`](statusline/README.md) | Mirrors the active workflow into the statusline cache's `workflow` section, and at every prompt and turn end refreshes this session's `model` and heals its `mcp` (`sync.py`). |
 | [`workspace/`](workspace/README.md) | SessionStart workspace detection + write-scope guarding + workspace-change notification. |
 
 `hooks.json` remains the canonical source for event firing order; refer
 to it (and the in-file ordering comments) when ordering matters. The
-Stop sequence in particular runs `record/session-end.py` before
+Stop sequence in particular runs `record/turn-end.py` before
 `render/summary/main.py` before `observability/observe.py`.
 
 ## See also

@@ -1,29 +1,53 @@
 # Journaling Contract
 
-This is the canonical contract for how every routable surface in the panther-ivy-plugin maintains the workflow journal at `.panther-ivy/workflow-journal.yaml` and the active-workflow YAML at `.panther-ivy/active-workflow`. The contract is load-bearing: ops-skills, the orchestrator, hook scripts, and the cleanup script all converge on the rules below. Agents are read-only on these files indirectly (they invoke ops-skills which write).
+Canonical contract for how every routable surface in the panther-ivy-plugin maintains the workflow
+journal at `.panther-ivy/workflow-journal.yaml` and the active-workflow YAML at
+`.panther-ivy/active-workflow`. Load-bearing: ops-skills, the orchestrator, hook scripts and the
+cleanup script all converge on the rules below.
 
-The contract is delivered to two surfaces:
+This file has no `paths:` frontmatter, so it auto-loads on the first Read of any file in the plugin
+tree. **Keep it short — every word here is resident for the whole session.** Two companions carry
+what is not needed on every turn:
 
-- **Main thread** — this file has no `paths:` frontmatter, so the harness auto-loads it on the first Read of any file in the plugin tree.
-- **Subagent thread** — `hooks/scripts/journaling/contract-inject.py` (registered on the SubagentStart event, or on PreToolUse(matcher="Agent") if SubagentStart cannot deliver `additionalContext`) reads this file and injects it into a dispatched plugin specialist's context. Critic agents receive only a 5-line read-only stub; non-plugin agents receive nothing.
+- `.claude/rules/journaling-writers.md` — the full event registry, the hook-output prefix
+  table, and the failure-mode detail. For anything that *writes* an event. Delivered to specialists
+  by the SubagentStart directive and to maintainers by a `hooks/**` glob.
+- `.claude/rules/journaling-internals.md` — write locking, rotation, session ownership, the
+  PROJECT.md schema, the session-activity flag and the statusline's per-session files. Maintainer-only.
 
-If the contract file is missing or unreadable, the injection hook exits with code 2 and blocks the dispatch — the contract is a hard requirement, not advisory.
+If this file is missing, unreadable, or stripped of a required section header, the SessionStart
+precondition hook (`journaling/contract-check.py`) reports `[ivy-contract] BROKEN` on the hook
+protocol (user line plus model context) and exits 0; the plugin still loads. (Until 2026-09-22 this
+said it "exits 2 and blocks the plugin from loading"; the runtime never honoured that — hook-review
+tickets 25 and 32.) The SubagentStart injection hook (`journaling/contract-inject.py`) emits only a ~1.7 KB directive naming
+this file and the writers companion, plus the `[ivy-format]` citation and severity card (subagents
+never see the output style); it never injects either body, and never exits non-zero.
 
 ## 1. Surface taxonomy
 
+**Where a row goes** (journal map ticket 06, landed by 16 on 2026-09-22): a row is filed in the
+**home** of the workflow it belongs to — `protocol-testing/<protocol>/.panther-ivy/` for the
+protocol the writer names, or the flag this session owns — never by the workspace's `active_group`
+and never by the artifact's path. Work that concerns no protocol lives in the **plugin home**,
+`protocol-testing/.panther-ivy/`, addressed as `protocol="plugin"`. Every engine write (`set`,
+`clear`, `set_build`, `append_journal`) requires `protocol` and is refused without it; hook writers
+resolve through `WorkflowContext.current(protocol, session_id)`; readers sweep every home with
+`find_active_flags()`. One session owns one flag: a `set` in another home supersedes it.
+
 | Surface | Writes journal? | Writes active-workflow YAML? |
 |---|---|---|
-| `skills/ivy/SKILL.md` (orchestrator) | YES — `workflow_resumed`, `gate_verdict` (after critic aggregation), `context_switch`, `plan_approved` (delegated to plan-mode rule), `knowledge_captured` (after G6 SOUND) | YES — `set` on dispatch; the matching ops-skill clears at terminal |
-| `skills/{scaffold,refine,experiment,review,triage,meta-self-mod}-ops/SKILL.md` | YES — `phase_transition`, `decision`, `progress`, `gate_verdict` (for hook-internal G4/G5), `error`, `pending_dispatch` | The orchestrator wrote `set` before dispatch; ops-skill clears at terminal |
-| `skills/{methodology,ivy-syntax,ivy-toolkit,specification-patterns,propagation-patterns,apt-attack-patterns,verification-failures}/SKILL.md` | NO (knowledge skills are read-only references) | NO |
+| `skills/ivy/SKILL.md` (orchestrator) | YES — `plan_approved` (delegated to plan-mode rule), `knowledge_captured` (after G6 SOUND), `decision` with `kind: "classification"` (one for each prose turn it shows a typed twin), `decision` with `summary` and `context` alone (its Knowledge Gate: a candidate learning, when a turn taught one); `workflow_ended {abandoned}` through `ivy_workflow_state(action="clear", protocol="<protocol>", outcome="abandoned")` on the warm-resume Idle choice and on a typed `/ivy stop` | YES — `set` on dispatch; the matching ops-skill clears at terminal |
+| `skills/{scaffold,refine,experiment,review,triage,meta-self-mod}-ops/SKILL.md` | YES — `phase_transition`, `decision`, `progress`, `gate_verdict` (for hook-internal G4/G5), `error` | The orchestrator wrote `set` before dispatch; ops-skill clears at terminal |
+| `skills/{methodology,ivy-syntax,ivy-toolkit,specification-patterns,propagation-patterns,apt-attack-patterns,verification-failures,reference-drift}/SKILL.md` | NO (knowledge and maintainer-audit skills are read-only references) | NO |
 | `agents/ivy-{refiner,experimenter,builder,reviewer,triage,meta}-agent.md` | NO directly — invokes its preloaded ops-skill which writes | NO directly |
-| `agents/g-{plan,fidelity,knowledge}-critic.md` | NO — returns `VERDICT_*` (or `KEEP/DROP/DEFER` for `g-knowledge-critic`); the orchestrator writes `gate_verdict` after aggregation | NO |
+| `agents/g-{plan,fidelity,knowledge}-critic.md` | NO — returns `VERDICT_*` (or `KEEP/DROP/DEFER` for `g-knowledge-critic`); `record/return-shape.py` tallies the three and writes the single `gate_verdict` | NO |
 | `commands/{nct-health,nct-iut-test}.md` | YES via the underlying ops-skill (triage / experiment) | YES via the underlying ops-skill |
-| Hook scripts | YES — `session_start` (`cleanup/stale-workflow.py`, only on actual resume or stale-clear), `gate_dispatched` (`posttooluse/gates/run-gate.py --id g0b\|g2\|g3\|g5` via `posttooluse/gates/gate_handlers.py`, `record/workflow-error.py` for G4), `error` (`record/workflow-error.py`), `progress{kind: mcp_retry}` (`mcp/retry.py`) | `cleanup/stale-workflow.py` clears stale; no other hook writes |
+| Hook scripts | YES — `session_start` (`cleanup/stale-workflow.py`, only on actual resume), `turn_end` (`record/turn-end.py`, on every Stop while a workflow is active — the row named `session_end` until 2026-09-21; old rows are read back as `turn_end`), `workflow_ended {expired}` (`cleanup/stale-workflow.py`, written inside `clear_active_workflow` on the stale-clear — never a `session_start` there, since 2026-09-21), `gate_dispatched` (`posttooluse/gates/run-gate.py --id g0b\|g2\|g3\|g5` via `posttooluse/gates/gate_handlers.py`, `record/workflow-error.py` for G4, `record/g1-blueprint-done.py` for G1 when an accepted `set` ends the builder's blueprint phase (`workflow="build"`, `phase="2"`), `record/turn-end.py` for G6 at a turn end with a fresh batch while knowledge capture is on — the orchestrator writes neither since hook-review ticket 33), `error` (`record/workflow-error.py`), `progress{kind: mcp_retry}` (`mcp/retry.py`), `progress{kind: agent_dispatch_start\|complete}` (`record/agent-dispatch.py`; `agent_dispatch_failure` is caller-written, not hook-written — per `.claude/rules/agent-dispatch.md`), `gate_verdict` (`record/return-shape.py`, on the third verdict of a G0/G0b/G6 critic fan-out — see §6), `gate_dispatched` for **g0, g7 and g8** (`record/agent-dispatch.py`'s `_JOURNALLED_GATES`, on the first critic of each fan-out; this cell said "g0 only" until 2026-09-22, hook-review ticket 21) | `cleanup/stale-workflow.py` clears stale; no other hook writes |
 
 `progress{kind: fix_attempt}` is written by `refine-ops/SKILL.md` Phase 7 (the fix-attempt counter loop), not by a hook. Attribution matters when grepping the journal for diagnostic context.
 
-Several Stop-hook readers (`record/session-end.py`, `render/summary/main.py`, `render.summary.audit_journal`) gate their output on a **per-session activity flag** (see §11). When the flag is absent, those hooks emit the one-line confirmation `[ivy-session] no ivy activity this session — skipping summary` and return without journal writes or lint output. The activity flag is **not** a journal event; it is a side-channel state file documented in §11.
+`record/turn-end.py` (Stop) and `render/summary/main.py` (SessionEnd) gate their output on a **per-session activity flag** (`journaling-internals.md` §11); the SessionEnd summary also accepts this session's own journal rows or ivy-tools calls as activity, so a flag kept where that run does not look cannot hide a session's work. With no activity they emit an `[ivy-noop]` confirmation and return without journal writes or lint output. The activity flag is **not** a journal event; it is a side-channel state file documented in `journaling-internals.md` §11.
+
 
 ## 2. Per-turn lifecycle (decision tree)
 
@@ -34,23 +58,23 @@ digraph journaling_lifecycle {
   plan_mode      [shape=diamond, label="plan-mode\nactive?"];
   plan_branch    [shape=box, label="plan-authoring branch\n(per plan-mode.md);\nPhase 1.5 SKIPPED"];
   orch_phase1    [shape=box, label="orchestrator Phase 1\nread active-workflow YAML\nread journal last_n=20"];
-  pending_check  [shape=diamond, label="fresh\npending_dispatch\n(<2h)?"];
-  warm_resume    [shape=box, label="WARM RESUME\n1. append workflow_resumed\n2. set_active_workflow(target, init)\n3. dispatch matching agent"];
-  cold_start     [shape=box, label="COLD START\n1. classify intent from prompt\n2. set_active_workflow(target, init)\n3. dispatch matching agent"];
-  agent_run      [shape=box, label="subagent runs ops-skill\n(SubagentStart hook injects\nthis contract,\ngated by subagent_type)"];
+  plan_check     [shape=diamond, label="fresh\nplan_approved?"];
+  plan_gate      [shape=box, label="G0 PLAN GATE\n1. g-plan-critic x3\n2. on SOUND: set_active_workflow(\n   plan's workflow, phase_before_plan)\n3. dispatch matching agent"];
+  cold_start     [shape=box, label="COLD START\n1. classify intent from prompt\n2. set_active_workflow(target, '0')\n3. dispatch matching agent"];
+  agent_run      [shape=box, label="subagent runs ops-skill\n(SubagentStart hook injects\nthis contract,\ngated by agent_type)"];
   ops_writes     [shape=box, label="ops-skill writes:\nphase_transition / decision /\nprogress / gate_verdict / error"];
   terminal_check [shape=diamond, label="phase done?"];
-  terminal       [shape=box, label="ops-skill terminal HARD-GATE\n1. append_pending_dispatch(next)\n   (optional)\n2. clear_active_workflow\n3. emit terminal-state msg"];
+  terminal       [shape=box, label="ops-skill terminal HARD-GATE\n1. clear_active_workflow(outcome)\n   -> writes workflow_ended\n2. emit terminal-state msg\n3. reply names the next step"];
   return         [shape=box, label="orchestrator returns to user;\nturn ends"];
 
   user_turn -> plan_mode;
   plan_mode -> plan_branch [label="yes"];
   plan_mode -> orch_phase1 [label="no"];
   plan_branch -> return;
-  orch_phase1 -> pending_check;
-  pending_check -> warm_resume [label="yes"];
-  pending_check -> cold_start  [label="no"];
-  warm_resume -> agent_run;
+  orch_phase1 -> plan_check;
+  plan_check -> plan_gate  [label="yes"];
+  plan_check -> cold_start [label="no"];
+  plan_gate -> agent_run;
   cold_start  -> agent_run;
   agent_run -> ops_writes;
   ops_writes -> terminal_check;
@@ -60,77 +84,99 @@ digraph journaling_lifecycle {
 }
 ```
 
+
+### PROJECT.md and warm-resume
+
+`protocol-testing/<protocol>/PROJECT.md` is a derived per-protocol snapshot the orchestrator reads at
+session entry. Warm-resume's "is this workflow finished" test is `mode != "idle"` alone, and `mode`
+derives from whether `.panther-ivy/active-workflow` is present — every ops-skill clears that file at
+its terminal HARD-GATE (§5), so the file's presence is what distinguishes an interrupted workflow
+from a finished one. PROJECT.md is never hand-edited. Schema, regeneration trigger and failure modes:
+`journaling-internals.md` §10.
+
 ## 3. Event payload schemas
 
-The list below is closed. Adding a new event type requires editing `_VALID_EVENT_TYPES` in `hooks/scripts/workflow_state.py` AND `ivy_lsp/mcp/tools/workflow_state.py` AND this table in the same change. Runtime rejection of an unknown event type is silent (`append_journal_event` returns False) — drift is caught by review, not by the validator.
+The event-type list is **closed**: an unknown type is rejected without a write (the hook's
+`append_journal_event` returns False and warns via `push_warning`; the MCP tool returns an
+`error_response`). A known type missing a required field warns but is still written.
 
-| Event type | Required fields | Optional fields | Writer |
-|---|---|---|---|
-| `session_start` | `resumed_from` (str or null) | `stale_cleared` (bool) | `cleanup/stale-workflow.py` — written **only** on actual resume (non-stale active workflow present) or stale-clear; **not** on idle session start (no active workflow). |
-| `session_end` | `reason` (str) | — | `record/session-end.py` |
-| `phase_transition` | `from` (str), `to` (str) | — | ops-skill at phase boundary |
-| `decision` | `summary` (str), `context` (str) | — | ops-skill on user-driven choice |
-| `progress` | `detail` (str) OR `kind` (str) + kind-specific fields | varies by `kind` | ops-skill |
-| `progress{kind: fix_attempt}` | `kind: "fix_attempt"`, `key` (file path), `attempt` (int) | — | `refine-ops/SKILL.md` Phase 7 |
-| `progress{kind: mcp_retry}` | `kind: "mcp_retry"`, `tool` (str), `outcome` (str) | — | `hooks/scripts/mcp/retry.py` |
-| `progress{kind: agent_dispatch_*}` | `kind`, `agent`, `workflow`, `phase` | `reason` (failure mode) | per `.claude/rules/agent-dispatch.md` |
-| `progress{kind: skill_invoked}` | `kind: "skill_invoked"`, `skill` (str: full plugin-prefixed name), `workflow` (str), `phase` (str) | — | `hooks/scripts/record/skill-invocation.py` (only fires when an ops-skill — `scaffold-ops`, `refine-ops`, `experiment-ops`, `review-ops`, `triage-ops`, `meta-self-mod-ops` — is invoked inside an active workflow). The orchestrator reads this on its next turn for warm-resume routing. |
-| `progress{kind: question_answered}` | `kind: "question_answered"`, `record_id` (str: 12-char id matching the JSONL line), `question_count` (int), `answer_count` (int) | — | `hooks/scripts/record/askuserquestion.py` (PostToolUse:AskUserQuestion). The full question/answer text lives in the JSONL log at `.panther-ivy/askuserquestion-log.jsonl`; the journal entry is the compact pointer so the YAML stays small. |
-| `error` | `pattern` (str), `file` (str), `line` (int) | `tool_name`, `tool_result_excerpt` | `record/workflow-error.py`; ops-skill on caught exception |
-| `context_switch` | `detection` (str), `mode` (str) | — | orchestrator on plan-mode entry / exit |
-| `gate_dispatched` | `gate` (str: `g0`/`g0b`/`g2`/`g3`/`g4`/`g5`/`g6`), `trigger` (str), `artifact` (str) | `layer`, `methodology`, `tool_name`, `plan_approved_ts` (g0b only) | `posttooluse/gates/run-gate.py --id g0b\|g2\|g3\|g5` (logic in `posttooluse/gates/gate_handlers.py`), `record/workflow-error.py` (G4) |
-| `gate_verdict` | `gate` (str), `verdict` (str: `sound`/`unsound`/`abstain`), `vote` (str: e.g. `2-of-3`) | `patterns` (list of `#NN`), `cycle` (int), `tier` (str), `duration_s` (number), `abstain_reason` (str if `verdict=abstain`) | orchestrator after critic fan-out aggregation |
-| `plan_approved` | `workflow` (str: caller), `phase_before_plan` (str), `plan_file` (str: abs path) | `supersedes` (list of str) | plan-mode procedure (per `plan-mode.md` Step 4) |
-| `workflow_resumed` | `workflow` (str: caller being resumed), `phase_after_resume` (str), `source_pending_dispatch_index` (int) | `g0_cycle` (int) if traced from G0 SOUND | orchestrator on `pending_dispatch` consumption (Phase 1.5) |
-| `knowledge_captured` | `rule_file` (str: dest path under `~/.claude/projects/<project>/memory/feedback_<topic>.md`), `summary` (str) | `g6_cycle` (int), `kept_count` (int), `dropped_count` (int) | orchestrator after G6 `g-knowledge-critic` SOUND verdict |
-| `pending_dispatch` | `target_workflow` (str), `reason` (str) | `phase_hint` (str), `source_workflow` (str), `source_phase` (str) | ops-skill terminal HARD-GATE via `append_pending_dispatch` helper |
+**The full registry lives in `.claude/rules/journaling-writers.md` §3.** Read it before
+writing any event type not listed below. The three types the main-thread orchestrator writes itself
+are kept here so it never needs that file:
+
+| Event type | Required | Optional |
+|---|---|---|
+| `plan_approved` | `workflow` (caller), `phase_before_plan`, `plan_file` (abs path) | `supersedes` (list) |
+| `knowledge_captured` | `rule_file`, `summary` | `g6_cycle`, `kept_count`, `dropped_count` |
+| `decision` (how a prose turn was classified, or a candidate learning) | `summary` | `context`, `determination_id` (the determination a pointer row points at; the orchestrator's own rows carry none), `kind` (`"classification"`: the knowledge-capture extractor skips a row of this kind), `prompt_excerpt` (the opening of the user's message, at most 512 bytes), `twin`, `route`, `corrects` (the `event_id` of the row this one overrides) |
+
+`workflow_ended` (`outcome`, `workflow`, `last_phase`; optional `idle_for_s`, `detail`) is **never
+appended directly**: the clear writes it — `ivy_workflow_state(action="clear", protocol="<protocol>", outcome=…)` and the
+hook library's `clear_active_workflow(outcome=…)` — so no caller can end a workflow without the
+journal recording why (§5). `context_switch` was retired on 2026-09-21: nothing had written it since
+2026-04-28, and its archived rows stay readable because the registry is consulted only on writes.
+`pending_dispatch` and `workflow_resumed` were retired with the orchestrator's last instruction to
+write them: after a SOUND plan gate it sets the plan's workflow and dispatches in the same turn.
+Their archived rows stay readable the same way, read back exactly as written.
+
+Every row's envelope is `{ts, type, workflow, phase, payload, event_id, session_id}` on both
+surfaces. `session_id` is the bare Claude Code id of the session that wrote the row, or `null`: hook
+writers take it from the hook payload; the engine writes `null` and returns the `event_id`(s) it
+wrote, and the PostToolUse hook `record/journal-stamp.py` stamps those rows (journal map tickets 02
+and 14, 2026-09-21). `null` reads as "not mine" — never as a match.
+
+Adding a new event type requires editing `_VALID_EVENT_TYPES` and `_EVENT_PAYLOAD_SCHEMA` — and
+`_EVENT_VALUE_ENUMS` for any field whose value is drawn from a fixed list, whoever picks it,
+`_FIELD_SHAPES` for any field that must be a path or a list of references (a failing value or
+element is warned about and written as `null`; journal map ticket 15) — in **both**
+`hooks/scripts/lib/workflow_state/context.py` and `ivy_lsp/mcp/tools/workflow_state.py`, the registry
+table in `journaling-writers.md`, and the corresponding case in
+`tests/test_journal_schema_validation.py` plus its ivy-lsp mirror — in the same change.
 
 ## 4. Idempotency, plan-mode, and concurrency
 
-The pair `pending_dispatch` (producer) + `workflow_resumed` (consumer) implements turn-boundary-safe hand-off. The orchestrator MUST write `workflow_resumed` BEFORE `set_active_workflow` and BEFORE the actual dispatch. Order matters: if the orchestrator crashes between consume and dispatch, the next-turn read sees `workflow_resumed` already paired with the `pending_dispatch` index, so the same `pending_dispatch` is not consumed twice.
+When plan mode is active (detected per `plan-mode.md` § Detection signals), the orchestrator's
+Phase 1.5 is skipped entirely and it drops to plan authoring. The `plan_approved` row it appends
+before `ExitPlanMode` is what the next turn's G0 plan-gate reads; nothing else crosses the turn.
 
-### 4.1 Plan-mode skip clause
-
-When plan-mode is active (detected per `plan-mode.md` § Detection signals), the orchestrator's Phase 1.5 is skipped entirely. The `pending_dispatch` is NOT consumed; no `workflow_resumed` is written. The orchestrator drops to the plan-authoring branch.
-
-Reason: `workflow_resumed` is the consume-marker. Writing it without an actual dispatch would break the pair semantics — the next-turn post-`ExitPlanMode` orchestrator would see the pair complete and skip re-consumption, losing the hand-off entirely.
-
-Acknowledged risk: a plan-authoring session that exceeds 2 h causes the unconsumed `pending_dispatch` to go stale (per `is_workflow_stale` in `workflow_state.py`) and be silently dropped. The user re-invokes the workflow manually post-`ExitPlanMode` if needed. A contributor reading the journal after a long plan-mode session sees a `pending_dispatch` with no paired `workflow_resumed` — that is expected behaviour, not a bug.
-
-### 4.2 Sequential-write assumption
-
-The current architecture assumes only one writer (the active ops-skill or the orchestrator) writes the journal at any given time. `append_journal_event` (`hooks/scripts/workflow_state.py:461-509`) is read-modify-write with no file locking.
-
-Today the architecture ensures sequencing:
-
-- PostToolUse hooks fire in `hooks.json` order (per `postuse-hook-ordering.md`).
-- Ops-skills run sequentially via `pending_dispatch` hand-off across turn boundaries.
-- Critics dispatched in parallel (G0 / G0b / G6 each fire 3 critics) do NOT write the journal — they return verdicts, the orchestrator writes a single `gate_verdict` after aggregation.
-
-Forward-looking note: a future change introducing parallel ops-skill dispatch (e.g. simultaneous scaffold + review) would require adding `fcntl` locking to `append_journal_event` or moving to an append-only journal format. The contract assumes sequential discipline; do not violate it without addressing the locking gap.
-
-### 4.3 Journal rotation
-
-`rotate_journal` (`hooks/scripts/workflow_state.py:581-625`) archives the oldest half of journal entries when the file exceeds 200 entries; archived entries land in `.panther-ivy/journal-archive/YYYY-MM-DD.yaml`.
-
-The orchestrator's Phase 1 read of `last_n=20` is unaffected by rotation. A `pending_dispatch` from a much earlier session that escaped consumption may live in the archive, but the 2-hour staleness check happens before any archive lookup is needed, so this is benign in normal operation. A contributor investigating a missing `workflow_resumed` across a session boundary should grep the archive directory.
+Write locking (§4.2), session ownership of the active-workflow file (§4.3) and journal rotation
+(§4.4) are in `journaling-internals.md`. The one rule a caller must know: **every journal writer goes
+through `append_journal_event`**, which holds an advisory `flock`; a writer that bypasses it races
+the ones that do, and a racing write is silently dropped.
 
 ## 5. Terminal-state HARD-GATE (every ops-skill)
 
 Before ending its turn, every ops-skill MUST do exactly this in this order:
 
-1. (optional) `ivy_workflow_state(action="append_journal", event_type="pending_dispatch", state='{"target_workflow":"<next>", "reason":"<why>", "phase_hint":"<optional>"}')` — equivalently, call `append_pending_dispatch` directly.
-2. `ivy_workflow_state(action="clear", protocol="<protocol>")`.
-3. Emit the user-facing terminal-state message in the format `[ivy-{workflow}] {phase} {verdict}. {next_action_phrase}`.
-4. END TURN — do not `Skill()` into another ops-skill, do not `Agent()` dispatch.
+1. `ivy_workflow_state(action="clear", protocol="<protocol>", outcome="completed")`. The clear itself appends `workflow_ended` with that `outcome`, so the journal records *why* every workflow ended: `completed` here; `abandoned` on the abandon paths in `agent-dispatch.md` and `mcp-tool-reliability.md` and on the warm-resume Idle choice; `expired` and `superseded` are computed by the stale-clear hook and by `set` over a different live workflow, never passed by a skill. A clear with no `outcome` still clears, writes `unspecified` and warns — a refused clear would leave the zombie flag the event exists to end. Optional `detail="<free text>"` rides beside the outcome, capped at 500 characters.
+2. Emit the user-facing terminal-state message in the format `[ivy-{workflow}] {phase} {verdict}.` (§8).
+3. END TURN — do not `Skill()` into another ops-skill, do not `Agent()` dispatch.
 
-`pending_dispatch` is optional (no hand-off needed → just clear). Direct `Skill()` or `Agent()` calls between ops-skills are forbidden — the orchestrator owns dispatch.
+What should run next goes in the reply's `next_dispatch_hint` (§6.1), `null` when the work is complete; the orchestrator reads it and dispatches. Direct `Skill()` or `Agent()` calls between ops-skills are forbidden — the orchestrator owns dispatch.
 
-Per `.claude/rules/skill-conventions.md` and the project's `feedback_autoload_rule_no_pointer_stub`, ops-skill bodies (scaffold-ops, refine-ops, experiment-ops, review-ops, triage-ops, meta-self-mod-ops) retain only their per-workflow Terminal sections with concrete `pending_dispatch` examples and per-workflow next-step phrasing. The abstract HARD-GATE rule above lives only in this contract document; it is not duplicated in the ops-skill bodies.
+Per `.claude/rules/skill-conventions.md` and the project's `feedback_autoload_rule_no_pointer_stub`, ops-skill bodies (scaffold-ops, refine-ops, experiment-ops, review-ops, triage-ops, meta-self-mod-ops) retain only their per-workflow Terminal sections with concrete `next_dispatch_hint` examples. The abstract HARD-GATE rule above lives only in this contract document; it is not duplicated in the ops-skill bodies.
+
 
 ## 6. Subagent return shapes (canonical)
 
 Two existing shapes are canonical for plugin subagents. New plugin agents MUST match one of them.
+
+**These are now read back.** `hooks/scripts/record/return-shape.py` validates a specialist's reply
+against §6.1 and the auditor's against §6.3 on `SubagentStop`, and a critic's against §6.2 on
+`PostToolUse:Agent` / `PostToolUseFailure:Agent` (since 2026-09-23, where it also tallies the vote —
+§6.2), and on a non-conforming reply emits
+`[ivy-return]` and — when a workflow is active — appends
+`error{pattern: "return_shape_violation", agent, contract_section, violations}`. Until 2026-09-07
+nothing checked either shape: the orchestrator consumes the reply as prose, so an agent that omitted
+`next_dispatch_hint` or invented a `gate_status` was indistinguishable from one that complied, and
+the divergence surfaced later as a dispatch that failed to chain.
+
+The check reports and does not block, deliberately. On either event the agent has already run and its
+work is already on disk, so refusing the reply would achieve nothing; what is achievable is that the
+violation is visible in the transcript and durable in the journal. It is tolerant about framing (JSON
+inside prose or a fence is fine) and strict about content, and an empty specialist or auditor reply
+is not a violation — 184 of 503 archived SubagentStop records carry no message at all. **An empty
+critic reply is one** (§6.2): it cannot vote, so it is tallied `UNREADABLE` and journalled.
 
 ### 6.1 Specialist agents
 
@@ -149,11 +195,27 @@ Return ≤ 800 words total. JSON shape:
 
 The orchestrator reads `claim` and `next_dispatch_hint` to drive its next dispatch; `evidence_paths` and `tool_invocations` are surfaced to the user; `gate_status` reflects the most recent gate verdict relevant to the agent's run.
 
+**`evidence_paths` is not restricted to `protocol-testing/`.** The example above shows spec paths because five of the six specialists cite specs, but `ivy-experimenter-agent` cites run artifacts — `outputs/<exp_id>/<file>:<line>`, the IUT log, the pcap, `test_results.yaml` — and that is correct, not drift. Its evidence for a trace verdict *is* the run output; pointing at a spec line instead would cite something the run did not produce. The rule the field encodes is "a path a reader can open to check the claim", and the exemplar is one specialist's instance of it, not its definition.
+
 The orchestrator does NOT use the return shape to learn which journal events the agent's ops-skill wrote — it reads the journal directly. The journal is the single source of truth; the return shape is a verdict summary, not a write log.
 
 ### 6.2 Critic agents
 
-`agents/g-{plan,fidelity,knowledge}-critic.md` all return:
+The three gate critics return a `VERDICT_*` line. The block below is the **advisory** template for
+it — the shape to reach for, not a schema to conform to. What is actually required is the
+`VERDICT_SOUND` / `VERDICT_UNSOUND` / `VERDICT_ABSTAIN` token, which is the only part
+`record/return-shape.py` reads back and the only part the 2-of-3 vote needs.
+
+**Canonical is the underscore; the validator also tolerates `VERDICT: <value>` since 2026-09-11.**
+That tolerance is not a second contract — it is a failure mode being downgraded. The ten rubrics under
+`skills/ivy/references/critic_prompts/` printed the colon form while `VERDICT_RE` matched only the
+underscore, so a critic obeying its own rubric produced a reply the tally could not parse: the gate
+then **silently never finished**, because `is_complete()` never saw a third verdict. Three of six live
+fan-outs wrote no `gate_verdict` at all (map #3, ticket 09, finding 4). The rubrics now emit the
+canonical token and `tests/test_critic_rubric_verdict_tokens.py` keeps them there; the parser stays
+forgiving so the next drift degrades to "tallied anyway" instead of stalling a gate in silence. The three critics do
+**not** return one identical shape, and that is the ruled-correct state rather than drift to be
+tidied away:
 
 ```
 VERDICT_<value>(#0X, "<reason>", "<scope>")
@@ -168,181 +230,109 @@ Recommendation (only on UNSOUND):
 
 `g-knowledge-critic` additionally emits a per-candidate `KEEP / DROP / DEFER` list before the per-batch VERDICT.
 
-The orchestrator aggregates 3 verdicts via 2-of-3 vote per `references/parallel-dispatch.md`, then writes a single `gate_verdict` event with the aggregated outcome.
+**Its UNSOUND carries two fields, not three, and that is correct.** It returns
+`VERDICT_UNSOUND(#0X, "<reason>")` with no `"<scope>"`, because its verdict is *per-batch* — a
+judgement about the whole set of candidate learnings — and a batch has no single file:line scope to
+name. The template's third field assumes a verdict about one artifact, which is true of the other
+two critics and false of this one. Requiring a `<scope>` here would force it to invent one.
+
+Only `g-plan-critic` carries an `## Output Format` section in its body; the other two do not. That
+is a consequence of the template being advisory, not an omission to fix.
+
+`record/return-shape.py`, registered on `PostToolUse` and `PostToolUseFailure` for the `Agent` tool, counts each critic return into the tally of the gate its dispatch `description` names, aggregates the three via the 2-of-3 vote in `references/parallel-dispatch.md`, and writes the single `gate_verdict` event. The orchestrator must NOT append a second `gate_verdict` for the same fan-out.
+
+**Unreadable replies vote ABSTAIN.** A reply with no `VERDICT_*` token — including an empty one — a critic whose result is not `completed`, and a critic that errored (`PostToolUseFailure`) are each tallied as the literal `UNREADABLE`, counted as ABSTAIN by the vote, and journalled as `error{pattern: "return_shape_violation", contract_section: "§6.2"}`. The `tally` field keeps `UNREADABLE` as recorded; `vote` counts it as ABSTAIN; a verdict of ABSTAIN reached with an `UNREADABLE` in the tally carries `abstain_reason: "unreadable_reply"`. So a fan-out always closes on its third return. Until 2026-09-23 an unreadable reply was never tallied and its gate stalled at two of three with no verdict; the probe `gate-fanout-unreadable-RED2-e94f204` recorded exactly that (hook-review ticket 27's R4 and R8, landed by ticket 42).
+
+**The hook's `[ivy-gate]` line reaches the orchestrator, and the orchestrator routes on it.** On the third return the hook emits `[ivy-gate] <G> <OUTCOME> by <n>-of-3 asymmetric vote (<tally>); <action> -- appended to journal at <path>` as `systemMessage` for the user **and** `additionalContext` for the model; `PostToolUse` delivers the latter in the same turn. **This section said the opposite until 2026-09-23** — "the orchestrator has to run that vote itself" — and was right then: the count ran on `SubagentStop`, which is absent from `_EVENTS_WITH_HOOK_SPECIFIC_OUTPUT`, and `systemMessage` never reaches the model (measured 2026-09-09 by two contained `claude -p` probes). Hook-review ticket 27's R2 and R6 moved the count (landed by ticket 42).
+
+**Fallback:** if no `[ivy-gate]` line came with the third return, or it says the journal append was rejected or not journalled, the orchestrator aggregates the three returns itself — they land in its own context, and the vote is specified in `skills/ivy/references/parallel-dispatch.md` — and writes the `gate_verdict` only after checking the journal holds none. The two steps the hook can never perform — halting to ask the user, and re-dispatching — are always the orchestrator's.
+
+**An abandoned fan-out is discarded, not completed.** A tally still short of three when the next user prompt arrives is discarded by `prompt/style.py` (UserPromptSubmit) with no `gate_verdict`, and both the user and the model are told `[ivy-gate] <G> fan-out abandoned (<k> of 3 returned); tally discarded, gate still owed`. The gate stays owed and is re-fanned from an empty tally. No age guard is needed: a prompt queued while critics run fired `UserPromptSubmit` only after every critic had returned (one headless measurement, ticket 42 Step 0.2; an interactive queue is unmeasured). Hook-review ticket 27's R5, landed by ticket 42.
+
+
+### 6.3 The blind read-back auditor
+
+`agents/ivy-readback-auditor.md` returns **prose**: ordinary English describing what one predicate
+literally asserts, given comment-masked Ivy source and nothing else.
+
+```
+<two to five sentences of prose, longer when the predicate needs it>
+```
+
+It fits neither shape above, and the difference is not cosmetic — **it renders, it does not judge**.
+A rendering is an input to a comparison a human performs; a verdict is the comparison. The auditor
+never sees the requirement its predicate is supposed to implement, so it is not merely discouraged
+from judging, it is structurally unable to.
+
+Three fields the other two shapes carry are therefore **forbidden here, not optional**:
+
+- **no verdict** — no `VERDICT_SOUND` / `VERDICT_UNSOUND` / `VERDICT_ABSTAIN` token;
+- **no confidence score**;
+- **no `gate_status`**.
+
+Also no headings, no bullet lists, no recommendation, and **no word cap** — unlike §6.1's 800, the
+auditor's own prompt says to go longer when a predicate needs it, because several conjuncts plus a
+quantifier range plus a construct note plus a vacuity note do not compress into five sentences, and
+compressing them is exactly where literalness dies.
+
+**The auditor takes no part in any 2-of-3 vote.** It is not dispatched three times, no fan-out
+aggregates it, and `record/return-shape.py` must never tally it. The hooks enforce that by kind, not
+by description: `record/agent-dispatch.py` opens a tally only for a `critic`-kind dispatch, and
+`record/return-shape.py` counts only a `critic`-kind return, so an `auditor` feeds no gate whatever
+its description says. Until 2026-09-23 this paragraph warned that a read-back under a gate-shaped
+description (`gate_from_description` word-boundary-matches `G` followed by a digit) would make
+`pending_gate()` see two open gates and stop tallying every real gate; `pending_gate()` is gone —
+each critic return now names its own gate (hook-review ticket 27's R2, landed by ticket 42). Keep the
+convention anyway, as hygiene: dispatch it as `Agent(description="read-back <protocol>:<line>", …)`,
+never with `G` + a digit anywhere in that string.
+
+It writes no journal event. §1's surface table does not list it, and its dispatch stub says so
+directly; the orchestrator records what it returns.
+
+`classify()` (`lib/hook_utils/agent_identity.py`) gives it its own `auditor` kind, distinct from
+`specialist` and `critic`, and `journaling/contract-inject.py` injects a dedicated auditor stub that
+deliberately mentions neither "verdict" nor any file path. `lib/return_shape.py::validate_auditor_return`
+reads this section back, asserting the **absence** of the three forbidden fields.
 
 ## 7. Hook output prefixes
 
-Hook scripts emit twin-key output via `hook_utils.emit_hook_output` (per `output-style.md`). The full prefix table lives in `output-style.md`; the journaling-relevant additions are:
+Hook scripts emit twin-key output via `hook_utils.emit_hook_output`: `systemMessage` for what the
+user must see, `additionalContext` for background the model should have. Writers of persistent state
+compose their `systemMessage` from the T1/T2/T3 templates.
 
-| Prefix / Marker | Event | Meaning |
-|---|---|---|
-| `[ivy-journal]` | SubagentStart (or PreToolUse(matcher="Agent") fallback) | The journaling-contract injection hook fired for a dispatched specialist. Critics receive the marker plus the read-only stub; non-plugin agents receive nothing. |
-| `[ivy-resume]` | orchestrator user-visible message | The orchestrator consumed a fresh `pending_dispatch` and is warm-resuming a workflow. Format: `[ivy-resume] resuming <workflow> (<phase>) from <source_workflow>'s pending_dispatch`. |
-
-Hooks that *write* journal events (or any other persistent state) compose their `systemMessage` from one of the three canonical templates documented in `output-style.md` § "State-persistence message templates (T1 / T2 / T3)". `T2 (journal)` is the relevant template for journal writes — example: `[ivy-gate] G2 modeling-gate dispatched appended to journal at .panther-ivy/workflow-journal.yaml (entry=#42)`. The discipline is enforced by `tests/test_observability_write_discipline.py`.
+**The full prefix table is in `journaling-writers.md` §7**, and the complete marker table (including
+non-journal markers) is in `.claude/rules/output-style.md`. The discipline is enforced by
+`tests/test_observability_write_discipline.py`.
 
 ## 8. User-facing terminal-state message format
 
 Every ops-skill MUST emit a one-liner before its `clear_active_workflow` call:
 
 ```
-[ivy-{workflow}] {phase} {verdict}. {next_action_phrase}
+[ivy-{workflow}] {phase} {verdict}.
 ```
 
 Examples:
 
-- `[ivy-refine] Phase 4 PASS (G4 SOUND, 2-of-3). Dispatching review for coverage follow-up.`
-- `[ivy-scaffold] Phase 4 PASS. Handing off to refine (post-modeling verification).`
-- `[ivy-review] Phase 3 PASS (G5 SOUND). Workflow complete; no further dispatch.`
-- `[ivy-triage] Repair complete. Resuming refine (caller of preflight).`
+- `[ivy-refine] Phase 4 PASS (G4 SOUND, 2-of-3).`
+- `[ivy-build] Phase 4 PASS.`
+- `[ivy-review] Phase 3 PASS.`
+- `[ivy-triage] Repair complete.`
 
-Verdicts use the appropriate severity system per `ivy-formatting.md`: tool-outcome (`PASS / FAIL / WARN`) for mechanical results; gate-verdict (`SOUND / UNSOUND(#NN) / ABSTAIN`) for adversarial-vote outcomes.
+The line says how the phase ended; what should run next goes in `next_dispatch_hint` (§5).
+
+Verdicts use the appropriate severity system per `output-styles/ivy-guided.md` § "Citation and formatting": tool-outcome (`PASS / FAIL / WARN`) for mechanical results; gate-verdict (`SOUND / UNSOUND(#NN) / ABSTAIN`) for adversarial-vote outcomes.
+
 
 ## 9. Failure modes
 
-The contract is load-bearing. Failure modes documented:
+Three that a caller can hit at runtime: an **unknown plugin agent name** makes the injection hook
+emit `[ivy-journal] ERROR: unknown panther-ivy-plugin agent <name>; contract NOT injected` and inject
+nothing, and dispatch proceeds without a contract (until 2026-09-23 it fell back to the read-only
+critic stub — hook-review ticket 27's R3, landed by ticket 42); a **gate fan-out abandoned short of
+three returns** is discarded at the next user prompt with no `gate_verdict`, and the gate stays owed
+(§6.2); a **journal write that bypasses `append_journal_event`** races the locked writers and is
+silently dropped.
 
-- **Contract file unreadable** — the SubagentStart injection hook exits 2 and blocks the dispatch. The user sees a hook-error message and fixes the file before retrying.
-- **Unknown plugin agent name** — the injection hook logs `unknown panther-ivy-plugin agent: <name>` to stderr and emits the 5-line read-only stub as a fail-safe default. Dispatch proceeds. Adding a new agent to the plugin requires updating the gating switch in the hook script.
-- **Journal write race** — does not happen under the sequential-write assumption (§4.2). If a future change violates the assumption, `append_journal_event` will silently drop one of the racing writes (the later one wins). Add `fcntl` locking before introducing parallelism.
-- **Legacy active-workflow names** — `_KNOWN_WORKFLOWS` in `workflow_state.py` is the unprefixed set (`navigate`, `scaffold`, `refine`, `experiment`, `review`, `triage`, `meta`). Legacy prefixed names (`workflow-verify`, `workflow-build`, etc.) are migrated by the user-invoked one-shot `scripts/migrate_legacy_workflow.py`, NOT by `cleanup/stale-workflow.py` (per `feedback_no_backward_compat_shims`).
-
-## 10. PROJECT.md as a derived view
-
-`protocol-testing/<protocol>/PROJECT.md` is a per-protocol rolled-up status view of the workflow journal. It is a *derived* artifact: never hand-edited. The journal at `.panther-ivy/workflow-journal.yaml` is the single source of truth; PROJECT.md is the convenient snapshot the orchestrator reads at session entry to drive warm-resume.
-
-Why this exists: the journal is append-only and grows linearly; the orchestrator needs a constant-time read of "current mode, current phase, last verify status, open counterexamples." Walking the full journal on every session entry would scale poorly. PROJECT.md is the rolled-up view, regenerated only when the workflow state changes.
-
-### 10.1 Schema
-
-The schema is owned by `hooks/scripts/project_md_state.py:PROJECT_MD_KEYS` (10 keys). Frontmatter shape:
-
-```yaml
----
-protocol: <name>           # bgp, quic, apt, minip, coap
-version: <RFC version>     # e.g., rfc4271; 'unknown' if not yet inferred
-mode: scaffold | refine | experiment | idle
-phase: 0..10               # 0 = idle; 1..10 = canonical NCT phases
-journal_pointer: .panther-ivy/workflow-journal.yaml#<event_id-or-null>
-last_verify:
-  status: SAT | UNSAT | NOT_RUN
-  timestamp: <iso-or-null>
-  isolate: <name-or-null>
-rfc_sections_covered: [<payload>...]
-open_counterexamples: [{phase, isolate, last_observed}, ...]
-last_iut_run: null | {iut, verdict, timestamp}   # verdict ∈ NO_VIOLATION_FOUND / NON_COMPLIANT / TESTER_CRASH / IUT_CRASH
-deferred_layers: [<payload>...]
----
-```
-
-### 10.2 Regeneration trigger
-
-A PostToolUse hook on `mcp__.*ivy_workflow_state` (registered as `render/project-md.py`) fires for `action="set"|"clear"` and invokes `scripts/render-project-md.py` against the active workspace's `protocol-testing/<workspace>/` directory. `get`/`list`/other actions skip silently.
-
-The render script reads:
-- `.panther-ivy/workflow-journal.yaml` — for the rolled-up state.
-
-The render script writes:
-- `<protocol-dir>/PROJECT.md` — frontmatter only (no body).
-
-Regeneration is idempotent: re-running on identical state produces an identical file. The hook's user-facing systemMessage uses the `[ivy-project-md]` marker.
-
-### 10.3 Cross-reference with the journal
-
-`journal_pointer` in PROJECT.md frontmatter points at the `event_id` of the journal event that produced the current view (or `null` if the journal is empty). If they disagree (orchestrator edits PROJECT.md without journal append), the journal is authoritative — re-run `scripts/render-project-md.py` to bring PROJECT.md back in sync.
-
-### 10.4 Bootstrap
-
-`scripts/migrate-bootstrap-project-md.py` is the one-shot bootstrap that seeds an idle PROJECT.md (mode=idle, phase=0, NOT_RUN, empty arrays) for every known protocol directory. Skips dirs that already have a PROJECT.md. Deletable after the first sweep per `feedback_no_backward_compat_shims`.
-
-### 10.5 Failure modes
-
-- **PROJECT.md absent or unreadable** — orchestrator's warm-resume path treats this as `mode=idle` and falls through to cold-start. Recoverable by re-running the bootstrap script.
-- **Schema validation failure** — `load_project_md` raises `ProjectMdSchemaError`; the orchestrator falls back to cold-start. Recoverable by re-running `render-project-md.py` (which writes a fresh validated frontmatter).
-- **Concurrent regen** — same sequential-write assumption as §4.2. Two workflow_state writes racing would race the regeneration hook, but the journal is the source of truth so the eventual roll-up converges.
-
-## 11. Session-activity flag
-
-The session-activity flag is a side-channel state file that answers the question "did the user actually touch Ivy in this session?" without reading the journal or inspecting git history. It is separate from the journal and from the active-workflow YAML.
-
-### 11.1 Location and format
-
-```
-${TMPDIR}/claude-ivy/session-activity-<resolved_session_id>.flag
-```
-
-- The session ID is resolved via `resolve_session_id()` from `lib.hook_utils` (same helper used by `render/summary/main.py` and `gather_tool_metrics()`).
-- The file is empty. Existence is the signal; content is not read.
-- When `resolve_session_id()` returns `"unknown"`, `is_session_active()` returns **False** (fail-closed). Writers still touch a `session-activity-unknown.flag` path for back-to-back coherence within a broken-session-id condition, but readers in Stop hooks treat that path as absent.
-- Lifetime: created on first signal; deleted by OS `${TMPDIR}` cleanup (no manual GC). Sessions spanning a `${TMPDIR}` cleanup boundary lose the flag mid-session and will see the one-line confirmation at Stop — a known, accepted limitation (sessions rarely span days).
-
-### 11.2 Writers (4 sites)
-
-| Hook | Signal | When |
-|---|---|---|
-| `record/skill-invocation.py` | `skill:<full-prefixed-name>` | Any `panther-ivy-plugin:*` skill invoked (knowledge skills included) |
-| `posttooluse/lint/ivy.py` | `file:<path>` | Any `.ivy` file written or edited |
-| `mcp/activity.py` | `mcp:<tool_name>` | Any `mcp__plugin_panther-ivy-plugin_*` tool call (broad matcher covers workspace, workflow_state, status, and all testing tools) |
-| `render/workflow-aware-annotation.py` | `agent:<subagent_type>` | Specialist-agent dispatch (`ivy-{refiner,experimenter,builder,reviewer,triage,meta}-agent`); critic agents (`g-*-critic`) do **not** flip the flag |
-
-All writes are idempotent: `Path.touch(exist_ok=True)` is atomic on POSIX, safe under parallel-firing PostToolUse hooks.
-
-### 11.3 Readers (Stop hooks)
-
-| Hook | Behavior when flag absent | Behavior when flag present |
-|---|---|---|
-| `record/session-end.py` | Emits `[ivy-noop] no ivy activity this session — skipping summary` and returns; no journal write. | Three-way dispatch on `WorkflowContext.current()`: (a) non-None → appends `session_end` + rotates journal + emits T2 message; (b) None → emits `[ivy-noop] activity recorded; no orchestrator workflow — skipping journal append`. |
-| `render/summary/main.py` | Emits `[ivy-noop] no ivy activity this session` and returns. | Proceeds to `find_modified_ivy_files()` (path-scoped); if no files, another noop; else builds and emits the session summary. |
-| `render.summary.audit_journal` | Returns `[]` immediately (no "no journal entries" warning). | Proceeds with the existing journal-gap checks. |
-
-### 11.4 Relationship to the journal
-
-The activity flag is **not** a journal event. It lives in `${TMPDIR}`, not in `.panther-ivy/`. It is not read by the orchestrator, not included in `journal_pointer` computations, and not archived by `rotate_journal`. It is purely a Stop-hook gate to prevent false-positive output in non-Ivy sessions.
-
-Debuggers looking for "why did no summary appear at Stop?" should check: (a) `ls ${TMPDIR}/claude-ivy/` for the expected flag file, and (b) that the session ID resolved correctly (non-`unknown`).
-
-### 11.5 Optional diagnostic log
-
-When `IVY_SESSION_ACTIVITY_LOG=1` is set, `mark_session_activity()` appends a JSONL line to a sibling `signals-<session_id>.log` file recording `{"ts": "<iso>", "signal": "<signal>"}`. This file is not read by any gate logic; it exists only for debugging signal provenance.
-
-## 12. Per-session statusline overlay
-
-The per-session statusline overlay is the second side-channel state file the plugin maintains. It holds session-private statusline state — the per-session ``test_file`` segment, badge metadata, and last-invoked specialist agent — so two Claude Code windows in the same workspace+protocol see their own transient view rather than overwriting each other's segments.
-
-Like the session-activity flag (§11) the overlay is **not** a journal event. It lives under the panther-ivy-plugin cache directory rather than in `.panther-ivy/`. The orchestrator does not read it, `rotate_journal` does not touch it, and `journal_pointer` computations ignore it. It exists only so the bash renderer can compose per-session segments alongside the workspace-shared ones.
-
-### 12.1 Location and format
-
-```
-~/.claude/panther-ivy-plugin/cache/<sha1(workspace_root)[:12]>/<active_group>/sessions/<session_id>/overlay.json
-```
-
-- `workspace_root` is the panther_ivy/ directory (mirrors the shared cache key).
-- `active_group` is the value at `<workspace_root>/.ivy-workspace-state.json::active_group`, written by `ivy_workspace(action="set", target=...)`. Falls back to the literal string `default` when no selection is set, when the state file is missing, or when the value fails the `[A-Za-z0-9_-]+` safety regex.
-- `session_id` is the stable Claude Code session UUID from the hook's stdin payload (always present per the harness; see https://code.claude.com/docs/en/hooks "Common input fields"). Same `[A-Za-z0-9_-]+` safety regex.
-- File schema: section-merge JSON identical to the shared cache. Sections currently used: `test_file`, `active_skill`, `session`. Top-level `version` field for future schema evolution; readers drop the file silently on version mismatch.
-
-### 12.2 Writers
-
-| Hook | Section | When |
-|---|---|---|
-| `render/workflow-aware-annotation.py` | `test_file` | Any `Write`/`Edit` of a `.ivy` file when `session_id` is present on stdin. Falls back to the shared cache write when `session_id` is absent (offline / smoke-test invocations). |
-
-Future hooks that need session-private rather than workspace-shared statusline state should call `statusline_cache.update_overlay_from_hook(session_id, sections)` rather than `update_from_hook`.
-
-### 12.3 Readers
-
-The bash renderer (`scripts/statusline/main.sh` plus `scripts/statusline/cache.sh::statusline_overlay_load`) reads the overlay once per render and populates `STC_SESSION_*` variables for the segment scripts. Each session-private segment prefers the overlay value with fallback to the shared cache value, so a session whose overlay is missing (no session_id, fresh session, reaper just ran) still sees the workspace-shared content.
-
-### 12.4 Migration from pre-partitioning installs
-
-Pre-partitioning caches at `<wsHash>/statusline.json` are moved under `<wsHash>/default/statusline.json` on the first `SessionStart` after Phase 4 lands, via `statusline_cache.migrate_legacy_cache(workspace_root)` invoked from `statusline/sync.py`. Idempotent — once the legacy file is gone the migration is a no-op. Concurrent SessionStart hooks are safe: the move is fcntl-locked, and a sibling session that races the migration finds the new file already present and deletes the legacy file rather than overwriting.
-
-Per `feedback_no_backward_compat_shims` the migration code is one-shot. A follow-up commit removes `migrate_legacy_cache` and its call site once enough time has passed that no live install still has a legacy file. The function and its test (`tests/test_statusline_cache_migration.py`) are tagged for that follow-up cleanup.
-
-### 12.5 Failure modes
-
-- **Overlay file unreadable** — the renderer's `statusline_overlay_load` returns no-op and segments fall through to the shared cache. Same graceful-degradation pattern as the shared `statusline_cache_load`.
-- **Unsafe `session_id`** — the writer (`update_overlay`) and reader (`read_overlay`) both validate against `[A-Za-z0-9_-]+`; a malformed payload silently no-ops rather than escaping the cache directory.
-- **Concurrent writers in the same session** — fcntl-locked on a sibling `overlay.lock` file, identical pattern to the shared cache.
-- **Reaping** — overlays accumulate over time as session UUIDs cycle. A future reaper (not yet implemented) will sweep `cache/<wsHash>/<active_group>/sessions/` for entries older than 7 days on `SessionStart`. Until that lands, the directory grows unbounded but with negligible disk impact (each overlay is ~200 B).
+Contract-file preconditions, the injection hook's non-blocking design, and legacy active-workflow
+name migration are in `journaling-writers.md` §9.

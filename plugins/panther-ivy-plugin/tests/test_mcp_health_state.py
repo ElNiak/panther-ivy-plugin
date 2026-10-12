@@ -1,18 +1,18 @@
-"""Unit tests for hook_utils.read_mcp_health_state / write_mcp_health_state.
+"""Unit tests for mcp_failure_count / bump_mcp_failures / reset_mcp_failures.
 
-These helpers own the MCP circuit-breaker persistence: every PreToolUse
-on an ivy tool reads the current failure count via read_mcp_health_state,
-and every definitive MCP failure writes back via write_mcp_health_state.
-If read returns a stale count or write silently loses data, the circuit
-breaker either blocks legitimate tool calls or lets a crashed MCP server
-keep being called. These tests pin the round-trip contract, the TTL
-auto-reset, and the missing-file defaults.
+These helpers own the MCP circuit-breaker persistence: every PreToolUse on
+an ivy tool reads the current failure count via mcp_failure_count, every
+definitive MCP failure adds one via bump_mcp_failures, and a healthy check
+closes the circuit via reset_mcp_failures. If the count reads stale or a
+bump is silently lost, the circuit breaker either blocks legitimate tool
+calls or lets a crashed MCP server keep being called. These tests pin the
+bump/reset contract, the TTL auto-reset, the unknown-session fail-closed
+path, and the exactness of the count under concurrent bumpers.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import json
 import os
 import subprocess
 import sys
@@ -45,110 +45,78 @@ def mod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     return _load_module()
 
 
-def _state_path(mod: Any) -> Path:
-    return Path(mod.get_mcp_health_state_path())
+def test_bump_counts_and_reset_clears(mod: Any) -> None:
+    payload = {"session_id": "h1"}
+    assert mod.mcp_failure_count(payload) == 0
+    assert mod.bump_mcp_failures(payload) == 1
+    assert mod.bump_mcp_failures(payload) == 2
+    assert mod.mcp_failure_count(payload) == 2
+    mod.reset_mcp_failures(payload)
+    assert mod.mcp_failure_count(payload) == 0
 
 
-def test_read_returns_defaults_when_state_file_missing(mod: Any) -> None:
-    assert not _state_path(mod).exists()
-    state = mod.read_mcp_health_state()
-    assert state["consecutive_failures"] == 0
-    assert state["last_update"] == pytest.approx(time.time(), abs=5)
+def test_expires_after_300s_by_mtime(mod: Any, tmp_path: Path) -> None:
+    payload = {"session_id": "h2"}
+    mod.bump_mcp_failures(payload)
+    path = tmp_path / "observability" / "sessions" / "h2" / "mcp-health-state.json"
+    old = time.time() - 301
+    os.utime(path, (old, old))
+    assert mod.mcp_failure_count(payload) == 0
+    assert mod.bump_mcp_failures(payload) == 1
 
 
-def test_write_then_read_round_trip(mod: Any) -> None:
-    mod.write_mcp_health_state({"consecutive_failures": 2})
-    state = mod.read_mcp_health_state()
-    assert state["consecutive_failures"] == 2
-    assert state["last_update"] == pytest.approx(time.time(), abs=5)
-
-
-def test_write_always_stamps_last_update(mod: Any) -> None:
-    mod.write_mcp_health_state(
-        {"consecutive_failures": 1, "last_update": 0.0}
-    )
-    path = _state_path(mod)
-    persisted = json.loads(path.read_text())
-    assert persisted["last_update"] > 0
-    assert persisted["last_update"] == pytest.approx(time.time(), abs=5)
-
-
-def test_read_returns_defaults_when_state_is_older_than_ttl(
-    mod: Any,
+def test_unknown_session_keeps_nothing(
+    mod: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    path = _state_path(mod)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    stale = {
-        "consecutive_failures": 9,
-        "last_update": time.time() - (mod._MCP_HEALTH_STATE_TTL + 60),
-    }
-    path.write_text(json.dumps(stale))
-    state = mod.read_mcp_health_state()
-    assert state["consecutive_failures"] == 0
-    assert state["last_update"] == pytest.approx(time.time(), abs=5)
+    """A session the store cannot key fails closed: no count, no files.
 
-
-def test_read_preserves_state_within_ttl(mod: Any) -> None:
-    path = _state_path(mod)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fresh = {
-        "consecutive_failures": 2,
-        "last_update": time.time() - 10,
-    }
-    path.write_text(json.dumps(fresh))
-    state = mod.read_mcp_health_state()
-    assert state["consecutive_failures"] == 2
-    assert state["last_update"] == pytest.approx(fresh["last_update"], abs=0.1)
-
-
-def test_sequential_writes_produce_consistent_final_state(mod: Any) -> None:
-    mod.write_mcp_health_state({"consecutive_failures": 1})
-    mod.write_mcp_health_state({"consecutive_failures": 2})
-    mod.write_mcp_health_state({"consecutive_failures": 3})
-    state = mod.read_mcp_health_state()
-    assert state["consecutive_failures"] == 3
-
-
-def test_read_returns_defaults_on_corrupted_json(mod: Any) -> None:
-    path = _state_path(mod)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{not valid json")
-    state = mod.read_mcp_health_state()
-    assert state["consecutive_failures"] == 0
+    ``IVY_WORKSPACE_ROOT`` is deleted alongside the three session vars
+    because the key chain does not stop at the environment -- its last link
+    reads the workspace session file for the resolved root, so leaving the
+    ``mod`` fixture's root in place would let the id resolve after all.
+    """
+    for var in (
+        "IVY_SESSION_ID",
+        "CLAUDE_SESSION_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "IVY_WORKSPACE_ROOT",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.chdir(tmp_path)
+    assert mod.bump_mcp_failures({}) == 0
+    assert mod.mcp_failure_count({}) == 0
+    assert not any(tmp_path.rglob("mcp-health-state.json"))
 
 
 _WORKER_SCRIPT = textwrap.dedent(
     """
     import sys
     sys.path.insert(0, {hooks_scripts!r})
-    from lib.hook_utils import read_mcp_health_state, write_mcp_health_state
+    from lib.hook_utils import bump_mcp_failures
     for _ in range({iterations}):
-        state = read_mcp_health_state()
-        state["consecutive_failures"] = state.get("consecutive_failures", 0) + 1
-        write_mcp_health_state(state)
+        bump_mcp_failures({{"session_id": "h-race"}})
     """
 )
 
 
-def test_concurrent_writers_never_corrupt_the_state_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Smoke-test fcntl discipline under concurrent writers.
+def test_concurrent_bumps_are_all_counted(mod: Any) -> None:
+    """Every bump from every process lands -- the increment is inside the lock.
 
-    N worker subprocesses each perform K read-modify-write cycles on the
-    same state file. The counter is allowed to exhibit lost updates
-    (the helpers lock the read and the write independently, not the
-    read-modify-write sequence), but the file must never become
-    unparseable and the final counter must be a positive int no larger
-    than N*K. If LOCK_EX were silently dropped, a large enough workload
-    could produce a partial write that fails json.loads on readback;
-    this test catches that regression without relying on timing.
+    Replaces ``test_concurrent_writers_never_corrupt_the_state_file``, which
+    could only assert ``1 <= count <= N*K``: the old helpers locked the read
+    and the write independently, so the read-modify-write sequence lost
+    updates by design and an exact total was unavailable to assert. The slot
+    runs the increment inside ``update``'s ``fn``, under the slot's flock, so
+    the exact total is now the contract -- and an inexact assertion here
+    would no longer distinguish a working lock from a missing one.
+
+    This is also the file's live multi-process proof, which
+    ``tests/test_journal_integrity.py`` cites by name; the ``env=`` keyword
+    is load-bearing twice over, satisfying that file's subprocess lint and
+    carrying ``IVY_OBSERVABILITY_DIR`` to the children.
     """
-    monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
-    monkeypatch.setenv("IVY_SESSION_ID", "concurrent-test")
-    mod = _load_module()
-    n_workers = 5
-    iterations = 20
+    n_workers = 8
+    iterations = 10
     env = {**os.environ}
     worker_src = _WORKER_SCRIPT.format(
         hooks_scripts=str(HOOKS_SCRIPTS),
@@ -168,9 +136,4 @@ def test_concurrent_writers_never_corrupt_the_state_file(
         _, err = p.communicate(timeout=30)
         assert p.returncode == 0, err.decode(errors="replace")
 
-    state = mod.read_mcp_health_state()
-    assert isinstance(state["consecutive_failures"], int)
-    assert 1 <= state["consecutive_failures"] <= n_workers * iterations
-    assert isinstance(state["last_update"], float)
-    raw = Path(mod.get_mcp_health_state_path()).read_text()
-    assert json.loads(raw) == state
+    assert mod.mcp_failure_count({"session_id": "h-race"}) == n_workers * iterations

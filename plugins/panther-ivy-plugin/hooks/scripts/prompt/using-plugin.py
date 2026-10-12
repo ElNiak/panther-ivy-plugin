@@ -19,7 +19,7 @@ import sys
 
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lib.hook_utils import emit_hook_output  # noqa: E402
+from lib.hook_utils import emit_hook_output, run_hook_main  # noqa: E402
 
 
 _PRIMER = (
@@ -33,11 +33,11 @@ _PRIMER = (
     "User instructions override skills; iron laws "
     "(`.claude/rules/iron-laws.md`) override both.\n\n"
     "## Methodology routing (handled by orchestrator)\n"
-    "- **NCT** (compliance) — build → verify → review.\n"
-    "- **NACT** (security) — build → verify, attack-pattern scope.\n"
+    "- **NCT** (compliance) — build → refine → review.\n"
+    "- **NACT** (security) — build → refine, attack-pattern scope.\n"
     "- **NSCT** (simulation) — build emits experiment-config sidecar.\n\n"
     "## Iron laws (enforced by orchestrator + auto-loaded rule)\n"
-    "- `NO_FIX_WITHOUT_VERIFY` (verify): no resolution claim without "
+    "- `NO_FIX_WITHOUT_VERIFY` (refine): no resolution claim without "
     "fresh `ivy_verify`/`ivy_compile` this turn.\n"
     "- `NO_LAYER_WITHOUT_SCAFFOLD` (build): "
     "`ivy_diagnostics(mode=structural)` SOUND on predecessor before new layer.\n"
@@ -47,10 +47,12 @@ _PRIMER = (
     "prior result.\n\n"
     "## Workspace\n"
     'Active workspace via `ivy_workspace(action="get")`. To set: '
-    '`ivy_workspace(action="set", target="<name>")`. To clear: '
-    '`ivy_workspace(action="clear")`. Available targets: quic, apt, '
-    "apt_quic, minip, bgp, coap, scaffolds (or a `.ivy` file path). "
-    "Kwarg is `target=`, not `protocol=`.\n\n"
+    '`ivy_workspace(action="set", group="<name>")`. To clear: '
+    '`ivy_workspace(action="clear")`. '
+    "List this workspace's groups with "
+    '`ivy_workspace(action="list")`. To scope to one test instead, '
+    'pass `relative_path="<path>.ivy"` in place of `group=`; the two are '
+    "mutually exclusive. Neither kwarg is called `protocol=` or `target=`.\n\n"
     "## Workflow tracking\n"
     "The orchestrator records active workflow + phase via "
     '`ivy_workflow_state(action="set", workflow="<name>", phase="<phase>", '
@@ -71,4 +73,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_hook_main("SessionStart", main)

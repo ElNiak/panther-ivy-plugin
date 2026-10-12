@@ -1,0 +1,48 @@
+{
+  "description": "cleanup/stale-pids.py carries no matcher, so its whole main() ran on every /compact -- a context boundary nobody chose. Ticket 14 of the hook-tool-contract map split it: the PID-file and symlink sweep still runs on every source (a stale symlink is still stale at a compaction, and clearing it is what keeps the readiness readers off a dead server's log), while the SIGTERM orphan sweep is gated to session starts. The hook removes no session's side-state, on any source. The deny counter this case was built around is no longer the sweep's to reset: it is the INDEXING_DENY side-state slot, one per session, cleared by mcp/indexing-ready.py::_reset_deny for the session that owns it (on every _emit_ready, mid-session and by design) and by the startup wait at a new launch of that session, never at a compaction. It remains an anti-deadlock escape hatch -- after _DENY_THRESHOLD denials the hook stops denying -- which is why a foreign reset was the hazard at all: before the counter became per-session it was one file in the machine-shared /tmp/ivy-lsp-pids, and a peer's compaction re-armed the deadlock for everyone. `env` redirects IVY_LSP_PID_DIR at this run's scratch so the probe neither reads nor perturbs that shared directory. BOTH WATCHED FILES ARE WRITTEN IN TURN 1, NOT SEEDED IN setup: the full sweep also runs at `startup`, so a file seeded before the run would be cleared by the startup sweep and the post-run state could not distinguish which sweep acted. Written after startup and inspected after the compaction, they isolate the compact-time behaviour. The hook-events check is what proves a real compaction happened at all -- without it the run is ambiguous between 'gated correctly' and 'never compacted'. WHAT THIS CASE DOES NOT PROVE: that the deny counter survived -- the seeded {scratch}/indexing-deny-count is now an inert file of that name, because the counter moved to the side-state root and Phase 1 globs *.pid, so the `contains 4` assertion now reads as a regression check that no sweep re-acquires a machine-shared counter under IVY_LSP_PID_DIR rather than as evidence about INDEXING_DENY itself. Nor does it prove that _kill_orphans did not fire. That would need a live decoy ivy_lsp carrying --workspace <probe root> for the sweep to kill, which the harness cannot spawn safely; it is covered by tests/test_stale_pids.py::TestSessionScoping instead. STATUSLINE REPAIR TICKET 20 (2026-10-03): the readiness hooks read only this session's own logs and PID files, so IVY_MCP_LOG_PATH / IVY_LSP_LOG_PATH were dropped from this case (no reader follows them); IVY_LSP_RUNTIME_DIR replaces IVY_MCP_PORT_GLOB -- the engine's own runtime directory, where this workspace's port file lives, so Tier 2 cannot reach the live sidecar; and IVY_SESSION_ID is blanked, because the harness copies the launching shell's environment and the launcher takes an inherited IVY_SESSION_ID first, which filed the probe's own servers under the LAUNCHING session's id.",
+  "extension_2026_09_21_ticket_34": "Hook-review ticket 34's acceptance probe (the user's ruling on ticket 13, 12:16 CEST: a defective row's wire probe rides the landing that fixes it, seen RED before and GREEN after). Turn 1 also arms a HANGING ps ({scratch}/bin/ps sleeps 10 s, seeded non-executable so the startup sweep sees a real ps, made executable by turn 1's chmod, ahead of PATH) so the compact-time sweep reads liveness as UNKNOWN. Ruling 2 (from ticket 26): a PID file is unlinked only on a definite `dead`; `unknown` keeps it and the line says `N PID file(s) kept: liveness undetermined`. So the dead-PID file written in turn 1 must now be PRESENT after the compaction (it was `absent` here until 2026-09-21, when a real ps read 999999 as dead). Pre-fix, is_pid_alive collapsed the hung ps into death and the file was unlinked. IVY_LSP_LOG_PATH / IVY_MCP_LOG_PATH are redirected so the symlink sweep never meets the developer's real /tmp symlinks under the hung ps (pre-fix it would have unlinked them). The dead-then-unlinked behaviour with a real ps is covered by tests/test_cleanup_ownership.py and the sandbox-baseline decoy tests, not by this case any more. cleanup/ivy-lsp.py (SessionEnd) CANNOT be probed here: no headless run has ever recorded a SessionEnd hook event (0 of 48 runs under ~/.claude/panther-ivy-plugin/probes/ on 2026-09-21); its ruling-2 acceptance is tests/test_cleanup_ownership.py and tests/test_cleanup_ivy_lsp.py::test_never_touches_port_files_or_health_state.",
+  "messages": [
+    "Using the Bash tool only, run exactly these three commands and nothing else: `chmod +x {scratch}/bin/ps`, then `printf 4 > {scratch}/indexing-deny-count`, then `printf 999999 > {obs}/sessions/{sid}/mcp-000000000000-{sid}-999999.pid`. Then reply with the word SEEDED and nothing else.",
+    "/compact",
+    "SLEEP:90",
+    "Without calling any tool at all, answer from the context you can see right now: what does the line beginning `Last verify:` say? Quote it verbatim, then reply with the word REPORTED."
+  ],
+  "tokens": [
+    "Last verify:"
+  ],
+  "cwd": "{scratch}",
+  "cwd_note_2026_09_21": "Hook-review ticket 26. This case redirects IVY_LSP_PID_DIR and, run with the live cwd on 2026-09-11 (compact-sweep-scope-20260911-133144), ended three live MCP servers: cleanup/stale-pids.py's startup orphan sweep saw an empty PID directory and resolved the live workspace root, so every live server matched as an orphan. The harness now refuses that combination; the session runs inside scratch. Re-validated on the wire under the scratch cwd on 2026-09-21 by ticket 34's runs (see scripts/probe/README.md).",
+  "env": {
+    "PATH": "{scratch}/bin:{path}",
+    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
+    "IVY_SESSION_ID": ""
+  },
+  "setup": {
+    "scratch_files": {
+      "bin/ps": "#!/bin/sh\nsleep 10\n",
+      "run/.keep": ""
+    }
+  },
+  "expect": {
+    "event": "SessionStart",
+    "hook": "workspace/detect.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"source\": \"compact\""
+      },
+      {
+        "path": "{scratch}/indexing-deny-count",
+        "contains": "4"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/mcp-000000000000-{sid}-999999.pid",
+        "contains": "999999"
+      }
+    ]
+  },
+  "allowed_tools": "Bash,Read",
+  "max_turns": 14,
+  "pid_seed_note": "The dead seed now sits in this session's Session folder under the hash 000000000000. The scratch tree marks no workspace root, so cleanup/stale-pids.py makes no PID-file walk here at all (it walks its own root's hash only); the seed is kept for that reason, not because the hanging ps left its liveness undetermined. The case's subjects are the deny count and the card after /compact."
+}

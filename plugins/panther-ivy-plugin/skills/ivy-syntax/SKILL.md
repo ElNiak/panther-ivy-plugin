@@ -10,7 +10,7 @@ paths: "**/*.ivy"
 
 **Type:** flexible — adapt principles to context.
 
-**Journal:** read-only knowledge skill. Per `.claude/rules/journaling-contract.md` §1, this skill does NOT write to `.panther-ivy/workflow-journal.yaml`; the orchestrator and the 5 ops-skills are the writer surfaces.
+**Journal:** read-only knowledge skill. Per `.claude/rules/journaling-contract.md` §1, this skill does NOT write to `.panther-ivy/workflow-journal.yaml`; the orchestrator and the 6 ops-skills (scaffold-ops / refine-ops / experiment-ops / review-ops / triage-ops / meta-self-mod-ops) are the writer surfaces.
 
 > **Workspace**: Set active workspace with `/set-workspace <protocol>` for protocol-scoped operations.
 
@@ -46,7 +46,7 @@ Prefer to copy a working neighbor's shape over synthesizing a fresh declaration.
 | Common pitfalls, best practices, syntax traps | `references/pitfalls.md` |
 | Concrete protocol-modeling examples (client/server roles, FSMs, packet hierarchies) | `~/.claude/projects/<project>/memory/reference_ivy_patterns.md` |
 
-For the full error-to-fix lookup table with code examples, load the `ivy-error-patterns` skill.
+For the full error-to-fix lookup table with code examples, load the `verification-failures` skill.
 
 ## Test File Checklist
 
@@ -60,6 +60,6 @@ For the full error-to-fix lookup table with code examples, load the `ivy-error-p
 
 ## Integration
 
-- **Loaded by:** scaffold workflow (write phase).
-- **Related skills:** `specification-patterns` (layer placement), `methodology` (RFC mapping), `ivy-toolkit` (MCP tool docs), `ivy-error-patterns` (error catalog).
+- **Loaded by:** build workflow (write phase).
+- **Related skills:** `specification-patterns` (layer placement), `methodology` (RFC mapping), `ivy-toolkit` (MCP tool docs), `verification-failures` (error catalog).
 - **Related agents:** `ivy-reviewer-agent` (quality), `ivy-refiner-agent` (verification + diagnosis).

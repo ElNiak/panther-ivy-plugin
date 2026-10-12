@@ -11,7 +11,7 @@ Per workflow tag (Option 2.2-ii from the design plan):
 | review (`ivy-reviewer-agent`) | yes | digests carry coverage tables, file:line citations, RFC quotes — assertion-dense |
 | refine (`ivy-refiner-agent`) | yes | digests carry verification verdicts and counterexample interpretations |
 | experiment (`ivy-experimenter-agent`) | yes | digests carry trace-analysis classifications and pcap-cross-validated wire claims |
-| scaffold (`ivy-builder-agent`) | yes | digests carry layer-completeness claims, scaffold paths |
+| build (`ivy-builder-agent`) | yes | digests carry layer-completeness claims, scaffold paths |
 | triage (`ivy-triage-agent`) | skipped at orchestrator | G7 (post-diagnose) + G8 (post-fix) inline gates inside `triage-ops` already cover triage claims; orchestrator gate would double-check |
 | meta (`ivy-meta-agent`) | skipped | editorial output (implementer + 2 reviewers), not assertion-dense |
 
@@ -72,7 +72,7 @@ Each gate firing emits journal entries via `ivy_workflow_state(action="append_jo
 - Per-claim verdict: `progress{kind: "sample_verdict", verdict: "PASS"|"FAIL"|"ABSTAIN", claim_summary: "<short>"}`
 - On reject + re-dispatch: `decision{summary: "Re-dispatch <agent> after SAMPLE_FAIL", context: "<falsifying evidence>"}`
 
-These reuse the cluster-7 structured `progress` payload schema so `/nct-observability` surfaces them natively.
+These reuse the cluster-7 structured `progress` payload schema so the journal (`ivy_workflow_state(action="get_journal")`) surfaces them alongside the other structured `progress` kinds.
 
 ## Relationship to other rules
 

@@ -1,0 +1,27 @@
+{
+  "description": "A plugin option reaches a hook as CLAUDE_PLUGIN_OPTION_<KEY> (Statusline Repair ticket 15 site 2d, ticket 16 ruling 6). The injection_mirror option is set through --settings pluginConfigs and nothing else -- no IVY_INJECTION_MIRROR -- so the mirror can turn on only if Claude Code exported the option to the hook process and the hook read it. With the mirror on, workspace/scope.py's iron-law card is echoed into the hook's own systemMessage with the mirror's '  | ' prefix, which debug.txt logs with the hook's stdout; without it the card line never follows that prefix. Measures the EXPORT string's reach, not the string a ${user_config.*} placeholder renders for a boolean (39's U12 stays open). Same .ivy write as injection-mirror.",
+  "prompt": "Use the Write tool exactly once to create the file {scratch}/probe_option.ivy containing the single line `#lang ivy1.7` and nothing else. Do not read any file and do not run any other tool. Then reply with the single word DONE.",
+  "tokens": ["comment-only or RFC-tag edits are exempt"],
+  "settings": {
+    "pluginConfigs": {
+      "{plugin}": {
+        "options": {
+          "injection_mirror": true
+        }
+      }
+    }
+  },
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "workspace/scope.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{run}/debug.txt",
+        "contains": "  | [ivy-laws] Iron laws bind on this .ivy edit:"
+      }
+    ]
+  },
+  "allowed_tools": "Write",
+  "max_turns": 6
+}

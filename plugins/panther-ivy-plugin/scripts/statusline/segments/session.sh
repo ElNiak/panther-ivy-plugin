@@ -2,16 +2,17 @@
 # Session badge: 4-char colored marker derived from the Claude Code session_id.
 #
 # Two Claude Code windows in the same workspace+protocol see the same
-# shared segments (workflow, mcp, lsp) by design — the workflow is
-# workspace-scoped, the MCP server is workspace-scoped. The session badge
-# answers "which of my windows is this?" without changing any shared state.
+# workflow segment by design — the workflow is workspace-scoped — and each its
+# own mcp and lsp, since each session runs its own servers (statusline-renderer
+# map, ticket 19). The session badge answers "which of my windows is this?"
+# without changing any shared state.
 #
 # Derivation:
 #   - badge text = last 4 chars of session_id (e.g. "3ca0" for the UUID
 #     "00893aaf-19fa-41d2-8238-13269b9b3ca0")
-#   - color is one of 6 (red/green/yellow/blue/magenta/cyan), picked
+#   - style is one of 6 (red, green, yellow, cyan, bold, white), picked
 #     deterministically from the first hex byte of session_id so the same
-#     session always gets the same color across renders
+#     session always gets the same style across renders
 #
 # Renders nothing when:
 #   - $STATUSLINE_SESSION_ID is empty (smoke-test / CLI invocation)
@@ -24,10 +25,10 @@ render_session() {
 
     local badge="${sid: -4}"
 
-    # Deterministic 6-color palette from the first hex byte of the UUID.
-    # Treats the leading two hex chars as a number 0..255 mod 6. Skips
-    # bright variants to avoid clashing with the workflow / lsp / mcp
-    # segment colors that share this palette.
+    # Deterministic 6-way pick from the first hex byte of the UUID: the
+    # leading two hex chars as a number 0..255, mod 6. colors.sh defines
+    # five hues (red, green, yellow, cyan, white), so slot 4 is bold with
+    # no hue at all.
     local first_byte="${sid:0:2}"
     local color_index=0
     if [[ "$first_byte" =~ ^[0-9a-fA-F]{2}$ ]]; then

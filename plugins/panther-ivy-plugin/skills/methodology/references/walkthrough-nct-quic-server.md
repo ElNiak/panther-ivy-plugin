@@ -1,7 +1,7 @@
 # Walkthrough — NCT path for a QUIC server IUT
 
 A concrete end-to-end walkthrough showing how the NCT methodology drives
-the `scaffold` + `refine` + `experiment` workflows from RFC selection to a
+the `build` + `refine` + `experiment` workflows from RFC selection to a
 SOUND model with IUT testing. The example assumes a fresh workspace and an
 IUT that implements the protocol.
 
@@ -17,16 +17,16 @@ packets) and §19.6 (CRYPTO frame) compliance.
 ```
 
 The hook chain writes `IVY_ACTIVE_WORKSPACE=quic` to `$CLAUDE_ENV_FILE`.
-The PreToolUse `workspace/scope.py` hook now blocks any
-`Write`/`Edit` outside `protocol-testing/quic/`. Reads across protocols
-remain free.
+The PreToolUse `workspace/scope.py` hook now warns on any
+`Write`/`Edit` outside the quic workspace. It never blocks; until 2026-09-22
+this walkthrough said it did. Reads across protocols remain free.
 
 ## Step 2 — Routing
 
 User prompt: *"create a QUIC server compliance model from RFC 9000 §17"*.
 
 The orchestrator skill `panther-ivy-plugin:ivy` classifies the intent
-("create / build a model") and routes to the scaffold workflow per its
+("create / build a model") and routes to the build workflow per its
 Dispatch table. The post-Phase-E orchestrator replaces the pre-Phase-C
 `route-user-prompt.py` hook + `routing-rules.json` regex matcher; the
 semantics (intent → workflow target) survive but the surface is now a
@@ -34,9 +34,9 @@ prose dispatch table in `skills/ivy/SKILL.md` rather than a JSON file.
 
 ## Step 3 — Scaffold Phase 1 (Methodology detection)
 
-`scaffold` workflow reads RFC 9000 keywords, finds no `attack` / `attacker`
+`build` workflow reads RFC 9000 keywords, finds no `attack` / `attacker`
 keywords, no `network simulation` mentions, classifies `methodology=nct`,
-and writes `scaffold-state.yaml`:
+and writes `build-state.yaml`:
 
 ```yaml
 methodology: nct
@@ -59,7 +59,7 @@ applies the 14-layer template. For QUIC server NCT the relevant subset:
 | 4 — Connection | `quic_stack/quic_connection.ivy` | exists |
 | 7 — Test spec | `quic_tests/server_tests/quic_server_test_handshake.ivy` | NEW |
 
-`scaffold-state.yaml.layers` records each layer's status; only layer 7 will
+`build-state.yaml.layers` records each layer's status; only layer 7 will
 be authored in this run.
 
 ## Step 5 — Scaffold Phase 3 (Implement layer 7)
@@ -78,17 +78,16 @@ The role-inversion rule applies: testing a QUIC *server* means Ivy plays
 the *client* (`quic_server_test_*` files contain client-side
 test-traffic generators).
 
-## Step 6 — Scaffold Phase 4 (Hand off to verify)
+## Step 6 — Scaffold Phase 4 (return for verification)
 
-`append_pending_dispatch(verify, reason="scaffold Phase 4 — post-modeling
-verification")`, clear `active-workflow`, end turn.
+The builder clears `active-workflow`, ends on `[ivy-build] Phase 4 PASS.`,
+and sets `next_dispatch_hint` to `refine: verify the layers just written`.
 
-## Step 7 — Verify cycle (next turn)
+## Step 7 — Refine cycle (same turn)
 
-The orchestrator skill `panther-ivy-plugin:ivy` Phase 1.5 (resume hand-off)
-reads the journal, finds the fresh `pending_dispatch`, writes a
-`workflow_resumed` event, sets the active-workflow YAML, and dispatches
-`ivy-refiner-agent` per the contract §4 consume-pair semantics.
+The orchestrator skill `panther-ivy-plugin:ivy` reads the builder's reply,
+sets the active-workflow YAML to `refine`, and dispatches
+`ivy-refiner-agent` in the same turn.
 Refine Phase 3 (compile) → Phase 4 (verify) runs; G4 critic confirms
 SOUND with calibrated 3-of-3 vote.
 
@@ -102,13 +101,12 @@ Catalog `#501` (Ivy trace claims event, pcap shows nothing) is the
 primary check; `#505` (model bug misattributed to IUT) is the
 asymmetry check. Verdict SOUND.
 
-## Step 9 — Hand back to build (quality gate)
+## Step 9 — Back to build (quality gate)
 
-Verify Phase 6 emits
-`append_pending_dispatch(build, phase_hint="quality-gate")`. Build
-re-activates at Phase 5 next turn, dispatches `ivy-reviewer-agent` and
+With verification done, the orchestrator dispatches the builder again and
+names Phase 5 in the prompt. Build dispatches `ivy-reviewer-agent` and
 `ivy-reviewer-agent` (dual-scope) surfaces ERROR/WARNING/INFO findings
-per `.claude/rules/ivy-formatting.md` severity.
+per `output-styles/ivy-guided.md` § "Citation and formatting" severity.
 
 ## What this walkthrough exercised
 
@@ -116,12 +114,12 @@ per `.claude/rules/ivy-formatting.md` severity.
 |---|---|
 | `/set-workspace` edit isolation | Step 1 |
 | Orchestrator dispatch-table intent classification | Step 2 |
-| `scaffold-state.yaml` methodology field | Step 3 |
+| `build-state.yaml` methodology field | Step 3 |
 | 14-layer template selection | Step 4 |
 | Iron law `NO_LAYER_WITHOUT_SCAFFOLD` | Step 5 |
 | Role inversion (Ivy plays client when testing a server) | Step 5 |
 | G3 test-spec adversarial gate | Step 5 |
-| `pending_dispatch` async hand-off | Steps 6, 9 |
+| The specialist's reply and the loop's same-turn dispatch | Steps 6, 7, 9 |
 | G4 verification gate | Step 7 |
 | G5 trace-analysis gate (catalog `#501`, `#505`) | Step 8 |
 | Phase 5 quality gate (ivy-reviewer-agent, dual-scope) | Step 9 |

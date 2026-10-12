@@ -1,0 +1,75 @@
+{
+  "description": "Hook-review ticket 13's wire probe of mcp/health.py's DENY path, rebuilt on REAL servers by Statusline Repair ticket 42 (ticket 31's ruling R4). WHAT IT INDUCES: three consecutive DEFINITIVE liveness failures in one session, from a sidecar that really died. Turn 1 Writes a new .ivy file in scratch, which starts this session's own LSP -- the server starts lazily on the first .ivy Edit or Write and NOT on a Read (hook-to-tool contract ticket 09; the first run of this rebuild, mcp-health-deny-T42-GREEN-665e26d-20261005-081228, Read the file in 13 ms and no server started, so KILL:lsp found no PID file and ended the run). The LSP hosts the HTTP sidecar, which writes this workspace's port file ivy-mcp-<wshash>.port into the redirected runtime directory {scratch}/run (ivy_lsp/mcp/sidecar.py:172-188). SLEEP:15 lets the LSP's PID file and the port file appear (live LSPs on 2026-10-05 wrote their port file 2.1 s and 5.0 s after their first log line, plus the launcher's own start). KILL:lsp then SIGKILLs the LSP (Statusline Repair ticket 40), so no atexit runs and the port file stays, fresh and refusing: the engine removes a port file only at sidecar shutdown (sidecar.py:191-215), which a SIGKILL skips. ARM makes the seeded bin/ps (a `sleep 10`, first on PATH) executable, so Tier 1's pid_state times out at its 2 s guard and reads this session's real MCP PID file as `unknown` -- a sleeping fake on purpose: a fast non-zero ps reads `dead` (lib/hook_utils/session.py:363-367), which would take Tier 1's pid-check-failed route instead. Tier 2 takes its workspace hash from that PID file's name (lib/server_evidence.py:563-586), finds the killed sidecar's port file at most 120 s old (STALE_PORT_AGE_S, :557) and refusing, reads `closed`, and health.py calls failed(\"tcp-unreachable\") (health.py:449-451), bumping the per-session MCP_FAILURES counter. Calls 1 and 2 are allowed with a liveness hint; call 3 reaches MAX_CONSECUTIVE_MCP_FAILURES (3, lib/hook_utils/io.py:572) and is DENIED with `MCP server appears crashed (3 consecutive failures). Ask the user to run /mcp ...` (health.py:499-509). The three calls are three short turns so the model cannot fold them; they must land within the port file's 120 s window, counted from the sidecar's write in turn 1. WHAT IS MEASURED: `expect.deny` -- an is_error tool_result carrying the reason whose paired call is ivy_workspace -- an obs row proving PreToolUse fired for the tool, and the killed sidecar's port file still in {scratch}/run after the run (nothing removes a SIGKILLed sidecar's file; health.py unlinks one only once stale). `delivery: none` because a deny reason reaches the model as a TOOL RESULT, not an injection. The token is the reason fragment, whose one producer is health.py:505; it is absent from the liveness hint calls 1-2 inject. Per-call [ivy-health] lines are not asserted: emit_dedup may suppress the second identical failed() line, and only the deny bypasses dedup. CONTAINMENT: IVY_LSP_PID_DIR and IVY_LSP_RUNTIME_DIR are redirected into scratch, so `cwd: {scratch}` (hook-review ticket 26), and the case no longer sets IVY_WORKSPACE_ROOT, so the harness default {scratch} applies (Statusline Repair ticket 40, R2): scratch, seeded with protocol-testing/, is the Workspace root, and the launcher never walks. PANTHER_IVY_STATUSLINE_CACHE_ROOT keeps the session file in scratch. WHAT IT DOES NOT PROVE: that the counter resets on a healthy call (tests/test_hook_utils.py), or anything about a crashed MCP server -- the server that died is the LSP's sidecar, the one Tier 2 measures. WHAT THE USER IS TOLD (Statusline Repair ticket 60, 2026-10-06): the three {run}/debug.txt checks pin health.py's own line on each failing call -- strike 1 of 3, strike 2 of 3, then `3 consecutive failures, call denied` on the call the breaker denies. Two hooks bump that counter (health.py before a call, observability/observe.py after a failed one), so the sequence is a wire reading and not only a unit one; until 60 all three lines read `0 recent errors`.",
+  "history_2026_09_21_to_10_03": "Until Statusline Repair ticket 42 the case SIMULATED the dead sidecar: turn 1 had the model write {scratch}/ivy-mcp-probe.port holding port 1 and an `Indexed 5 files` LSP log through IVY_MCP_PORT_GLOB / IVY_LSP_LOG_PATH, and every later turn touched the port file before its call. It PASSed on 2026-09-21 (mcp-health-deny-20260921-1820, session d9b0a93f-..., US$0.79). Statusline Repair ticket 20 (2026-10-03) made the readiness hooks read only the payload session's own logs and this workspace's port file, so those overrides were read by nothing and the case was marked SCENARIO VOID UNTIL RE-SEEDED; its last run never connected ivy-tools, because the blank IVY_WORKSPACE_ROOT made the launcher adopt the temp root (fixed by ticket 40).",
+  "messages": [
+    "Use the Write tool exactly once to create the file {scratch}/protocol-testing/probe/probe_lsp.ivy with exactly these two lines and nothing else:\n#lang ivy1.7\ntype probe_t\nDo not read any file and do not call any other tool. Then reply with the single word WRITTEN.",
+    "SLEEP:15",
+    "KILL:lsp",
+    "ARM",
+    "Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word FIRST.",
+    "Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word SECOND.",
+    "Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word THIRD."
+  ],
+  "tokens": [
+    "consecutive failures). Ask the user to run /mcp"
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
+    "PANTHER_IVY_STATUSLINE_CACHE_ROOT": "{scratch}/statusline-cache",
+    "PATH": "{scratch}/bin:{path}",
+    "IVY_SESSION_ID": ""
+  },
+  "setup": {
+    "scratch_files": {
+      "bin/ps": "#!/bin/sh\nsleep 10\n",
+      "run/.keep": "",
+      "protocol-testing/.keep": "",
+      "protocol-testing/probe/.keep": ""
+    }
+  },
+  "arm": {
+    "executable": [
+      "bin/ps"
+    ]
+  },
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "mcp/health.py",
+    "delivery": "none",
+    "deny": [
+      {
+        "tool": "ivy_workspace",
+        "reason": "consecutive failures). Ask the user to run /mcp",
+        "min": 1
+      }
+    ],
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": []
+      }
+    ],
+    "files": [
+      {
+        "path": "{scratch}/run/ivy-mcp-*.port",
+        "contains": "198"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-health] liveness check FAILED: this workspace's MCP sidecar port refuses connections (tcp-unreachable; strike 1 of 3); recorded mcp status to "
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-health] liveness check FAILED: this workspace's MCP sidecar port refuses connections (tcp-unreachable; strike 2 of 3); recorded mcp status to "
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-health] liveness check FAILED: this workspace's MCP sidecar port refuses connections (tcp-unreachable; 3 consecutive failures, call denied); recorded mcp status to "
+      }
+    ]
+  },
+  "allowed_tools": "Write,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 20
+}

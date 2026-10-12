@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# ivy-claude: launch Claude Code against a pinned session snapshot of this plugin.
+#
+# Hook-review ticket 36. Loading the plugin with --plugin-dir pointed at the live
+# tree means every hook runs whatever bytes are on disk at that instant, including
+# another session's half-finished edit. `ivy-claude` instead exports the plugin
+# repo's committed HEAD (scripts/session-snapshot.py) into
+# <PANTHER root>/.plugin-snapshots/<sha>/ and runs the session from there, for its
+# whole life. Committing is promoting: a new commit reaches the next launch.
+#
+# Maintainer tooling, run by path; it needs no shell configuration:
+#
+#   <this file> [claude args...]        instead of
+#   claude --plugin-dir <live plugin dir> [claude args...]
+#
+# A symlink to this file (e.g. in ~/.local/bin) works too. Someone who installs the
+# plugin never runs it: an installed plugin already runs from Claude Code's own
+# versioned copy, which no edit can reach mid-session.
+#
+# Modes, passed to the session as IVY_PLUGIN_MODE:
+#   snapshot       default; IVY_PLUGIN_UNCOMMITTED counts the uncommitted plugin
+#                  changes in the live tree that this session is NOT running
+#                  ("unknown" when git status fails).
+#   live-optin     IVY_PLUGIN_LIVE=1 <this file> ...  runs the live tree. Landing
+#                  sessions (those that land hook changes) use this: they are the
+#                  only session exposed to their own mid-edit states, and they
+#                  keep the maintainer rules (ticket 36, ruling 6).
+#   live-fallback  the export failed; the live tree runs, a loud line says so,
+#                  and IVY_PLUGIN_SNAPSHOT_ERROR carries the reason.
+#
+# IVY_PLUGIN_PYTHON overrides the interpreter that runs the export helper
+# (default python3). Written for the bash 3.2 that macOS ships: no readlink -f.
+
+set -u
+
+# Resolve this file through any chain of symlinks to the real plugin directory.
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+    link_dir="$(cd -P "$(dirname "$self")" && pwd)"
+    self="$(readlink "$self")"
+    case "$self" in
+        /*) ;;
+        *) self="$link_dir/$self" ;;
+    esac
+done
+plugin_dir="$(cd -P "$(dirname "$self")/../.." && pwd)"
+
+if [ "${IVY_PLUGIN_LIVE:-}" = "1" ]; then
+    exec env IVY_PLUGIN_MODE=live-optin claude --plugin-dir "$plugin_dir" "$@"
+fi
+
+python="${IVY_PLUGIN_PYTHON:-python3}"
+reason=""
+snap=""
+rc=0
+if ! repo="$(git -C "$plugin_dir" rev-parse --show-toplevel 2>/dev/null)" || [ -z "$repo" ]; then
+    reason="$plugin_dir is not inside a git repository"
+else
+    errfile="$(mktemp "${TMPDIR:-/tmp}/ivy-claude.XXXXXX" 2>/dev/null)" || errfile=""
+    if [ -n "$errfile" ]; then
+        snap="$("$python" "$plugin_dir/scripts/session-snapshot.py" --repo "$repo" 2>"$errfile")"
+        rc=$?
+        reason="$(grep . "$errfile" | tail -n 1)"
+        rm -f "$errfile"
+    else
+        snap="$("$python" "$plugin_dir/scripts/session-snapshot.py" --repo "$repo" 2>/dev/null)"
+        rc=$?
+    fi
+    if [ "$rc" -ne 0 ] || [ -z "$snap" ] || [ ! -d "$snap" ]; then
+        snap=""
+        reason="${reason#session-snapshot: }"
+        [ -n "$reason" ] || reason="session-snapshot.py exited $rc"
+    fi
+fi
+
+if [ -n "$snap" ]; then
+    if porcelain="$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" status --porcelain -- plugins/panther-ivy-plugin 2>/dev/null)"; then
+        if [ -z "$porcelain" ]; then
+            count=0
+        else
+            count="$(printf '%s\n' "$porcelain" | wc -l | tr -d ' ')"
+        fi
+    else
+        count=unknown
+    fi
+    exec env IVY_PLUGIN_MODE=snapshot IVY_PLUGIN_UNCOMMITTED="$count" \
+        claude --plugin-dir "$snap" "$@"
+fi
+
+echo "ivy-claude: snapshot FAILED ($reason) — launching the LIVE tree" >&2
+exec env IVY_PLUGIN_MODE=live-fallback IVY_PLUGIN_SNAPSHOT_ERROR="$reason" \
+    claude --plugin-dir "$plugin_dir" "$@"

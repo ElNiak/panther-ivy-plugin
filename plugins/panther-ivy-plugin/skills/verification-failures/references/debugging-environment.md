@@ -34,7 +34,7 @@ After writing or modifying Ivy specifications, run this verification loop:
 - `IVY_LSP_FORCE_REINSTALL=1` — force `uvx` to reinstall the package (not set by default; use when modifying local ivy-lsp source)
 - `IVY_LSP_DEV_ROOT=/path/to/local/ivy-lsp` — use local development copy
 - `PANTHER_IVY_ENABLE_SERENA=1` — enable the Serena MCP server (disabled by default; requires panther-serena submodule with pre-built `.venv`)
-- `IVY_LSP_RFC_OFFLINE=1` — disable remote RFC fetching (use local cache only)
+- `IVY_LSP_RFC_OFFLINE=1` — RFC offline mode, also the plugin option `enable_rfc_offline`: no RFC is fetched from the network; a cached RFC is served at any age, and an uncached one, or a search, is refused with `environment_missing`
 - `IVY_LSP_RFC_CACHE_DIR=/path` — override RFC disk cache location (default: `{workspace}/.ivy-cache/rfc/`)
 - `IVY_LSP_RFC_LOCAL_DIR=/path` — directory of local RFC text files (checked before remote fetch)
 

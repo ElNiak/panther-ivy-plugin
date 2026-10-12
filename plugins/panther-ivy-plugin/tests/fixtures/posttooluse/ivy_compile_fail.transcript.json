@@ -1,0 +1,16 @@
+{
+  "session_id": "135acf24-0000-0000-0000-000000000000",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_compile",
+  "tool_input": {
+    "file": "protocol-testing/scaffolds/scaffold_model.ivy"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "## Compilation: FAIL\n**Duration**: 2.25s\n**Target**: `test`\n\n### Error Summary\nbgp_open_message.ivy: line 42: error: unresolved symbol: hold_time"
+    }
+  ],
+  "_provenance": "ivy-lsp _format_ivy_compile, 2026-09-04",
+  "_provenance_note": "Produced by running ivy-lsp's real _format_ivy_compile on a FAIL dict. It is the formatter's output, NOT an observed wire capture: ivy_lsp/mcp/tools/__init__.py:378 routes any result whose 'success' is falsy to format_error before the per-tool formatter runs, and the ivy_compile handler always sets that key -- so a real failing compile arrives as '**Error** -- Unknown error' instead. This fixture pins the ## Compilation: FAIL branch of the parser; test_rendered_result_roundtrip.py pins the format_error reality."
+}

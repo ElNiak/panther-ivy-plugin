@@ -1,0 +1,16 @@
+{
+  "session_id": "135acf24-0000-0000-0000-000000000000",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify",
+  "tool_input": {
+    "file": "protocol-testing/bgp/bgp_stack/bgp_connection.ivy"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "## Verification: FAIL\n**Duration**: 12.50s\n**Isolate**: `bgp_connection`\n\n### Failed Checks (2/5)\n**bgp_connection** / (top-level):\n- `bgp_connection.ivy:42` (invariant)\n**bgp_open** / ext:recv:\n- `bgp_open.ivy:17` (assertion)"
+    }
+  ],
+  "_provenance": "ivy-lsp formatters, 2026-09-04",
+  "_provenance_note": "Produced by running ivy-lsp's real _format_ivy_verify on a FAIL dict. It is the formatter's output, NOT an observed wire capture: ivy_lsp/mcp/tools/__init__.py:378 routes any result whose 'success' is falsy to format_error before the per-tool formatter runs, and run_ivy_check always sets that key -- so a real failing verify arrives as '**Error** -- Unknown error' instead. This fixture pins the '## Verification: FAIL' + '### Failed Checks' branch of the render hook."
+}

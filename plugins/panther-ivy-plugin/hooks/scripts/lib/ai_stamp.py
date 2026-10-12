@@ -1,0 +1,338 @@
+"""The AI stamp: the models behind an act, and the Claude Code and plugin that recorded it.
+
+A determination carries an AI stamp, computed by a hook because only a hook can reach the
+session's transcript; the engine is handed no session and no transcript path. The stamp is
+``{models, claude_code_version, plugin_version, plugin_commit}``, plus ``plugin_dirty`` or
+``plugin_not_a_checkout``, the ``ai_stamp`` shape of ``lib/workflow_state/record_schema.py``.
+
+**Which transcript.** The payload's ``transcript_path`` is the parent session's, even in a
+subagent; a subagent's own file is ``<dirname(transcript_path)>/<session_id>/subagents/
+agent-<agent_id>.jsonl``, and the payload names the subagent only by ``agent_id``.
+
+**Which models.** The assistant row whose ``message.content`` holds the call's ``tool_use``
+block names the model that made the act (``message.model``) and the Claude Code version
+(``version``). Every other model whose output entered that turn is added: an advisor's answer
+leaves its model in ``message.usage.iterations`` as an entry of type ``advisor_message``, on
+the assistant rows between the turn's prompt and the act. A session's start-up model field is
+not used: it is empty after a clear and stale after a switch.
+
+**When the row is not there yet.** The row may land after the hook starts, so the read is
+repeated for a short while; past that, the stamp is written with ``models: []`` and the version
+unknown, and the gap is returned for the hook's line, so the record shows it.
+
+**The plugin.** ``.claude-plugin/plugin.json``'s ``version``, the commit of the repository
+holding the plugin root, and whether that repository has uncommitted changes. A root outside
+any repository, as a marketplace install is, says so instead of naming a commit.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, NamedTuple
+
+#: How much of a transcript's end the first read takes, and how far the read may grow. A
+#: parent transcript runs to hundreds of megabytes, and the row sought is the newest.
+TAIL_START_BYTES = 256 * 1024
+TAIL_CAP_BYTES = 16 * 1024 * 1024
+
+#: How long the issuing row is waited for, and how often the file is read again meanwhile.
+ROW_WAIT_S = 1.0
+_POLL_S = 0.1
+
+#: Each git call's own limit: the hook that computes the stamp runs under a fixed budget.
+GIT_TIMEOUT_S = 1.5
+
+
+class Turn(NamedTuple):
+    """What the transcript says of the turn that made an act.
+
+    Attributes:
+        models: The issuing model first, then each advisor of the turn, without repeats.
+        claude_code_version: The issuing row's ``version``, or ``None`` when it has none.
+    """
+
+    models: tuple[str, ...]
+    claude_code_version: str | None
+
+
+class PluginIdentity(NamedTuple):
+    """The plugin that recorded an act.
+
+    Attributes:
+        version: ``plugin.json``'s ``version``, or ``None`` when it cannot be read.
+        commit: The plugin repository's ``HEAD``, or ``None`` when there is none to read.
+        dirty: Whether that repository has uncommitted changes; ``None`` when unknown.
+        not_a_checkout: True when the plugin root is in no repository.
+        gaps: What could not be read, in words for the hook's line.
+    """
+
+    version: str | None
+    commit: str | None
+    dirty: bool | None
+    not_a_checkout: bool
+    gaps: tuple[str, ...]
+
+
+class AiStamp(NamedTuple):
+    """A computed AI stamp.
+
+    Attributes:
+        stamp: The ``ai_stamp`` mapping, ready to write into a determination.
+        gaps: What could not be read; empty when the stamp is whole.
+    """
+
+    stamp: dict[str, Any]
+    gaps: tuple[str, ...]
+
+
+def plugin_root() -> Path:
+    """The plugin root: ``CLAUDE_PLUGIN_ROOT`` when set, else the directory above ``hooks/``."""
+    env_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "").strip()
+    return Path(env_root) if env_root else Path(__file__).resolve().parents[3]
+
+
+def transcript_file(hook_input: Mapping[str, Any]) -> Path | None:
+    """The transcript the act's call is recorded in.
+
+    Args:
+        hook_input: The hook payload.
+
+    Returns:
+        The subagent's own file when the payload names an ``agent_id``, else the payload's
+        ``transcript_path``; ``None`` when the payload names no transcript.
+    """
+    path = hook_input.get("transcript_path")
+    if not isinstance(path, str) or not path:
+        return None
+    agent_id = hook_input.get("agent_id")
+    session_id = hook_input.get("session_id")
+    if isinstance(agent_id, str) and agent_id and isinstance(session_id, str) and session_id:
+        return Path(path).parent / session_id / "subagents" / f"agent-{agent_id}.jsonl"
+    return Path(path)
+
+
+def _read_tail(path: Path, nbytes: int) -> tuple[list[dict[str, Any]], bool]:
+    """The rows in the last ``nbytes`` of a file, and whether that reached its start."""
+    with path.open("rb") as f:
+        size = f.seek(0, os.SEEK_END)
+        start = max(0, size - nbytes)
+        f.seek(start)
+        data = f.read()
+    lines = data.split(b"\n")
+    if start > 0:
+        lines = lines[1:]
+    rows: list[dict[str, Any]] = []
+    for raw in lines:
+        if not raw.strip():
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows, start == 0
+
+
+def _message(row: Mapping[str, Any]) -> Mapping[str, Any]:
+    message = row.get("message")
+    return message if isinstance(message, Mapping) else {}
+
+
+def _issues(row: Mapping[str, Any], tool_use_id: str) -> bool:
+    if row.get("type") != "assistant":
+        return False
+    content = _message(row).get("content")
+    return isinstance(content, list) and any(
+        isinstance(block, Mapping)
+        and block.get("type") == "tool_use"
+        and block.get("id") == tool_use_id
+        for block in content
+    )
+
+
+def _is_prompt(row: Mapping[str, Any]) -> bool:
+    """A row the user typed, which starts a turn; a tool result or a meta row does not."""
+    if row.get("type") != "user" or row.get("isMeta"):
+        return False
+    content = _message(row).get("content")
+    if isinstance(content, str):
+        return bool(content.strip())
+    return isinstance(content, list) and not any(
+        isinstance(block, Mapping) and block.get("type") == "tool_result" for block in content
+    )
+
+
+def _advisor_models(row: Mapping[str, Any]) -> list[str]:
+    if row.get("type") != "assistant":
+        return []
+    usage = _message(row).get("usage")
+    iterations = usage.get("iterations") if isinstance(usage, Mapping) else None
+    if not isinstance(iterations, list):
+        return []
+    return [
+        item["model"]
+        for item in iterations
+        if isinstance(item, Mapping)
+        and item.get("type") == "advisor_message"
+        and isinstance(item.get("model"), str)
+        and item["model"]
+    ]
+
+
+def _turn_from(rows: list[dict[str, Any]], tool_use_id: str, whole: bool) -> Turn | None:
+    """The turn that issued the call, when the rows hold its issuing row and its start."""
+    issuing = next(
+        (i for i in range(len(rows) - 1, -1, -1) if _issues(rows[i], tool_use_id)), None
+    )
+    if issuing is None:
+        return None
+    start = next((i for i in range(issuing - 1, -1, -1) if _is_prompt(rows[i])), None)
+    if start is None and not whole:
+        return None
+    row = rows[issuing]
+    model = _message(row).get("model")
+    models: list[str] = [model] if isinstance(model, str) and model else []
+    for earlier in rows[(start or 0) : issuing + 1]:
+        for advisor in _advisor_models(earlier):
+            if advisor not in models:
+                models.append(advisor)
+    version = row.get("version")
+    return Turn(tuple(models), version if isinstance(version, str) and version else None)
+
+
+def find_issuing_turn(path: Path, tool_use_id: str, wait_s: float = ROW_WAIT_S) -> Turn | None:
+    """Read the turn that issued a call, from the transcript's tail.
+
+    The read starts at :data:`TAIL_START_BYTES` from the end and grows, up to
+    :data:`TAIL_CAP_BYTES`, until it holds the issuing row and the prompt that began its turn.
+    A file without the row is read again until ``wait_s`` has passed.
+
+    Args:
+        path: The transcript, from :func:`transcript_file`.
+        tool_use_id: The call's id, from the hook payload.
+        wait_s: How long to wait for the row to land.
+
+    Returns:
+        The turn's models and version, or ``None`` when the row was not found in time.
+    """
+    deadline = time.monotonic() + wait_s
+    while True:
+        nbytes = TAIL_START_BYTES
+        while True:
+            try:
+                rows, whole = _read_tail(path, nbytes)
+            except OSError:
+                rows, whole = [], True
+            turn = _turn_from(rows, tool_use_id, whole or nbytes >= TAIL_CAP_BYTES)
+            if turn is not None or whole or nbytes >= TAIL_CAP_BYTES:
+                break
+            nbytes = min(nbytes * 4, TAIL_CAP_BYTES)
+        if turn is not None or time.monotonic() >= deadline:
+            return turn
+        time.sleep(min(_POLL_S, max(0.0, deadline - time.monotonic())))
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    # A child must not inherit an index or a repository a calling git process named; the
+    # ceiling, which only narrows the search, is kept.
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("GIT_") or key == "GIT_CEILING_DIRECTORIES"
+    }
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        timeout=GIT_TIMEOUT_S,
+        env=env,
+        check=False,
+    )
+
+
+def plugin_identity(root: Path) -> PluginIdentity:
+    """The plugin's version, commit and dirty flag.
+
+    Args:
+        root: The plugin root, the directory holding ``.claude-plugin/plugin.json``.
+
+    Returns:
+        What could be read, and the gaps in words.
+    """
+    gaps: list[str] = []
+    version: str | None = None
+    manifest = Path(root) / ".claude-plugin" / "plugin.json"
+    try:
+        value = json.loads(manifest.read_text(encoding="utf-8")).get("version")
+        version = value if isinstance(value, str) and value else None
+        if version is None:
+            gaps.append(f"{manifest} names no version")
+    except (OSError, ValueError, AttributeError) as exc:
+        gaps.append(f"plugin.json not read ({type(exc).__name__})")
+
+    try:
+        head = _git(Path(root), "rev-parse", "HEAD")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        gaps.append(f"the plugin's commit not read ({type(exc).__name__})")
+        return PluginIdentity(version, None, None, False, tuple(gaps))
+    if head.returncode != 0:
+        if "not a git repository" in head.stderr:
+            return PluginIdentity(version, None, None, True, tuple(gaps))
+        gaps.append(f"the plugin's commit not read (git exited {head.returncode})")
+        return PluginIdentity(version, None, None, False, tuple(gaps))
+    commit = head.stdout.strip() or None
+
+    dirty: bool | None = None
+    try:
+        status = _git(Path(root), "status", "--porcelain")
+        if status.returncode == 0:
+            dirty = bool(status.stdout.strip())
+        else:
+            gaps.append(f"the plugin's dirty flag not read (git exited {status.returncode})")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        gaps.append(f"the plugin's dirty flag not read ({type(exc).__name__})")
+    return PluginIdentity(version, commit, dirty, False, tuple(gaps))
+
+
+def compute_ai_stamp(
+    hook_input: Mapping[str, Any], root: Path, wait_s: float = ROW_WAIT_S
+) -> AiStamp:
+    """Compute the AI stamp of the act a hook payload names.
+
+    Args:
+        hook_input: The PostToolUse payload of the act's call.
+        root: The plugin root, from :func:`plugin_root`.
+        wait_s: How long the issuing row is waited for.
+
+    Returns:
+        The stamp, partial when a part could not be read, and the gaps in words.
+    """
+    gaps: list[str] = []
+    turn: Turn | None = None
+    path = transcript_file(hook_input)
+    tool_use_id = hook_input.get("tool_use_id")
+    if path is None or not isinstance(tool_use_id, str) or not tool_use_id:
+        gaps.append("the hook input names no transcript_path or no tool_use_id")
+    else:
+        turn = find_issuing_turn(path, tool_use_id, wait_s)
+        if turn is None:
+            gaps.append(f"the row issuing {tool_use_id} was not in {path} within {wait_s:g} s")
+    identity = plugin_identity(root)
+    gaps += identity.gaps
+    stamp: dict[str, Any] = {
+        "models": list(turn.models) if turn else [],
+        "claude_code_version": turn.claude_code_version if turn else None,
+        "plugin_version": identity.version,
+        "plugin_commit": identity.commit,
+    }
+    if identity.dirty is not None:
+        stamp["plugin_dirty"] = identity.dirty
+    if identity.not_a_checkout:
+        stamp["plugin_not_a_checkout"] = True
+    return AiStamp(stamp, tuple(gaps))

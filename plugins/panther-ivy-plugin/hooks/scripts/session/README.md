@@ -5,7 +5,7 @@ hosts the self-test that runs early in the SessionStart sequence.
 
 | Subdir | Purpose |
 |---|---|
-| [`start/`](start/) | `check-hook-paths.py` — self-test that every `${CLAUDE_PLUGIN_ROOT}/hooks/scripts/...` path in `hooks.json` resolves on disk. Exits 2 on any missing path. |
+| [`start/`](start/) | `check-hook-paths.py` — two self-tests over the hooks tree. **Paths**: every `${CLAUDE_PLUGIN_ROOT}/hooks/scripts/...` path in `hooks.json` resolves on disk. **The tree** (hook-review map #11 ticket 10, from ticket 09's ruling of 2026-09-21): every registered script imports and `pyflakes` finds no undefined name under `hooks/scripts`, via `lib/hook_utils/tree_check.py` under a 6 s budget inside a 10 s registration; a skipped check is told to the user and the model. Both are advisory and the script **always exits 0** — the runtime skips a missing hook and continues, and a crashed gate fails open by ruling. |
 
 The bulk of session-lifecycle work lives elsewhere: workspace detection
 in `workspace/detect.py`, stale-state cleanup in `cleanup/`, contract

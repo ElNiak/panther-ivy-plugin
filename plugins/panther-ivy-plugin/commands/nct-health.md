@@ -1,5 +1,4 @@
 ---
-name: nct-health
 description: "Run the full 9-step Ivy LSP + MCP diagnostic runbook (content validation + phase reviews)"
 arguments: []
 ---

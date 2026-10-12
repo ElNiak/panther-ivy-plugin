@@ -12,7 +12,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*ivy",
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__.*",
         "hooks": [
           {
             "type": "command",
@@ -22,6 +22,36 @@
           {
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/indexing-ready.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/unknown-params.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/plan-approved-watermark.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(verify|compile)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pretooluse/drift-advisory.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/caller-check.py",
             "timeout": 5
           }
         ]
@@ -37,7 +67,17 @@
         ]
       },
       {
-        "matcher": "mcp__|Bash|Write|Edit|Agent",
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/agent-dispatch.py --event PreToolUse",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*|Bash|Write|Edit|Agent|Skill",
         "hooks": [
           {
             "type": "command",
@@ -70,6 +110,26 @@
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/lint/python-format.py",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/drift/ivy-edit.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/claim.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/gates/run-gate.py --id g2,g3",
+            "timeout": 10
           }
         ]
       },
@@ -78,23 +138,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/gates/run-gate.py --id g2",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/gates/run-gate.py --id g3",
-            "timeout": 10
-          },
-          {
-            "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/gates/run-gate.py --id g0b",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/lint/tree-check.py",
             "timeout": 10
           }
         ]
       },
       {
-        "matcher": "ivy_iut_test",
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_iut_test",
         "hooks": [
           {
             "type": "command",
@@ -104,11 +159,16 @@
         ]
       },
       {
-        "matcher": "ivy_verify|ivy_compile|ivy_diagnostics|ivy_coverage|ivy_iut_test|ivy_quality",
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(verify|compile|diagnostics|coverage|iut_test|quality)",
         "hooks": [
           {
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/workflow-error.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/journal-stamp.py",
             "timeout": 5
           },
           {
@@ -155,12 +215,37 @@
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/workspace/change-notify.py",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/sync.py",
+            "timeout": 5
           }
         ]
       },
       {
         "matcher": "mcp__.*ivy_workflow_state",
         "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/workflow-session.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/journal-stamp.py",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/g1-blueprint-done.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/clear-held-claims.py",
+            "timeout": 5
+          },
           {
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/render/project-md.py",
@@ -174,7 +259,17 @@
         ]
       },
       {
-        "matcher": "mcp__|Bash|Write|Edit|Agent",
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/return-shape.py --event PostToolUse",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*|Bash|Write|Edit|Agent|Skill",
         "hooks": [
           {
             "type": "command",
@@ -186,11 +281,21 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(status|diagnostics|model_info|coverage)",
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(status|diagnostics|model_info|coverage|index|verify)",
         "hooks": [
           {
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/retry.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/return-shape.py --event PostToolUseFailure",
             "timeout": 5
           }
         ]
@@ -221,7 +326,7 @@
           {
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session/start/check-hook-paths.py",
-            "timeout": 5
+            "timeout": 10
           }
         ]
       },
@@ -257,6 +362,15 @@
           {
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/sync.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/claim.py",
             "timeout": 5
           }
         ]
@@ -303,6 +417,15 @@
         "hooks": [
           {
             "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/render/summary/main.py",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event SessionEnd",
             "timeout": 2
           }
@@ -314,17 +437,13 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/session-end.py",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/turn-end.py",
             "timeout": 5
-          }
-        ]
-      },
-      {
-        "hooks": [
+          },
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/render/summary/main.py",
-            "timeout": 10
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/sync.py",
+            "timeout": 5
           }
         ]
       },
@@ -361,6 +480,16 @@
         "hooks": [
           {
             "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/agent-dispatch.py --event SubagentStop",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/return-shape.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event SubagentStop",
             "timeout": 5
           }
@@ -389,6 +518,11 @@
           },
           {
             "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/sync.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event UserPromptSubmit",
             "timeout": 5
           }
@@ -396,16 +530,6 @@
       }
     ],
     "Notification": [
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/disconnect-notify.py",
-            "timeout": 5
-          }
-        ]
-      },
       {
         "matcher": "",
         "hooks": [

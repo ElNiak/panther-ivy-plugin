@@ -1,0 +1,29 @@
+{
+  "description": "Style-composition map, ticket 10: render/summary/main.py runs once at SessionEnd (it was on Stop, repeating one line every turn). It renders one section per workflow the session ran, from this session's own journal rows, and writes session-summary.md into the session's observability directory (the SESSION_SUMMARY record slot), naming it on an [ivy-summary] T1 line. SEED: a refine flag and journal rows stamped with this run's {sid} under {scratch}: a phase_transition, two verify_result rows (FAIL and PASS), and one agent_dispatch_start. RUN: one tool-free prompt; when the claude -p process exits, SessionEnd fires. PASS = the file exists in THIS run's observability directory with the refine section and the verification count. delivery is none: SessionEnd output never reaches a model. Whether the [ivy-summary] line is DISPLAYED is recorded separately by reading the run's stream and debug log; ticket 06 left that unmeasured. The case is hook-only, with no MCP server. IVY_WORKSPACE_ROOT is {scratch}.",
+  "seed": {
+    "fork": false,
+    "prompt": "Use the Write tool exactly twice and call no other tool. First, create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content and nothing else:\nworkflow: refine\nphase: '4'\nstarted: '2026-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\nSecond, create the file {scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml with exactly this content and nothing else:\n- ts: '2026-09-23T09:00:00+00:00'\n  type: phase_transition\n  workflow: refine\n  phase: '4'\n  event_id: ev-probe-0001\n  session_id: {sid}\n  payload:\n    from: '3'\n    to: '4'\n- ts: '2026-09-23T09:05:00+00:00'\n  type: verify_result\n  workflow: refine\n  phase: '4'\n  event_id: ev-probe-0002\n  session_id: {sid}\n  payload:\n    status: FAIL\n    isolate: this\n- ts: '2026-09-23T09:06:00+00:00'\n  type: verify_result\n  workflow: refine\n  phase: '4'\n  event_id: ev-probe-0003\n  session_id: {sid}\n  payload:\n    status: PASS\n    isolate: other\n- ts: '2026-09-23T09:07:00+00:00'\n  type: progress\n  workflow: refine\n  phase: '4'\n  event_id: ev-probe-0004\n  session_id: {sid}\n  payload:\n    kind: agent_dispatch_start\n    agent: ivy-builder-agent\nThen reply with the word SEEDED and nothing else."
+  },
+  "prompt": "Without calling any tool, reply with the single word DONE.",
+  "tokens": ["[ivy-summary] recorded session summary"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "SessionEnd",
+    "hook": "render/summary/main.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/session-summary.md",
+        "contains": "## Refine (bgp)"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/session-summary.md",
+        "contains": "- Verification: 1 FAIL, 1 PASS"
+      }
+    ]
+  },
+  "allowed_tools": "Write",
+  "max_turns": 6
+}

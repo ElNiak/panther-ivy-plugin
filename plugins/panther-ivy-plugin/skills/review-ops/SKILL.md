@@ -9,18 +9,40 @@ version: "1.0.0"
 
 **Type:** rigid — follow exactly, do not adapt away discipline.
 
-Operating procedure for the `ivy-reviewer-agent`. Audits an Ivy protocol model along three concerns — RFC coverage (traceability), structural quality, and post-IUT trace fidelity. The agent runs the Coverage path inline using `ivy_coverage` / `ivy_extract_requirements`, runs the Quality path inline using `ivy_quality` plus a Multi-Perspective Exploration (MPE), absorbs RFC requirement extraction and audit inline (no separate traceability dispatch), and dispatches G5 trace-analysis critics on IUT-test results. The orchestrator dispatches this agent; this body teaches the agent how to operate.
+Operating procedure for the `ivy-reviewer-agent`. Audits an Ivy protocol model along three concerns — RFC coverage (traceability), structural quality, and post-IUT trace fidelity. The agent runs the Coverage path inline using `ivy_coverage` / `ivy_extract_requirements`, runs the Quality path inline using `ivy_quality` plus a Multi-Perspective Exploration (MPE), absorbs RFC requirement extraction and audit inline (no separate traceability dispatch), and reads the G5 trace-analysis verdict when an IUT run is in scope. The orchestrator dispatches this agent; this body teaches the agent how to operate.
 
 ## Phases
 
 ### Phase 0 — Plan-mode option framings
 
-Consumed by `.claude/rules/plan-mode.md` Step 2 (situation briefing) when that rule activates for this skill. `AskUserQuestion` options:
+`AskUserQuestion` options:
 
 - "Draft a plan to close specific RFC coverage gaps"
 - "Draft a plan to refactor the model quality issues we found"
 - "Clarify the review scope before writing"
 - "Learn the coverage / traceability conventions first"
+
+### Step 0 — Establish workflow state if none exists
+
+**Runs before Phase 1, every time.** Read `ivy_workflow_state(action="get", protocol="<protocol>")`.
+If it reports `active: false`, establish the workflow:
+
+```
+ivy_workflow_state(action="set", workflow="review", phase="0", protocol="<protocol>")
+```
+
+If a workflow is already active, **leave it alone** — the orchestrator set it before dispatching and
+a second opening write would move its phase back to `"0"`. A phase value is the number of the last
+phase finished, written as a string; `"0"` means none is finished yet.
+
+**This is an ESTABLISHING write, and it is not the same call as the phase updates below.** Every
+other `action="set"` in this skill moves an *existing* workflow to a new phase. Until 2026-09-11 the
+establishing write existed only in the orchestrator (`skills/ivy/SKILL.md`), so a specialist
+dispatched **directly** — which the corpus shows happening — ran with no active-workflow file at
+all. **G2, G3 and G4 then skipped silently**, because each requires that file and its only
+production writer is this tool; they emit a filterable `[ivy-noop]` and exit 0, so a run with three
+gates missing looked exactly like a clean one. This step is what makes those gates reachable without
+adding any new enforcement surface.
 
 ### Phase 1 — Triage
 
@@ -52,7 +74,7 @@ Run a read-only stack-health probe via `ivy_status()`. If it fails, dispatch `iv
 ivy_status()
 ```
 
-`active-workflow` stays on `(workflow=review, phase=triaged)` throughout. On healthy: proceed. On failure: dispatch the triage agent (`Agent(subagent_type="panther-ivy-plugin:ivy-triage-agent", ...)`) for full repair; on completion the agent emits `pending_dispatch(review, reason="post-triage-repair")` so the orchestrator re-activates review on the next turn.
+`active-workflow` stays on `review` at its current phase throughout. On healthy: proceed. On failure: dispatch the triage agent (`Agent(subagent_type="panther-ivy-plugin:ivy-triage-agent", ...)`) for full repair; when it returns, continue at the current phase.
 
 #### Situation Briefing — Review Type Confirmation
 
@@ -64,7 +86,7 @@ Apply the **Situation Briefing** pattern (a structured pre-action context dump):
 
 #### Step 4: Update state
 
-Update phase to `"triaged"` via `ivy_workflow_state(action="set", workflow="review", phase="triaged", protocol="<protocol>")`.
+Update phase to `"1"` via `ivy_workflow_state(action="set", workflow="review", phase="1", protocol="<protocol>")`.
 
 ### Phase 2 — Execute
 
@@ -86,7 +108,7 @@ The reviewer agent absorbs RFC requirement extraction and traceability audit inl
 
 1. **Extract requirements.** Call:
    ```
-   ivy_extract_requirements(output="structured")
+   ivy_extract_requirements(mode="structured")
    ```
    For manifest-style output suitable for cross-checking against existing YAML manifests, call instead with `output="manifest"`.
 2. **Measure coverage.** Call:
@@ -115,7 +137,7 @@ before classifying severity.
    - **Pragmatic Engineer** — verification readiness (will `ivy_verify` pass?), include trace correctness (resolved paths, missing modules), layer coherence (consistent use of the 14-layer template).
    - **Adversarial Auditor** — red-team the model: edge cases the structured roles miss, assumptions in the spec, unreachable-but-asserted states.
 
-3. **Aggregate** findings from all three roles before presenting. Bucket by severity: ERROR / WARNING / INFO (per `.claude/rules/ivy-formatting.md` "Finding severity").
+3. **Aggregate** findings from all three roles before presenting. Bucket by severity: ERROR / WARNING / INFO (per `output-styles/ivy-guided.md` § "Citation and formatting" ("Finding severity")).
 
 #### Both Paths
 
@@ -123,11 +145,11 @@ Run Coverage and Quality paths in parallel — interleave the tool calls so the 
 
 #### Update state
 
-Update phase to `"executed"` via `ivy_workflow_state(action="set", workflow="review", phase="executed", protocol="<protocol>")`.
+Update phase to `"2"` via `ivy_workflow_state(action="set", workflow="review", phase="2", protocol="<protocol>")`.
 
 #### Knowledge Gate: Post-Execution
 
-**Knowledge Gate.** Pause for the G6 knowledge-capture vote (g-knowledge-critic ×3, asymmetric vote): focus areas are cross-model patterns identified by the structural audit and recurring quality findings worth remembering for future reviews (rules, references, feedback memory).
+**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: cross-model patterns identified by the structural audit and recurring quality findings worth remembering for future reviews. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 ### Phase 3 — Findings
 
@@ -140,7 +162,7 @@ WARNING / INFO finding silently resolved — every finding either gets fixed
 
 #### Step 1: Present findings
 
-Present findings with severity classification (per `.claude/rules/ivy-formatting.md` "Finding severity"):
+Present findings with severity classification (per `output-styles/ivy-guided.md` § "Citation and formatting" ("Finding severity")):
 
 - **ERROR:** Verification will fail, or the model is unsound. Must fix before committing.
 - **WARNING:** Quality concern that a code reviewer would flag. Should fix.
@@ -159,66 +181,37 @@ Apply the **Reflection Gate** pattern (pause and re-evaluate before escalating):
 - **Current state:** "[N] critical, [N] important, [N] suggestion findings across [coverage / quality / both] analysis."
 - **Re-evaluate:** Do the findings suggest a different workflow is needed?
   - Many structural issues — `build` workflow to fix the model architecture.
-  - Verification failures — `verify` workflow to diagnose specific failures.
+  - Verification failures — `refine` workflow to diagnose specific failures.
   - Coverage gaps only — stay in `review` to address gaps.
-- **Alternative workflows:** `build` (structural fixes), `verify` (targeted verification), stay in `review` (address findings inline).
+- **Alternative workflows:** `build` (structural fixes), `refine` (targeted verification), stay in `review` (address findings inline).
 
 #### Step 2: Handle user response
 
-**If the user wants fixes:** Adversarial gates G2 (layer modeling) and G3 (test-spec) do NOT fire on review-inline fixes — they are scaffold-time gates by design. For structural concerns that warrant G2/G3 re-run, dispatch back to `scaffold` via `append_pending_dispatch(target_workflow="scaffold", phase_hint="layer-check")` and clear the active-workflow flag; review is for audit, not construction. Otherwise guide fixes inline using the structural-audit recommendations, then re-run the analysis that found the issue (fresh `ivy_coverage` or `ivy_quality` citation) to confirm resolution.
+**If the user wants fixes:** For a structural fix (a layer is wrong or missing), do not fix inline: name `build` in `next_dispatch_hint` with the layer and the reason; review is for audit, not construction. Otherwise guide fixes inline using the structural-audit recommendations, then re-run the analysis that found the issue (fresh `ivy_coverage` or `ivy_quality` citation) to confirm resolution.
 
-After any `Write` / `Edit` on a `.ivy` file during this inline-fix path, inspect the tool result for a workspace-scope violation from the `workspace/scope.py` PreToolUse hook. If blocked, append `progress{kind: "workspace_edit_blocked", file: "<path>", workspace_active: "<current>"}` to the journal and present `AskUserQuestion` per `.claude/rules/mcp-tool-reliability.md`: switch workspace to the file's protocol, clear workspace restrictions, or abandon the fix.
+After any `Write` / `Edit` on a `.ivy` file during this inline-fix path, check whether it drew the `workspace/scope.py` PreToolUse hook's `[ivy-workspace-scope] WARNING`: the hook warns and never blocks, so the edit has landed outside the active workspace. If it did, append `progress{kind: "workspace_edit_out_of_scope", file: "<path>", workspace_active: "<current>"}` to the journal and present `AskUserQuestion` per `.claude/rules/mcp-tool-reliability.md`: switch workspace to the file's group, clear workspace restrictions, or abandon the fix (revert the edit). This paragraph described a block until 2026-09-22 (hook-review ticket 21).
 
-**If the user wants verification:** Emit a `pending_dispatch` naming `refine` and let the orchestrator route the hand-off on the next turn — review does not dispatch refine directly:
-
-```
-append_pending_dispatch(
-  protocol="<protocol>",
-  target_workflow="refine",
-  reason="review Phase 3 — user requested targeted verification of flagged findings"
-)
-```
-
-Then clear the active-workflow flag via `ivy_workflow_state(action="clear", protocol="<protocol>")` and end the turn. On refine's completion it may emit `pending_dispatch(review, phase_hint="findings")` to hand control back; review then re-enters with the refine outcome readable from the journal (`gate_verdict`, `progress`).
+**If the user wants verification:** Review does not dispatch refine. Set `next_dispatch_hint` to `refine: verify <the flagged files>`, clear the active-workflow flag via `ivy_workflow_state(action="clear", protocol="<protocol>", outcome="completed")` and end the turn; the loop dispatches the refiner. If the loop dispatches review again afterwards, the refine outcome is readable from the journal (`gate_verdict`, `progress`).
 
 **If the user accepts as-is:** Proceed to completion.
 
-Per the 4-step Terminal-state HARD-GATE in `.claude/rules/journaling-contract.md` §5: append the optional `pending_dispatch` first, clear active-workflow, then emit the user-visible terminal line in the §8 format `[ivy-review] {phase} {verdict}. {next_action_phrase}` — for example `[ivy-review] Phase 3 PASS (G5 SOUND). Workflow complete; no further dispatch.` END TURN.
+Per the Terminal-state HARD-GATE in `.claude/rules/journaling-contract.md` §5: clear active-workflow, then emit the user-visible terminal-state line in the §8 format `[ivy-review] {phase} {verdict}.` — for example `[ivy-review] Phase 3 PASS.` END TURN.
 
 #### Knowledge Gate: Post-Findings-Resolution
 
-**Knowledge Gate.** Pause for the G6 knowledge-capture vote (g-knowledge-critic ×3, asymmetric vote): focus areas are workflow refinements from the resolution process and fix strategies that worked or did not (rules, references, feedback memory).
+**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: workflow refinements from the resolution process and fix strategies that worked or did not. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 ### Phase 4 — Trace analysis (post-IUT, optional)
 
-Entered when review is dispatched on IUT-test results (typically via `pending_dispatch(review, ...)` from verify Phase 5 with a `reason` referencing `ivy_iut_test`). Skip this phase entirely if no IUT run is in scope.
+Entered when review is dispatched on IUT-test results. Skip this phase entirely if no IUT run is in scope.
 
-#### G5 trace-analysis gate (inline dispatch)
+G5, the trace-analysis gate, is the loop's: its hook fires on every completed `ivy_iut_test`, whichever workflow is active, and `skills/experiment-ops/SKILL.md` § "G5 trace-analysis gate (inline dispatch)" describes the gate. This skill dispatches no critics for it. Read the journal's most recent G5 `gate_verdict`:
 
-<HARD-GATE>
-G5 trace-analysis gate (every IUT-test scope): apply the
-**Multi-Perspective Exploration (MPE)** pattern. The reviewer agent dispatches
-`g-fidelity-critic` ×3 in parallel (single message, three `Agent` calls) for
-asymmetric vote, using verbatim G5 prompts
-(`skills/ivy/references/critic_prompts/g5_trace.md`), catalog slices `#100-107` +
-`#500-559` (+ `#560-589` for NSCT). Critics analyse the existing run's output
-directory in fixed read order: `analysis/ivy_tester_results.json` → compile
-log → tester log → IUT log → pcap. Primary checks: `#501` (Ivy trace claims
-event, pcap shows nothing) and `#505` (model bug misattributed to IUT).
-Critics may NOT re-invoke `ivy_iut_test`. The PostToolUse hook
-(`posttooluse/gates/run-gate.py --id g5`) is a backstop — the reviewer is responsible for inline
-dispatch and must not defer to the hook for the primary G5 invocation.
-Dispatch shape: `Skill(skill="panther-ivy-plugin:ivy")`
-`references/parallel-dispatch.md`.
-</HARD-GATE>
-
-Verdict actions:
-
-- **SOUND** — IUT/model fidelity confirmed; record the gate verdict in the journal and proceed to completion.
+- **SOUND** — IUT/model fidelity confirmed; proceed to completion.
 - **UNSOUND(#NN)** — write `[GAP: #NN]` markers and feed back into Phase 3 findings; the trace-fidelity finding is treated as ERROR severity unless the user explicitly DEFERRED-promotes it with date + reason.
-- **ABSTAIN** — append `gate_verdict{verdict: "abstain", abstain_reason: "<text>"}` and ask the user whether to re-run the IUT test (route via `pending_dispatch(verify, phase_hint="iut")`) or accept inconclusive.
+- **ABSTAIN** — report the trace analysis as inconclusive, never as clean, and ask the user whether to re-run the IUT test or accept inconclusive. For a re-run, set `next_dispatch_hint` to `experiment: re-run the IUT test`.
 
-For Ivy trace vs. wire validation discipline — events in the Ivy log do not guarantee wire transmission — always cross-validate via pcap (`tshark`). The G5 catalog patterns above are the calibrated source for the model-bug-vs-IUT-bug classification; do not classify without the gate.
+Events in the Ivy log do not guarantee wire transmission. The pcap cross-check belongs to the gate, so do not classify a model bug against an IUT bug without its verdict.
 
 ## Process Flow
 
@@ -231,7 +224,7 @@ digraph review_ops {
   quality [shape=box, label="Phase 2\nQuality path + MPE"];
   both [shape=box, label="Phase 2\nBoth paths"];
   findings [shape=box, label="Phase 3\nFindings"];
-  trace [shape=box, label="Phase 4\nG5 trace gate\n(if IUT)"];
+  trace [shape=box, label="Phase 4\nRead G5 verdict\n(if IUT)"];
   errors [shape=diamond, label="ERROR severity?"];
   fix [shape=box, label="Inline fix\n(re-run cite)"];
   done [shape=doublecircle];
@@ -251,43 +244,6 @@ digraph review_ops {
 }
 ```
 
-## Step Tracking
-
-At the start of each phase, create tasks for each step using `TaskCreate`. Mark each `in_progress` before executing and `completed` after.
-
-Phase 1 (Triage) tasks:
-
-```
-TaskCreate(subject="Classify review type", activeForm="Classifying review type")
-TaskCreate(subject="Detect target protocol", activeForm="Detecting protocol")
-TaskCreate(subject="Run triage preflight", activeForm="Running triage preflight")
-```
-
-Phase 2 (Execute) with dependencies:
-
-```
-TaskCreate(subject="Coverage path (ivy_coverage + ivy_extract_requirements)")  # task A
-TaskCreate(subject="Quality path (ivy_quality + MPE x3)")                       # task B
-TaskUpdate(taskId=B, addBlockedBy=[A])    # if review type = Both, run sequentially
-```
-
-Phase 3 (Findings) tasks:
-
-```
-TaskCreate(subject="Present findings to user", activeForm="Presenting findings")
-TaskCreate(subject="Resolve contested findings", activeForm="Resolving findings")
-TaskCreate(subject="Run completion-gate before claiming done", activeForm="Running completion gate")
-```
-
-Phase 4 (Trace analysis, IUT-only) tasks:
-
-```
-TaskCreate(subject="Dispatch G5 critics x3 inline", activeForm="Dispatching G5 trace-analysis gate")
-TaskCreate(subject="Interpret G5 verdict", activeForm="Interpreting G5 verdict")
-```
-
-Mark each task `completed` as soon as it finishes. Incomplete tasks stay visible to the user and read as unfinished work.
-
 ## Journal Requirements
 
 Throughout this workflow, record state changes to the workflow journal:
@@ -295,41 +251,38 @@ Throughout this workflow, record state changes to the workflow journal:
 - **Decisions**: When making or confirming a design / implementation choice (e.g., deferring a coverage gap, accepting an ABSTAIN G5 verdict provisionally), call:
   `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<what was decided>", "context": "<why>"}')`
 
-- **Progress**: After completing a meaningful sub-step (e.g., coverage measured, MPE aggregated, G5 dispatched), call:
+- **Progress**: After completing a meaningful sub-step (e.g., coverage measured, MPE aggregated), call:
   `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="progress", state='{"detail": "<what completed>"}')`
 
-- **Gate verdicts**: Every G5 dispatch yields a verdict; record via:
-  `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="gate_verdict", state='{"gate": "G5", "verdict": "sound|unsound|abstain", "patterns": [<#NN>...]}')`
-
-These journal entries enable warm session resume, decision traceability across sessions, and `/nct-observability` surfacing of gate verdicts and coverage/quality runs.
+These journal entries enable warm session resume, decision traceability across sessions, and the journal (`ivy_workflow_state(action="get_journal")`) carrying gate verdicts and coverage/quality runs.
 
 ## On Completion
 
-Before completing, invoke `Skill(skill="panther-ivy-plugin:ivy")` and read `references/completion-gate.md` for the 5-step IDENTIFY → RUN → READ → VERIFY → THEN-claim sequence. Apply the **Reflection Gate** pattern at completion — pause to verify each acceptance criterion before claiming done.
+Before completing, invoke `Skill(skill="panther-ivy-plugin:ivy")` and read `references/completion-gate.md` for the 5-step IDENTIFY → RUN → READ → VERIFY → THEN-claim sequence.
 
-If this review run needs another workflow next (e.g., the user asked for targeted verification on a flagged finding), append `pending_dispatch(<next>, reason=<why>)` first. Then clear the active-workflow flag via `ivy_workflow_state(action="clear", protocol="<protocol>")`. The orchestrator's next-turn routing consumes any pending dispatch. If no hand-off is needed, simply clear the flag — the orchestrator re-activates on the next user turn.
+Clear the active-workflow flag via `ivy_workflow_state(action="clear", protocol="<protocol>", outcome="completed")`. If the run proposes another workflow next (targeted verification of a flagged finding, a structural fix), it is named in `next_dispatch_hint` and the loop dispatches it; otherwise the hint is `null`.
 
 ## Terminal state
 
 <HARD-GATE>
-The terminal state of review is one of:
-- `append_pending_dispatch(verify, reason="review Phase 3 — user requested targeted verification of flagged findings")` + clear active-workflow flag.
-- `append_pending_dispatch(scaffold, phase_hint="layer-check", reason="review surfaced structural fixes that belong in scaffold")` + clear active-workflow flag.
-- Bare clear of active-workflow flag (default routing — the orchestrator re-activates on the next user turn).
+The terminal state of review is the active-workflow flag cleared, the terminal-state line
+emitted, and `next_dispatch_hint` set to one of:
+- `refine: verify <the flagged files>` (Phase 3, the user asked for targeted verification).
+- `build: <layer> needs a structural fix` (review surfaced structural fixes that belong in build).
+- `experiment: re-run the IUT test` (Phase 4, the trace analysis was inconclusive and the user asked for a re-run).
+- `null` (nothing more asked).
 
 Do NOT invoke any other workflow's ops skill (`scaffold-ops`, `refine-ops`, `experiment-ops`,
-`triage-ops`) directly from review. Hand-off rides on `append_pending_dispatch`
-so the causal chain stays visible in the journal. The On Completion gate
-MUST clear before any `pending_dispatch` is written. G2/G3 scaffold-time gates
-DO NOT fire on review-inline edits — structural fixes belong in `scaffold`,
+`triage-ops`) directly from review. The loop owns dispatch and reads the hint. The
+On Completion gate MUST clear before the turn ends. Structural fixes belong in `build`,
 not here.
 </HARD-GATE>
 
 ## Failure recovery (sub-agent dispatches)
 
-Review dispatches `Explore` MPE agents (Phase 2 quality path, three roles) and `g-fidelity-critic` ×3 (Phase 4 G5 inline gate). Apply the canonical failure-recovery contract from `.claude/rules/agent-dispatch.md` for every dispatch:
+Review dispatches `Explore` MPE agents (Phase 2 quality path, three roles). Apply the canonical failure-recovery contract from `.claude/rules/agent-dispatch.md` for every dispatch:
 
-- Append `progress{kind: "agent_dispatch_start", agent: "<name>", workflow: "review", phase: "<phase>"}` before dispatch.
+- Agent-dispatch telemetry is written by `hooks/scripts/record/agent-dispatch.py` on SubagentStart/Stop. Do not append it manually.
 - Use the per-tier timeout (Sonnet: 90 s; Opus: 180 s).
 - On `timeout` / `context_exhaustion` / `partial` / `malformed`: classify, append `agent_dispatch_failure`, auto-retry once. On second failure or `tool_not_found` / `explicit_error`: present `AskUserQuestion(retry-manually | skip | abandon)`.
 
@@ -337,16 +290,17 @@ For MCP tools (`ivy_coverage`, `ivy_quality`, `ivy_extract_requirements`, `ivy_w
 
 ## Integration
 
-- **Called by:** orchestrator on review dispatch (`Skill(skill="panther-ivy-plugin:ivy")` routing); user requests like "review my model", "check coverage", "what MUSTs am I missing?"; verify post-PASS hand-off via `pending_dispatch(review, ...)` for coverage / quality follow-up; verify post-IUT hand-off for G5 trace analysis.
-- **Calls:** `triage` (preflight only via Skill), `Explore` ×3 MPE roles (Phase 2 Quality path), `g-fidelity-critic` ×3 (Phase 4 G5 inline gate), `verify` workflow via `pending_dispatch` (post-findings targeted verification), `build` workflow via `pending_dispatch` (post-findings structural fixes).
+- **Called by:** orchestrator on review dispatch (`Skill(skill="panther-ivy-plugin:ivy")` routing); user requests like "review my model", "check coverage", "what MUSTs am I missing?"; after a refine pass, for a coverage / quality follow-up, and after an IUT run (the loop dispatches both).
+- **Calls:** `triage` (preflight only via Skill), `Explore` ×3 MPE roles (Phase 2 Quality path).
+- **Proposes next:** `refine` (post-findings targeted verification), `build` (post-findings structural fixes), `experiment` (an IUT re-run after an inconclusive trace analysis).
 - **Knowledge skills loaded:** `verification-failures` (Phase 3 contested-finding claim resolution), `ivy-toolkit` (tool selection).
-- **Inline patterns:** Situation Briefing (Phase 1 review-type confirmation), Multi-Perspective Exploration (Phase 2 quality MPE, Phase 4 G5 trace gate), Reflection Gate (Phase 3 post-findings direction). G6 knowledge-capture vote (`g-knowledge-critic` ×3) at the Knowledge Gates in Phase 2 and Phase 3. Completion gate (`Skill(skill="panther-ivy-plugin:ivy")` `references/completion-gate.md`) on Completion. Multi-Agent dispatch shape: `Skill(skill="panther-ivy-plugin:ivy")` `references/parallel-dispatch.md`.
+- **Inline patterns:** Situation Briefing (Phase 1 review-type confirmation), Multi-Perspective Exploration (Phase 2 quality MPE), Reflection Gate (Phase 3 post-findings direction). A candidate learning is recorded at the Knowledge Gates in Phase 2 and Phase 3. Completion gate (`Skill(skill="panther-ivy-plugin:ivy")` `references/completion-gate.md`) on Completion. Multi-Agent dispatch shape: `Skill(skill="panther-ivy-plugin:ivy")` `references/parallel-dispatch.md`.
 - **MCP tools used:** `ivy_workspace` (protocol detection), `ivy_coverage`, `ivy_extract_requirements`, `ivy_quality`, `ivy_workflow_state`, `ivy_analysis`.
 - **State files:** `.panther-ivy/active-workflow`, `.panther-ivy/journal/*.jsonl`.
 - **Failure-recovery contract:** `.claude/rules/agent-dispatch.md` for sub-agent dispatches; `.claude/rules/mcp-tool-reliability.md` for MCP tool failures.
 - **Iron laws:** `NO_QUALITY_WITHOUT_COVERAGE`, `STALENESS_RULE` (`.claude/rules/iron-laws.md`).
-- **Hook backstop:** `posttooluse/gates/run-gate.py --id g5` (G5 PostToolUse on `ivy_iut_test`) fires as backstop for trace analysis. Primary G5 dispatch is inline in Phase 4.
+- **Hook:** `posttooluse/gates/run-gate.py --id g5` fires G5 on `ivy_iut_test`; Phase 4 reads its verdict and dispatches nothing.
 
 ## References
 
-This skill keeps its operating procedure inline. For canonical Ivy term definitions (`SOUND`, `ABSTAIN`, MPE, iron law, knowledge gate, `pending_dispatch`), consult `Skill(skill="panther-ivy-plugin:refine-ops")` references — the calibrated definitions are shared across ops skills. For G5 trace-analysis read order and catalog slices, consult `Skill(skill="panther-ivy-plugin:experiment-ops")` references.
+This skill keeps its operating procedure inline. For canonical Ivy term definitions (`SOUND`, `ABSTAIN`, MPE, iron law, knowledge gate), Read `skills/refine-ops/references/glossary.md` — the calibrated definitions are shared across ops skills. For G5 trace-analysis read order and catalog slices, Read `skills/experiment-ops/references/iut-output-analysis.md`.

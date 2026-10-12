@@ -22,7 +22,7 @@ The structural-check + Ivy → C++ compile completed in 18 s. Phase 3 advances.
 ## Phase 4 — Verify (FAIL with counterexample)
 
 ```text
-ivy_verify(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_server_test_handshake.ivy")
+ivy_verify(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_server_test_handshake.ivy", protocol="quic")
 → {
     "status": "FAIL",
     "started_at": "2026-04-27T09:14:02Z",
@@ -39,7 +39,7 @@ ivy_verify(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_ser
   }
 ```
 
-The verifier agent dispatches G4 inline (three context-isolated `g-fidelity-critic` agents in parallel via `cross-cutting-parallel-dispatch`). They cite verifier-pattern catalog `#410` (missing guard) — the trace shows `frame.crypto.handle` firing while `conn_seen(scid)` is still `false`, meaning a precondition is missing on the `before` block. Verdict: `UNSOUND(#410, missing-guard, quic_server_test_handshake.ivy:142)`.
+The refiner dispatches G4 inline (three context-isolated `g-fidelity-critic` agents in parallel, per `skills/ivy/references/parallel-dispatch.md`). They cite verifier-pattern catalog `#410` (missing guard) — the trace shows `frame.crypto.handle` firing while `conn_seen(scid)` is still `false`, meaning a precondition is missing on the `before` block. Verdict: `UNSOUND(#410, missing-guard, quic_server_test_handshake.ivy:142)`.
 
 ## Phase 6 — Diagnose (inline counterexample interpretation)
 
@@ -68,14 +68,14 @@ This is an inline interpretation by the verifier agent — no separate diagnosti
 
 ## Phase 7 — Fix (apply diff)
 
-Attempt counter is at 0 (first fix on this file this session), well below the cap of 3. The verifier appends `progress{kind: "fix_attempt", key: "quic_server_test_handshake.ivy", attempt: 1}` and applies the unified diff via the `Edit` tool. The PostToolUse `posttooluse/gates/run-gate.py --id g2` hook does NOT fire G2 on Phase 7 verify-time edits (G2 is scaffold-time only — see `cross-cutting-reflection-patterns/references/gates.md` § "G2/G3 workflow scope").
+Attempt counter is at 0 (first fix on this file this session), well below the cap of 3. The refiner appends `progress{kind: "fix_attempt", key: "quic_server_test_handshake.ivy", attempt: 1}` and applies the unified diff via the `Edit` tool. The edit is to a test spec (`*_test_*.ivy`) while refine is active, so the PostToolUse `posttooluse/gates/run-gate.py --id g3` hook fires the G3 test-spec gate on it.
 
 ## Phase 4 — Re-verify (SOUND)
 
 `NO_FIX_WITHOUT_VERIFY` binds: the claim of resolution is not licensed until a fresh `ivy_verify` returns OK on the edited spec.
 
 ```text
-ivy_verify(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_server_test_handshake.ivy")
+ivy_verify(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_server_test_handshake.ivy", protocol="quic")
 → {"status": "OK", "started_at": "2026-04-27T09:18:36Z",
    "duration_seconds": 39.9}
 ```
@@ -95,7 +95,7 @@ Invoke `Skill(skill="panther-ivy-plugin:ivy")` and read `references/completion-g
 | Inline counterexample interpretation | Phase 6 catalog walk with no separate diagnostic-agent dispatch. |
 | Counterexample interpretation pattern `#410` | Cited by both G4 verdict and Phase 6 diagnosis. |
 | Phase 7 attempt-counter accountability | `progress{kind: "fix_attempt", attempt: 1}` journal event. |
-| `cross-cutting-completion-gate` | Final IDENTIFY → THEN-claim. |
-| G2/G3 workflow-scope rule | Phase 7 fix did NOT fire G2 (scaffold-time only). |
+| `skills/ivy/references/completion-gate.md` | Final IDENTIFY → THEN-claim. |
+| G2/G3 follow the edit | The Phase 7 fix is a test-spec edit under refine, so G3 fires on it. |
 
 Refresh trigger: when a new verifier-pattern is added to `verification-failures/references/verifier_patterns.md`, re-derive the JSON / trace format here so the example stays representative of current verifier output.

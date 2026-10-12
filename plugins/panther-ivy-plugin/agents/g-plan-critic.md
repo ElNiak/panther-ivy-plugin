@@ -1,6 +1,6 @@
 ---
 name: g-plan-critic
-description: "Adversarial G0 plan-gate critic for the panther-ivy-plugin orchestrator. Use this agent when the orchestrator dispatches G0 critics in parallel (3-of-3 asymmetric vote) after a plan has been approved (post-ExitPlanMode). The critic returns VERDICT_SOUND / VERDICT_UNSOUND / VERDICT_ABSTAIN per the calibrated abstention rubric. <example>Context: orchestrator detected plan_approved journal entry without paired workflow_resumed. user: \"plan looks good, let's run it\". assistant: \"I'll dispatch g-plan-critic 3 times in parallel for G0 vote.\" <commentary>G0 fires after plan approval; verbatim spawn prompt; 2-of-3 vote.</commentary></example>"
+description: "Adversarial G0 plan-gate critic for the panther-ivy-plugin orchestrator. Use this agent when the orchestrator dispatches G0 critics in parallel (2-of-3 asymmetric vote) after a plan has been approved (post-ExitPlanMode). The critic returns VERDICT_SOUND / VERDICT_UNSOUND / VERDICT_ABSTAIN per the calibrated abstention rubric. <example>Context: orchestrator detected a plan_approved journal entry with no paired G0 gate_verdict. user: \"plan looks good, let's run it\". assistant: \"I'll dispatch g-plan-critic 3 times in parallel for G0 vote.\" <commentary>G0 fires after plan approval; verbatim spawn prompt; 2-of-3 vote.</commentary></example>"
 model: opus
 color: cyan
 tools: ["Read", "Grep", "Glob"]
@@ -62,6 +62,11 @@ Your final `VERDICT_*` line must reference at least one `CITATION_PASS` or `CITA
 - The plan is internally consistent but conflicts with the spec — UNSOUND with citation to both.
 
 ## Output Format
+
+Emit the verdict block below, then the `FINDINGS:` list your gate's rubric specifies — every
+candidate finding with a severity and a confidence, including the ones below the bar you set for
+`UNSOUND`. The orchestrator's aggregator reads only the `VERDICT_*` token, so the list costs the vote
+nothing, and it is the only place a finding you judged too weak to change the verdict survives.
 
 ```
 VERDICT_<value>(#0X, "<reason>", "<plan-section>")

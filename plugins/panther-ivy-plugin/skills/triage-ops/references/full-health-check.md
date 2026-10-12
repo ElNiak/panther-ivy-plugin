@@ -39,8 +39,8 @@ Before running checks, call `ivy_workspace(action="get")` to confirm the active 
 
 If no workspace is active:
 1. Check if a `protocol` argument was provided, or if the current directory implies a protocol (e.g., CWD contains `protocol-testing/quic/`).
-2. If a protocol can be inferred, auto-set: `ivy_workspace(action="set", target="<inferred_protocol>")` and output: "Auto-set workspace to <protocol> (inferred from context)."
-3. If no protocol can be inferred, output: "No workspace active and cannot infer protocol. Run `ivy_workspace(action='set', target='<protocol>')` first." Then continue checks in workspace-agnostic mode (no edit isolation).
+2. If a protocol can be inferred, auto-set: `ivy_workspace(action="set", group="<inferred_protocol>")` and output: "Auto-set workspace to <protocol> (inferred from context)."
+3. If no protocol can be inferred, output: "No workspace active and cannot infer protocol. Run `ivy_workspace(action='set', group='<protocol>')` first." Then continue checks in workspace-agnostic mode (no edit isolation).
 
 Report the current workspace state as a preliminary line in the results table.
 
@@ -60,11 +60,9 @@ Call `mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_status` with `mode="capabili
 **Inline validation** (required before confirming PASS):
 1. Verify the result contains `cli_tools` with at least `ivy_check` and `ivyc` keys.
 2. Verify `mcp_tool_count` is ≥ 10 (the expected minimum tool set).
-3. Use Bash to confirm CLI tool presence matches the report:
-   ```
-   which ivy_check ivyc ivy_show 2>/dev/null | wc -l
-   ```
-   Compare the count against the `cli_tools` values. If there's a mismatch (e.g., capabilities says `ivy_check: true` but `which` says not found), downgrade to **WARN** — "MCP reports CLI tool availability inconsistent with PATH."
+3. Cross-check `cli_tools` against the server's own install record. `cli_tools` reports whether the MCP server's **own interpreter** can import each Ivy entry module (`ivy_check` → `ivy.ivy_check`, `ivyc` → `ivy.ivy_to_cpp`, `ivy_show` → `ivy.ivy_show`). PATH is not consulted, and `which` or `python3` in this shell test a different interpreter, so they can neither confirm nor contradict the report. Call `ivy_status(mode="health")` and **save its `ivy_install` value for the Phase 1 review**, then:
+   - If `cli_tools.ivy_check` is `true`, `ivy_install.origin` must be non-null. A null `origin`, or an `ivy_install` that reads `"unavailable (not recorded)"`, downgrades to **WARN** — "cli_tools says ivy.ivy_check is importable, but the server recorded no Ivy install origin."
+   - If `ivy_install.match` is `false`, downgrade to **WARN**, quoting the mismatch — "Ivy install mismatch in the <process> process: ivy.ivy_check loads from <origin>, which is not under the canonical root <canonical_root>." The fix is the launcher or venv the server runs in, not the model. (`match: null` means the origin or the root is unknown: report it, do not downgrade.)
 
 - If validation passes: promote to **PASS**.
 - If validation finds inconsistency: **WARN** with details.
@@ -96,12 +94,12 @@ Dispatch a `ivy-refiner-agent` agent with the following prompt. Follow the Agent
 >
 > Raw data (orchestrator's assessments intentionally omitted):
 > - Step 1 raw JSON: [paste the FULL JSON returned by ivy_status(mode="capabilities")]
-> - Step 1 CLI check output: [paste the raw output of `which ivy_check ivyc ivy_show 2>/dev/null | wc -l`]
+> - Step 1 install record: [paste the FULL `ivy_install` value from ivy_status(mode="health") — the object, or the string "unavailable (not recorded)"]
 > - Step 2 raw LSP output: [paste the FULL documentSymbol output]
 > - Step 2 file path: [the .ivy file used for documentSymbol]
 >
 > Independent verification (REQUIRED — use tools for each):
-> 1. Run via Bash: `which ivy_check ivyc ivy_show 2>/dev/null | wc -l` — compare the count against the `cli_tools` field in the Step 1 JSON.
+> 1. Cross-check the `cli_tools` field in the Step 1 JSON against the Step 1 install record. `cli_tools` reports what the MCP server's own interpreter can import, so do not test it with `which` or this shell's `python3` — that is a different interpreter. Instead: (a) if `cli_tools.ivy_check` is true, confirm `ivy_install.origin` is non-null, and run via Bash `ls -l '<origin>'` to confirm that file exists; (b) recompute `match` from the two paths without importing anything — run via Bash `python3 -c 'import os,sys; o,r=map(os.path.realpath,sys.argv[1:]); print(os.path.commonpath([o,r])==r)' '<origin>' '<canonical_root>'` — and compare it with `ivy_install.match`. A `match` of false, reported or recomputed, caps Step 1 at WARN: quote `origin`, `canonical_root` and `process`.
 > 2. Read the .ivy file at the Step 2 path. Count lines starting with `type `, `relation `, `function `, `action `, `object `, `module `, `instance `, `individual `. Compare your count against the LSP symbol count.
 > 3. Verify `mcp_tool_count` in the Step 1 JSON is >= 10.
 >
@@ -125,19 +123,29 @@ If the reviewer reports OVERRIDE, **replace** your step verdicts with the review
 
 **Primary: PID tracking files.** Run via Bash:
 ```
-for f in /tmp/ivy-lsp-pids/*.pid; do
+sessions="${IVY_OBSERVABILITY_DIR:-${IVY_WORKSPACE_ROOT:-<workspace root>}/.observability}/sessions"
+if ps -p $$ > /dev/null 2>&1; then can_see=1; else can_see=0; fi
+for f in "$sessions"/*/*.pid; do
   [ -f "$f" ] || continue
   pid=$(cat "$f")
-  if ps -p "$pid" > /dev/null 2>&1; then
+  if [ "$can_see" = 0 ]; then
+    echo "UNKNOWN $(basename "$f") pid=$pid"
+  elif ps -p "$pid" > /dev/null 2>&1; then
     echo "ALIVE $(basename "$f") pid=$pid"
   else
-    echo "STALE $(basename "$f") pid=$pid"
+    echo "DEAD $(basename "$f") pid=$pid"
   fi
 done
 ```
 
+The listing covers this workspace root's Session folders only. A server another root's session
+launched is not on it; run the check from that root to list those.
+
+Names are `<mode>-<wshash>-<session id>-<pid>.pid`, in a directory every session on the machine
+shares. `UNKNOWN` means `ps` cannot see processes here (the Bash sandbox): it is not death.
+
 - **provisional PASS**: At least one tracked PID file reports ALIVE.
-- **WARN**: Stale PID files exist alongside live ones (suggest cleanup), OR only untracked processes found (no PID files).
+- **WARN**: Dead PID files exist alongside live ones (the next SessionStart's `cleanup/stale-pids.py` sweep collects them), OR only untracked processes found (no PID files), OR every file reads UNKNOWN (liveness undetermined; re-run outside the sandbox).
 - **FAIL**: No live processes found. (Unlikely since Phase 1 succeeded.)
 
 **Inline validation**:
@@ -146,38 +154,43 @@ done
    ps -p <pid> -o command= 2>/dev/null | head -1
    ```
    The command should contain `ivy_lsp` or `ivy-lsp`. If the PID is alive but running something else, downgrade to **WARN** — "PID <pid> is alive but not an ivy_lsp process."
-2. Count total ALIVE vs STALE. If stale > alive, add cleanup recommendation.
+2. Count total ALIVE vs DEAD. If dead > alive, say the next SessionStart's sweep collects them; recommend a fresh session, never an `rm` of the shared directory.
 
 ### Step 4: LSP log health
 
-**Check log freshness.** Run via Bash:
+The log is this session's newest `ivy-lsp-<timestamp>-<pid>.log` in its log directory, the one
+Check 3 of the skill body resolved and printed as `log directory: <path>`. Use that path as it was
+printed: nothing here resolves a session id again. When Check 3 could not name the directory, run
+nothing below and classify the step by the first bullet. Shell state does not persist between Bash
+calls, so one call takes every measure. Run via Bash, with the printed path in place of
+`<log directory>`:
 ```
-python3 -c "import os,time; s=os.stat('/tmp/ivy-lsp-latest.log'); age=time.time()-s.st_mtime; print(f'age_seconds={int(age)}')"
+lsp_log=$(ls -t "<log directory>"/ivy-lsp-*.log 2>/dev/null | head -1)
+echo "log=${lsp_log:-none}"
+if [ -n "$lsp_log" ]; then
+  echo "age_seconds=$(( $(date +%s) - $(stat -f %m "$lsp_log") ))"
+  echo "critical=$(tail -50 "$lsp_log" | grep -v -E '\[SIGTERM\]|shutdown|write to closed|BrokenPipeError|ConnectionResetError|interpreter shutdown' | grep -c -E 'CRITICAL|Traceback')"
+  echo "resolver_errors=$(tail -200 "$lsp_log" | grep -c "include_resolver ERROR")"
+fi
 ```
 
-**Count errors in recent lines only (NOT the entire file).** Run via Bash:
-```
-tail -50 /tmp/ivy-lsp-latest.log | grep -v -E '\[SIGTERM\]|shutdown|write to closed|BrokenPipeError|ConnectionResetError|interpreter shutdown' | grep -c -E 'CRITICAL|Traceback'
-```
-
-**Count include_resolver errors in recent lines.** Run via Bash:
-```
-tail -200 /tmp/ivy-lsp-latest.log | grep -c "include_resolver ERROR"
-```
+The critical count reads recent lines only (`tail -50`, not the entire file), and the resolver count
+`tail -200`.
 
 **Shutdown noise filter**: Lines matching any of the following patterns are benign session teardown artifacts and MUST NOT cause a FAIL: `[SIGTERM]`, `shutdown`, `write to closed`, `BrokenPipeError`, `ConnectionResetError`, `interpreter shutdown`.
 
 Classification:
-- If the log file does not exist: **FAIL** — "Log file /tmp/ivy-lsp-latest.log not found."
+- If Check 3 could not name this session's log directory: **WARN** — "LSP log not read: this session's log directory could not be named." Read no other session's log.
+- If the directory holds no LSP log (`log=none`): **WARN** — "No Language Server log in <log directory>. This does not show that none is running: a server started before a `/clear` keeps logging under the earlier session's folder." Steps 2 and 3 say whether the server is alive.
 - If non-shutdown CRITICAL/Traceback count (from `tail -50`) > 0: **FAIL** — quote the relevant non-shutdown line(s).
 - If include_resolver ERROR count (from `tail -200`) > 10: **WARN** — "Include resolver has N errors in recent entries."
-- If log age > 300 seconds but Phase 1 shows LSP is alive: **WARN** — "Log is stale (Ns old) but LSP responded. Symlink may point to a prior instance's log."
+- If log age > 300 seconds but Phase 1 shows LSP is alive: **WARN** — "Log is stale (Ns old) but LSP responded. The newest log in this session's directory may be a previous server's, or carry a borrowed id (`(source: session file)` in its head)."
 - Otherwise: **provisional PASS** — "No critical errors in recent log entries."
 
 **Inline validation**:
 1. Use `Grep` to search the log for the session's indexing milestone:
    ```
-   Grep(pattern="Indexed.*files.*symbols", path="/tmp/ivy-lsp-latest.log", output_mode="content", head_limit=3)
+   Grep(pattern="Indexed.*files.*symbols", path="<the log= path above>", output_mode="content", head_limit=3)
    ```
    Verify the log contains a recent "Indexed N files, M symbols" line. If absent, downgrade to **WARN** — "No indexing milestone found in log. Server may not have completed initialization."
 2. Verify the log's PID matches one of the ALIVE PIDs from Step 3 (use `Grep` for the PID in the log filename or content). If mismatch: **WARN** — "Log belongs to a different process than the live PID."
@@ -220,8 +233,8 @@ Dispatch a `ivy-refiner-agent` agent with the following prompt. Follow the Agent
 > - Phase 1 summary: [Step 1 tool count and Step 2 symbol count — numbers only, no verdicts]
 >
 > Independent verification (REQUIRED — use tools for each):
-> 1. Run via Bash: `for f in /tmp/ivy-lsp-pids/*.pid; do [ -f "$f" ] || continue; pid=$(cat "$f"); ps -p "$pid" -o pid=,command= 2>/dev/null && echo "ALIVE $f" || echo "STALE $f"; done` — verify PID liveness yourself.
-> 2. Use Grep to search `/tmp/ivy-lsp-latest.log` for `Indexed.*files.*symbols` — verify the indexing milestone exists.
+> 1. Run via Bash: `ps -p $$ > /dev/null 2>&1 || echo "ps cannot see processes here: every verdict below is UNKNOWN"; for f in "${IVY_OBSERVABILITY_DIR:-${IVY_WORKSPACE_ROOT:-<workspace root>}/.observability}/sessions"/*/*.pid; do [ -f "$f" ] || continue; pid=$(cat "$f"); ps -p "$pid" -o pid=,command= 2>/dev/null && echo "ALIVE $f" || echo "DEAD-OR-UNKNOWN $f"; done` — verify PID liveness yourself (this workspace root's Session folders only).
+> 2. Use Grep to search the Step 4 log (the `log=` path in its raw output, this session's own) for `Indexed.*files.*symbols` — verify the indexing milestone exists.
 > 3. Read the .ivyworkspace file at the Step 5 path. Count layers and compare against the workspace active layers.
 >
 > Analysis (after independent verification):
@@ -345,7 +358,7 @@ Present the final results in this format. Add a **Validated** column to show inl
 
 | # | Check                    | Status | Validated | Details                          |
 |---|--------------------------|--------|-----------|----------------------------------|
-| 1 | MCP server alive         | PASS   | Yes       | 19 tools, 3 CLI tools (PATH OK)  |
+| 1 | MCP server alive         | PASS   | Yes       | 19 tools, Ivy importable, match  |
 | 2 | LSP responding           | PASS   | Yes       | 37 symbols (file has ~30 decls)  |
 |   | **Phase 1 Review**       | OK     | —         | Confirmed by ivy-refiner-agent        |
 | 3 | LSP process alive        | PASS   | Yes       | PID 12345 (ivy_lsp confirmed)    |
@@ -371,7 +384,7 @@ After presenting the result table, engage the user.
 - Wait for user selection before showing suggested actions for that check.
 
 **If all checks PASS**:
-- State: "All 9 checks pass, all 3 phase reviews confirmed. System is healthy. Run the `verify` workflow for deeper correctness testing?"
+- State: "All 9 checks pass, all 3 phase reviews confirmed. System is healthy. Run the `refine` workflow for deeper correctness testing?"
 
 **If WARNings present (but no FAILs)**:
 - State: "Health check passed with {N} warning(s): {list}. Any concern, or good to proceed?"
@@ -385,8 +398,8 @@ If any checks fail, add a `### Suggested Actions` section at the end:
 
 - If Step 1 fails: "The MCP server is not reachable. Check the plugin configuration and `ivy_lsp --help`."
 - If Step 2 fails: "The LSP process may be running but unresponsive. Try restarting it."
-- If Step 3 fails: "Stale PID files found. Clean up with `rm /tmp/ivy-lsp-pids/*.pid`."
-- If Step 4 fails: "Inspect `/tmp/ivy-lsp-latest.log` for crash details. Consider restarting the LSP."
+- If Step 3 fails: "Dead PID files found. The next SessionStart's `cleanup/stale-pids.py` sweep removes them; do not `rm` the shared PID directory, which holds live servers of other sessions."
+- If Step 4 fails: "Inspect this session's LSP log (the `log=` path from Step 4) for crash details. A fresh session restarts the LSP (`/mcp` does not)."
 - If Step 5 warns: "Layer staging is not active. Ensure `.ivyworkspace` has `workspace_layers` defined."
 - If Step 6 fails: "Ensure `.ivy` files exist in the workspace and the MCP server has read access."
 - If Step 7 fails: "Model analysis failed. This may indicate a missing or corrupt protocol model."

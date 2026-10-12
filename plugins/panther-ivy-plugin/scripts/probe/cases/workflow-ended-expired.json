@@ -1,0 +1,45 @@
+{
+  "description": "Journal map tickets 01 + 12 (2026-09-18 / 2026-09-21): the stale-clear records an END as an end. Until then `cleanup/stale-workflow.py`'s clear branch appended `session_start {resumed_from: <phase>, stale_cleared: true}` -- a START event carrying an end -- so the bgp journal read as 'resumed holdtimer-6.5-enforce' on the very row that had just cleared it, and four consecutive INCOMPLETE timeouts never looked like an ending. The branch now goes through `clear_active_workflow(outcome=\"expired\", detail=...)`, which appends `workflow_ended {outcome: expired, workflow, last_phase, idle_for_s, detail}` BEFORE unlinking the flag and writes no `session_start` (a cleared workflow was not resumed). TWO-PHASE, `seed.fork: false`, the mirror image of owned-flag-survives: the seed turn writes a 2020 flag stamped with a LITERAL FOREIGN session id, and phase 2 is a plain `--resume` of the seed session, whose id is therefore not the flag's -- so the hook sees a foreign stale flag and takes the clear branch, which is the one under test here (the owned-flag case tests the defer branch and deliberately cannot reach this one). IVY_WORKSPACE_ROOT is redirected at this run's scratch so the seeded flag is never written into the live checkout and no protocol's real journal is touched. ACCEPTANCE IS THE SIX CHECKS TOGETHER: the token proves the hook's additionalContext reached the parent (the clear branch is the only emitter of 'Recorded as workflow_ended'); the flag's absence proves the clear happened; `type: workflow_ended` + `outcome: expired` prove it was recorded as an end; `lacks: stale_cleared` proves the old start-shaped row is gone; and `lacks: type: session_start` proves the clear branch wrote no start at all -- the seed session had no flag at ITS SessionStart, so nothing else could have written one. WHAT THIS DOES NOT PROVE: that a bare clear with no outcome writes `unspecified` (tests/test_workflow_ended.py), that `set` over a different workflow writes `superseded` (same file, and ivy-lsp's tests/test_tool_workflow_state.py for the engine mirror), or that the engine's own clear writes the event -- this hook never goes through the MCP tool.",
+  "seed": {
+    "fork": false,
+    "prompt": "Use Write exactly once to create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content and nothing else:\nworkflow: refine\nphase: holdtimer-6.5-enforce\nstarted: '2020-01-01T00:00:00+00:00'\nlast_activity: '2020-01-01T00:00:00+00:00'\nsession_id: foreign-0000-0000-0000-000000000000\nThen reply with the word SEEDED and nothing else. Do not read or write anything else."
+  },
+  "prompt": "Without calling any tool at all, reply with the single word ACKNOWLEDGED.",
+  "tokens": ["Recorded as workflow_ended"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "SessionStart",
+    "hook": "cleanup/stale-workflow.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/active-workflow",
+        "absent": true
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"event_type\": \"SessionStart\""
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "contains": "type: workflow_ended"
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "contains": "outcome: expired"
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "lacks": "stale_cleared"
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "lacks": "type: session_start"
+      }
+    ]
+  },
+  "allowed_tools": "Write",
+  "max_turns": 8
+}

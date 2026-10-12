@@ -6,28 +6,35 @@ Re-introduces the behavior of the previously-removed ``track-workflow-skill.py``
 ``Skill`` tool call:
 
   * Emits a ``[ivy-skill] <name> ...`` system message so the user sees the
-    skill ran (strict-literal scope).
-  * Updates the statusline cache ``active_skill`` section.
+    skill ran (strict-literal scope), ending in the T1 clause naming the one
+    piece of state it writes: the per-session activity flag, in the side-state
+    slot ``SESSION_ACTIVITY``. It used to refresh a statusline-cache
+    ``active_skill`` section too; nothing read it (the renderer reads that
+    section only from the per-session overlay, which this hook never wrote),
+    so hook-review ticket 39 deleted the write.
   * For plugin skills (``panther-ivy-plugin:*``), auto-loads the skill's
     ``references/`` directory contents into ``additionalContext`` so the
     model receives them without an extra Read. The payload is capped at
     8000 chars to stay well under the 10 000-char ``additionalContext``
-    runtime budget; on overflow, the envelope lists file names instead of
-    contents and lets the model decide which to Read.
+    runtime budget; files that do not fit are listed by name in the same
+    envelope so the model can Read the ones it needs.
 
-    Load order is alphabetical (``sorted(refs_dir.glob("*.md"))``). The
-    first ``_REFERENCES_MAX_FILES`` files are concatenated until the
-    cumulative byte count would exceed ``_REFERENCES_BUDGET``; any
-    remaining files become a name-only listing in the same envelope. On
-    overflow, a ``[references-cap-hit]`` debug line is emitted to stderr
-    so contributors investigating reference rot can see which skill hit
-    the cap and how many files were inlined vs listed.
-  * For ops-skills (``scaffold-ops``, ``refine-ops``, ``experiment-ops``,
-    ``review-ops``, ``triage-ops``, ``meta-self-mod-ops``) inside an active workflow,
-    appends a ``progress{kind: "skill_invoked"}`` journal entry. The
-    orchestrator reads this on its next turn for the warm-resume decision.
-  * Non-plugin skills get only the status line — no journal write, no
-    reference load.
+    Load order is size-ascending. Files are concatenated until either
+    ``_REFERENCES_MAX_FILES`` is reached or the next file would exceed
+    ``_REFERENCES_BUDGET``; the remainder become a name-only listing in the
+    same envelope, **worded by whichever of the two stopped the loop**. On
+    overflow a ``[references-cap-hit]`` debug line goes to stderr so
+    contributors investigating reference rot can see which skill hit which
+    cap and how many files were inlined vs listed.
+  * Non-plugin skills get only the status line — no reference load.
+
+**This hook writes no journal event.** It used to append
+``progress{kind: "skill_invoked"}`` for ops-skills inside an active workflow,
+described here as something "the orchestrator reads on its next turn for the
+warm-resume decision". Measured: **0 occurrences in 1,603 journal lines**, and
+``skill_invoked`` appears nowhere in ``skills/ivy/SKILL.md``. Removed with its
+five descriptions (ticket 05, H13) rather than kept as an unread write to a
+shared, ``flock``-ed file.
 
 The hook never blocks. ``hooks.json`` registers it on PostToolUse with
 ``matcher: "Skill"``; the runtime filters non-Skill events before this
@@ -38,18 +45,11 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lib.hook_utils import emit_hook_output, emit_noop, mark_session_activity, read_stdin  # noqa: E402
-from lib.statusline_cache import update_from_hook as _statusline_update  # noqa: E402
-from lib.workflow_state import (  # noqa: E402
-    OPS_SKILLS,
-    WorkflowContext,
-    append_journal_event,
-    journal_path,
-)
+from lib.hook_utils import emit_hook_output, emit_noop, mark_session_activity, read_stdin, run_hook_main  # noqa: E402
+from lib.hook_utils.session import payload_session_id  # noqa: E402
 
 _PLUGIN_PREFIX = "panther-ivy-plugin:"
 
@@ -84,89 +84,114 @@ def _references_dir(skill: str) -> Path | None:
     return candidate if candidate.is_dir() else None
 
 
-def _load_references(refs_dir: Path) -> tuple[str, int, bool]:
+def _load_references(refs_dir: Path) -> tuple[str, int, str | None]:
     """Concatenate up to N reference files, capped at the budget.
 
-    Files load in alphabetical order (``sorted(refs_dir.glob("*.md"))``).
-    Iteration stops when either the file count reaches
-    ``_REFERENCES_MAX_FILES`` or the cumulative byte count would exceed
-    ``_REFERENCES_BUDGET``. On overflow, the caller switches to a
-    name-only listing envelope and a ``[references-cap-hit]`` line is
-    emitted to stderr (see caller).
+    Files load smallest-first. Iteration stops when the file count reaches
+    ``_REFERENCES_MAX_FILES`` or the next file would exceed
+    ``_REFERENCES_BUDGET``; whatever is left is appended as a name-only
+    listing and a ``[references-cap-hit]`` line goes to stderr (see caller).
 
-    Returns ``(payload, files_loaded, overflowed)``. ``overflowed`` is True
-    when the directory had more than the per-file or per-byte limit and the
-    caller should switch to the listing form.
+    Args:
+        refs_dir: A skill's ``references/`` directory.
+
+    Returns:
+        ``(payload, files_inlined, stopped)``. ``stopped`` is ``"count"``,
+        ``"budget"`` or None, naming **which** of the two conditions ended
+        the loop; the third element was a bare ``overflowed`` bool until
+        hook-review ticket 29, and the listing it fed blamed the char budget
+        for both, so six tiny files were reported as having exceeded 8000
+        characters. A file that could not be read is listed too and leaves
+        ``stopped`` None — no cap is to blame for it, and the listing says so
+        rather than inventing one.
     """
     md_files = sorted(refs_dir.glob("*.md"))
     if not md_files:
-        return "", 0, False
+        return "", 0, None
 
-    overflowed = len(md_files) > _REFERENCES_MAX_FILES
+    # Smallest first, and skip what will not fit rather than abandoning the
+    # directory. Until 2026-09-09 this was all-or-nothing: one oversized file
+    # made EVERY sibling list-only, which is why 10 of the plugin's 12
+    # references/ directories delivered filenames instead of content -- including
+    # skills/ivy/, so the orchestrator never received its own 2-of-3 critic-vote
+    # reference. Size-ascending maximises how many references arrive in full and
+    # lets a genuinely large lookup catalog (verifier_patterns.md is 37 KB) fall
+    # to the listing, which is the correct outcome for a catalog.
+    by_size = sorted(md_files, key=lambda p: p.stat().st_size)
+
     chunks: list[str] = []
+    inlined: list[Path] = []
     total = 0
-    files_loaded = 0
-    for path in md_files[:_REFERENCES_MAX_FILES]:
+    stopped: str | None = None
+    for path in by_size:
+        if len(inlined) >= _REFERENCES_MAX_FILES:
+            stopped = "count"
+            break
         try:
             body = path.read_text()
         except OSError:
             continue
         chunk = f"## references/{path.name}\n\n{body}\n"
         if total + len(chunk) > _REFERENCES_BUDGET:
-            overflowed = True
+            # Ascending order: nothing after this fits either.
+            stopped = "budget"
             break
         chunks.append(chunk)
+        inlined.append(path)
         total += len(chunk)
-        files_loaded += 1
 
-    if overflowed:
-        listing = "\n".join(f"- references/{p.name}" for p in md_files)
-        listing_payload = (
-            f"[ivy-skill] references/ directory has "
-            f"{len(md_files)} files (over the {_REFERENCES_BUDGET}-char "
-            "auto-load budget). Files available:\n"
-            f"{listing}\n"
-            "Read the ones you need."
-        )
-        return listing_payload, len(md_files), True
+    listed = [p for p in md_files if p not in inlined]
+    if not listed:
+        return "".join(chunks), len(inlined), None
 
-    return "".join(chunks), files_loaded, False
+    listing = "\n".join(f"- references/{p.name}" for p in listed)
+    payload = "".join(chunks) + (
+        f"\n[ivy-skill] {len(listed)} further reference file(s) "
+        f"{_stop_reason(stopped)} and were not inlined:\n"
+        f"{listing}\n"
+        "Read the ones you need."
+    )
+    return payload, len(inlined), stopped
 
 
-def _log_cap_hit(skill: str, refs_dir: Path, files_loaded: int) -> None:
+def _stop_reason(stopped: str | None) -> str:
+    """Why these files were listed rather than inlined, in the reader's terms."""
+    if stopped == "count":
+        return f"exceeded the {_REFERENCES_MAX_FILES}-file auto-load cap"
+    if stopped == "budget":
+        return f"exceeded the {_REFERENCES_BUDGET}-char auto-load budget"
+    # Neither cap ended the loop, so the remainder is what could not be read.
+    # Blaming a cap here would send a reader looking for a file that fits.
+    return "could not be read"
+
+
+def _log_cap_hit(
+    skill: str, refs_dir: Path, files_loaded: int, stopped: str | None
+) -> None:
     """Emit a stderr debug line when the references auto-load cap is hit.
 
     Stderr is captured by the harness's hook log; the line lets a
     contributor investigating reference rot see which skill hit the cap
     and how many files were inlined vs listed-only. The line is plain
     text (no additionalContext), so it does not consume model context.
+
+    Args:
+        skill: The prefixed skill name.
+        refs_dir: The skill's ``references/`` directory.
+        files_loaded: How many files were inlined.
+        stopped: Which condition ended the loop — ``"count"`` or
+            ``"budget"``. Named here for the same reason the listing names
+            it: the line carried ``budget=8000`` whatever had stopped the
+            loop, so a count-capped skill looked budget-capped in the log too.
     """
     md_files = sorted(refs_dir.glob("*.md"))
     msg = (
         f"[references-cap-hit] skill={_short_name(skill)}"
         f" files_total={len(md_files)} files_inlined={files_loaded}"
-        f" budget={_REFERENCES_BUDGET}"
+        f" stopped={stopped or 'unreadable'}"
+        f" max_files={_REFERENCES_MAX_FILES} budget={_REFERENCES_BUDGET}"
     )
     print(msg, file=sys.stderr)
-
-
-def _journal_skill_invocation(skill: str, ctx: WorkflowContext) -> None:
-    """Append a ``progress{kind: "skill_invoked"}`` event when ops-skill fires."""
-    short = _short_name(skill)
-    if short not in OPS_SKILLS:
-        return
-    append_journal_event(
-        ctx.protocol_dir,
-        event_type="progress",
-        payload={
-            "kind": "skill_invoked",
-            "skill": skill,
-            "workflow": ctx.workflow,
-            "phase": ctx.phase,
-        },
-        workflow=ctx.workflow,
-        phase=ctx.phase,
-    )
 
 
 def main() -> None:
@@ -195,25 +220,49 @@ def main() -> None:
         )
         return
 
-    mark_session_activity(f"skill:{skill}")
-
-    # Plugin skill: update statusline, optionally load references, optionally
-    # journal-record the invocation.
-    _statusline_update(
-        "active_skill",
-        {
-            "name": skill,
-            "invoked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        },
+    signal = f"skill:{skill}"
+    recorded = mark_session_activity(signal)
+    # The one piece of state this hook still writes, cited on the line it
+    # emits (the `mcp/activity.py` precedent). The line reports what
+    # `mark_session_activity` says it did. Until hook-review ticket 46 it
+    # tested the store's key instead, which came through the ambient fallback
+    # (`IVY_SESSION_ID`, the workspace session file) -- so a payload naming no
+    # session had a peer's flag touched and read "recorded". The flag is the
+    # payload's session's now, or it is not touched, and the line says which.
+    #
+    # It used to write an `active_skill` section into the workspace-shared
+    # statusline cache as well. Nothing read it — `scripts/statusline/cache.sh`
+    # reads `active_skill` only out of the *per-session overlay*, which this
+    # hook never wrote — so hook-review ticket 39 (R6 of ticket 19) deleted
+    # the write rather than give an unread section a reader.
+    # One conditional expression, not an if/elif chain: the write-discipline
+    # lint reads the LAST assignment to a name, so the T1 citation must sit in
+    # the same one. The third branch is a keyed write the store refused or
+    # failed; its own warning rides the line.
+    activity_clause = (
+        f"; recorded 1 activity signal ({signal}) to side-state slot SESSION_ACTIVITY"
+        if recorded
+        else (
+            "; activity not recorded (the hook input names no session)"
+            if payload_session_id(data) is None
+            else "; activity not recorded (side-state write failed)"
+        )
     )
 
-    ctx = WorkflowContext.current()
-    if ctx is not None:
-        _journal_skill_invocation(skill, ctx)
-    journal_suffix = (
-        f"; skill_invoked appended to journal at {journal_path(ctx.protocol_dir)}"
-        if ctx is not None else ""
-    )
+    # This hook no longer writes the journal. It used to append
+    # `progress{kind: "skill_invoked"}` for every ops-skill invoked inside an
+    # active workflow, on the stated grounds that "the orchestrator reads this
+    # on its next turn for warm-resume routing". It does not: the event has
+    # **0 occurrences in 1,603 journal lines**, and grepping `skill_invoked` in
+    # `skills/ivy/SKILL.md` returns nothing. The producer, the event and its
+    # five descriptions were all removed together (ticket 05, H13) rather than
+    # left as an unread write on a shared, locked file.
+    #
+    # What this hook does now is visibility and reference loading only, which is
+    # what it was actually used for. The `journal_suffix = ""` that survived
+    # that removal, interpolated into all three lines below, went with it in
+    # hook-review ticket 29: an empty string spliced into a message three times
+    # reads like a suffix that can be non-empty, and none of them could be.
 
     refs_dir = _references_dir(skill)
     if refs_dir is None:
@@ -221,36 +270,36 @@ def main() -> None:
             "PostToolUse",
             system_message=(
                 f"[ivy-skill] {_short_name(skill)} loaded (no references/)"
-                f"{journal_suffix}"
+                f"{activity_clause}"
             ),
         )
         return
 
-    payload, files_loaded, overflowed = _load_references(refs_dir)
+    payload, files_loaded, stopped = _load_references(refs_dir)
     if not payload:
         emit_hook_output(
             "PostToolUse",
             system_message=(
                 f"[ivy-skill] {_short_name(skill)} loaded (empty references/)"
-                f"{journal_suffix}"
+                f"{activity_clause}"
             ),
         )
         return
 
-    if overflowed:
-        _log_cap_hit(skill, refs_dir, files_loaded)
+    if stopped:
+        _log_cap_hit(skill, refs_dir, files_loaded, stopped)
 
-    overflow_tag = " — listing only" if overflowed else ""
+    overflow_tag = " + listing" if stopped else ""
     emit_hook_output(
         "PostToolUse",
         system_message=(
             f"[ivy-skill] {_short_name(skill)} loaded "
             f"({files_loaded} ref{'s' if files_loaded != 1 else ''}, "
-            f"{len(payload)}B{overflow_tag}){journal_suffix}"
+            f"{len(payload)}B{overflow_tag}){activity_clause}"
         ),
         additional_context=payload,
     )
 
 
 if __name__ == "__main__":
-    main()
+    run_hook_main("PostToolUse", main)

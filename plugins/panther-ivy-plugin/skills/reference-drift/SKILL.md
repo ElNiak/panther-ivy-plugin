@@ -35,7 +35,7 @@ Run, in order:
 ```bash
 ls <plugin>/skills/                # canonical skill names
 ls <plugin>/agents/                # canonical agent names (strip .md)
-grep -nE '_KNOWN_[A-Z]+\s*=' <plugin>/hooks/scripts/workflow_state.py
+grep -nE '^_KNOWN_[A-Z]+|^_VALID_EVENT_TYPES\s*=' <plugin>/hooks/scripts/lib/workflow_state/context.py
                                    # canonical workflow names + valid event types
 grep -nE '"name":\s*"[^"]+"' <plugin>/.claude-plugin/plugin.json
                                    # canonical plugin name + version
@@ -101,7 +101,7 @@ Classify every broken reference into one of these five classes; severity follows
 | **Runtime-fatal** | The named target is invoked at runtime (`Skill(...)`, `Agent(...)`); call returns "Unknown skill / agent not found" | CRITICAL | A skill body dispatches a renamed-but-still-cited agent. Concrete historical case: `meta-self-mod-ops/SKILL.md:111` once dispatched a non-existent conventions-reviewer agent before the three-loop dispatch was refactored to reuse `ivy-reviewer-agent` with `review_scope` distinguishing. |
 | **Hook-emitted** | A hook script prints a string that names a non-existent target; the user/Claude is told to invoke something that does not exist | CRITICAL | Historical case (now resolved): `render/summary/main.py` once printed `Skill(skill="panther-ivy-plugin:cross-cutting-knowledge-capture")` for a skill that did not exist; the offending emit-site has since been removed. |
 | **Documentation drift** | A non-code reference (auto-loaded rule, glossary, README) names an agent/skill that does not exist; not runtime-fatal but pollutes context every session | WARNING | An auto-loaded rule body cites a retired agent name that was renamed; the rule teaches Claude wrong names every session (injected on every skill invocation via the `paths:` glob). |
-| **Schema drift** | Tests, evals, or fixtures use an old name format that the production code no longer accepts | WARNING | `tests/test_workflow_state.py:155` declares `_KNOWN = {"workflow-verify", ...}`; production uses unprefixed `verify` |
+| **Schema drift** | Tests, evals, or fixtures use an old name format that the production code no longer accepts | WARNING | *Historical, since fixed:* `tests/test_workflow_state.py` once declared `_KNOWN = {"workflow-verify", ...}` while production used the unprefixed `verify`. Kept as the canonical shape of this category; **do not go looking for it** — that file now holds the unprefixed set at `:203`, and this citation carried a stale `:155` line number for long enough to be worth the warning. |
 | **Code-level orphan** | A Python `elif`, `case`, or dispatch table branch names a target that has been renamed; the branch is dead code | INFO | `hooks/scripts/render/summary/main.py:101` has `elif workflow == "navigate":` (orphan post-rename) |
 
 ## Judgment call — orphan vs intentional reserved name
@@ -110,7 +110,7 @@ Not every name that fails the inventory check is a bug. Some are intentionally r
 
 **Decision procedure:**
 
-1. **Read the surrounding comment / docstring.** If the file documents the name as intentional ("`navigate` is the orchestrator's internal flow name; do not remove from `_KNOWN_WORKFLOWS`"), it is reserved, not orphan. Do not flag.
+1. **Read the surrounding comment / docstring.** If the file documents the name as intentional ("`meta` is reserved for plugin maintenance and is not routed; do not remove it from `_KNOWN_WORKFLOWS`"), it is reserved, not orphan. Do not flag.
 2. **Check user feedback memory.** Some names are kept by deliberate user instruction. The plugin convention is to leave a `feedback_*` memory entry; grep `~/.claude/projects/.../memory/feedback_*` for the name. If it appears with "do not delete" or "deliberate placeholder" framing, leave alone.
 3. **Check whether the name has a non-dispatch consumer.** A name in `_KNOWN_WORKFLOWS` may not need a corresponding skill — it might be the orchestrator's own internal state label. A name in a `description` example may be illustrative, not load-bearing.
 4. **When in doubt, flag as INFO with rationale "appears intentional but cannot confirm without author input"** rather than CRITICAL. Then `AskUserQuestion` before proposing a removal patch.
@@ -166,9 +166,9 @@ Group findings by class so the user sees CRITICAL → WARNING → INFO in order.
 | "Just grep `Skill(`" | Misses `Agent(...)`, in-prose mentions, hook-emitted strings, rule-cited names, schema fixtures. Six of eight surfaces ignored. |
 | "Search `.md` only" | Hook scripts (`.py`, `.sh`), evals (`.json`), tests (`.py`) all carry drift. Inventory-then-cross-check beats single-extension grep. |
 | "Found N broken refs, done" | The RED baseline found six; the full audit found fourteen. The 8/14 hit rate happens because surface coverage was incomplete. |
-| "Test fixtures don't matter" | `_KNOWN = {"workflow-verify"}` in a test means production code that returns the unprefixed name fails the test — or the test passes against a backward-compat shim that violates `feedback_no_backward_compat_shims`. Either way, drift. |
+| "Test fixtures don't matter" | A test declaring `_KNOWN = {"workflow-verify"}` while production returns the unprefixed name means either the test fails, or it passes against a backward-compat shim that violates `feedback_no_backward_compat_shims`. Either way, drift. (The historical instance of this is the one cited in the category table above; it has been fixed.) |
 | "If it's documented in a CHANGELOG, it's old, ignore" | Documentation drift in auto-loaded rules (`.claude/rules/`) is injected into context every session — it teaches Claude wrong names. Not "old", live. |
-| "All dead refs are CRITICAL" | Reserved names exist (e.g., `navigate` in `_KNOWN_WORKFLOWS` is deliberate per its own comment). Apply the judgment-call decision procedure before classifying. |
+| "All dead refs are CRITICAL" | Reserved names exist (e.g., `meta` in `_KNOWN_WORKFLOWS` is deliberate per its own comment). Apply the judgment-call decision procedure before classifying. |
 
 ## Red flags — STOP and re-audit
 
@@ -180,7 +180,7 @@ Group findings by class so the user sees CRITICAL → WARNING → INFO in order.
 - You did not check `tests/` for schema constants.
 - You did not check `hooks/scripts/*.py` for emitted Skill() strings.
 - You traded findings — your CRITICAL count went up but your total went down compared to a quick `grep -rE 'panther-ivy-plugin:' --include='*.md'` pre-audit.
-- You proposed a fix for `navigate` in `_KNOWN_WORKFLOWS` without checking the docstring above the definition.
+- You proposed a fix for `meta` in `_KNOWN_WORKFLOWS` without checking the comment above the definition.
 - You did not group findings by class. (Runtime-fatal needs to be triaged before documentation drift; without classes, the user cannot prioritize.)
 
 If any red flag fires: re-run the eight-pattern grep, re-classify into the five classes, re-emit the report **with per-surface accounting**.

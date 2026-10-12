@@ -7,9 +7,13 @@ output styles — for those, see the sibling `output-styles/` directory.
 
 | Subdir            | Consumer hook                                | Role |
 |-------------------|----------------------------------------------|------|
-| `overlays/`       | `hooks/scripts/prompt/style.py` (UserPromptSubmit) | Per-workflow style overlays layered on top of the user's selected output style. One file per workflow (build, verify, review, triage, navigate). |
-| `summaries/`      | `hooks/scripts/render/summary/main.py` (Stop) | Per-workflow summary templates rendered at session end from the workflow journal. One file per workflow. |
-| `tool-renderers/` | `hooks/scripts/render/tool-result.py` (PostToolUse) | Per-tool result formatters (one file per `mcp__plugin_panther-ivy-plugin_ivy-tools__*` tool that produces structured output). Converts raw JSON tool results into formatted prose or tables. |
+| `overlays/`       | `hooks/scripts/prompt/style.py` (UserPromptSubmit) | One overlay per workflow (build, refine, review, triage, experiment, meta), composed on top of the Ivy Guided output style while this session's own workflow is active. Each opens by naming what it overrides and carries Voice, Mandatory sections, Tool-result presentation, Procedure reminders, a Hand-off table for the loop, and one `### When <agent> returns` section per specialist; the most recently dispatched specialist's section is tagged active. `tests/test_overlay_contract.py` holds the shape. |
+| `summaries/`      | `hooks/scripts/render/summary/build.py`, for `record/turn-end.py` (Stop) and `render/summary/main.py` (SessionEnd) | The session summary's templates: one per workflow plus `none.md`, the general section. Markdown with `{field}` placeholders; a line whose fields are all empty is dropped. Rendered at each turn end of a session that touched Ivy, and a last time when it ends, from this session's own journal rows into `session-summary.md` in its observability directory. `tests/test_summary_templates.py` holds every placeholder to a field the hook computes. |
+
+`tool-renderers/` was removed on 2026-09-23 (style-composition map, ticket 11). No code read it: it
+described per-workflow wording that `hooks/scripts/render/tool-result.py` hardcoded, and it had
+drifted from that code. The hook now emits one workflow-neutral verdict line, and its code and
+tests are the spec.
 
 ## Why split from output-styles/
 

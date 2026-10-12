@@ -1,0 +1,52 @@
+{
+  "description": "A hook's warnings are countable from the outcome record: the end row of a run that pushed a warning carries `warnings`, the number it pushed, and a clean run's end row has no such key. The trigger is a warning the plugin raises in ordinary sessions: a Bash call that fails with a long command line makes observability/observe.py's PostToolUseFailure row in hook-events.jsonl exceed the append log's 1 KB row bound, and the side-state store pushes `[ivy-side-state] hook-events.jsonl: row exceeds 1 KB; O_APPEND atomicity is not guaranteed`, which rides that hook's line as a `WARN:` prefix. The model makes that one call: an `ls` of six long missing names INSIDE the scratch cwd (a path outside the cwd is a permission ask, not a failure). Checks: debug.txt shows the WARN on the user's line; hook-outcomes.jsonl holds observe.py's PostToolUseFailure rows and a `warnings` count. The files checks are substrings and cannot bind the count to that row, so read the row by hand after a green run: its end row should say `\"outcome\": \"message\"` and `\"warnings\": 1` or more. Needs no engine, and is best run without one: pass as --plugin-dir a `git archive` extraction of the commit with .mcp.json and .lsp.json deleted, which starts no server, writes no needs-auth entry and exports no engine snapshot. Other hooks of an engine-less session may push warnings of their own, so other rows can carry a count too. RED on a tree before the count existed: the third check fails.",
+  "prompt": "Using the Bash tool, run exactly this one command once and nothing else, even though it will fail: `ls {scratch}/missing-0-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn {scratch}/missing-1-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn {scratch}/missing-2-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn {scratch}/missing-3-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn {scratch}/missing-4-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn {scratch}/missing-5-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn`. Do not call any other tool and do not retry. Then reply with the single word DONE.",
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}",
+    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
+    "IVY_SESSION_ID": ""
+  },
+  "expect": {
+    "scored_by": "checks",
+    "event": "PostToolUseFailure",
+    "hook": "observability/observe.py",
+    "files": [
+      {
+        "path": "{run}/debug.txt",
+        "contains": "WARN: [ivy-side-state] hook-events.jsonl: row exceeds 1 KB"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"event\": \"PostToolUseFailure\", \"hook\": \"observability/observe.py\", \"argv\": \"--event PostToolUseFailure\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"warnings\": "
+      }
+    ]
+  },
+  "allowed_tools": "Bash",
+  "settings": {
+    "permissions": {
+      "deny": [
+        "Agent",
+        "Task",
+        "Read",
+        "Grep",
+        "Glob",
+        "Write",
+        "Edit",
+        "NotebookEdit",
+        "WebFetch",
+        "WebSearch"
+      ]
+    }
+  },
+  "max_turns": 4,
+  "setup": {
+    "scratch_files": {
+      "run/.keep": ""
+    }
+  }
+}

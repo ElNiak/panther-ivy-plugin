@@ -1,0 +1,16 @@
+{
+  "session_id": "135acf24-0000-0000-0000-000000000000",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify",
+  "tool_input": {
+    "file": "protocol-testing/scaffolds/scaffold_model.ivy"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "## Verification: PASS\n**Duration**: 0.38s\n\n### Error Summary\nOK"
+    }
+  ],
+  "_provenance": "transcript 135acf24 2026-03-20",
+  "_provenance_note": "tool_response text is the transcript-verified string verbatim; the envelope around it (session_id, tool_input) is synthetic because no session has recorded the hook-side stdin for an ivy-tools call. observe.py now captures it, so the next session can replace this file wholesale -- unwrap_tool_response tolerates every shape the runtime might use, so a swap is a file change, not a code change."
+}

@@ -15,9 +15,31 @@ Operating procedure for the `ivy-triage-agent`. Diagnoses and repairs MCP server
 
 Triage is bound by `STALENESS_RULE` (`.claude/rules/iron-laws.md`). Stale PID files, stale port files, and stale tool-result caches are the primary failure modes; Phase 1 quick checks treat any `ps -p` mismatch, log-file age divergence, or unreachable port as evidence of staleness, not as a transient hiccup. Treat tool-result freshness as load-bearing: re-run `ivy_status(mode="capabilities")` rather than reusing a prior turn's result when verifying recovery.
 
-The other iron laws (`NO_FIX_WITHOUT_VERIFY`, `NO_LAYER_WITHOUT_SCAFFOLD`, `NO_QUALITY_WITHOUT_COVERAGE`) bind the verify, build, and review workflows respectively; they do not apply to triage's stack-repair domain.
+The other iron laws (`NO_FIX_WITHOUT_VERIFY`, `NO_LAYER_WITHOUT_SCAFFOLD`, `NO_QUALITY_WITHOUT_COVERAGE`) bind the refine, build, and review workflows respectively; they do not apply to triage's stack-repair domain.
 
 ## Phases
+
+### Step 0 — Establish workflow state if none exists
+
+**Runs before Phase 1, every time.** Read `ivy_workflow_state(action="get", protocol="<protocol>")`.
+If it reports `active: false`, establish the workflow:
+
+```
+ivy_workflow_state(action="set", workflow="triage", phase="0", protocol="<protocol>")
+```
+
+If a workflow is already active, **leave it alone** — the orchestrator set it before dispatching and
+a second opening write would move its phase back to `"0"`. A phase value is the number of the last
+phase finished, written as a string; `"0"` means none is finished yet.
+
+**This is an ESTABLISHING write, and it is not the same call as the phase updates below.** Every
+other `action="set"` in this skill moves an *existing* workflow to a new phase. Until 2026-09-11 the
+establishing write existed only in the orchestrator (`skills/ivy/SKILL.md`), so a specialist
+dispatched **directly** — which the corpus shows happening — ran with no active-workflow file at
+all. **G2, G3 and G4 then skipped silently**, because each requires that file and its only
+production writer is this tool; they emit a filterable `[ivy-noop]` and exit 0, so a run with three
+gates missing looked exactly like a clean one. This step is what makes those gates reachable without
+adding any new enforcement surface.
 
 ### Phase 1 — Quick Check
 
@@ -26,18 +48,31 @@ Target: under 5 seconds. Run all checks before producing any output.
 #### Check 1: Stale PID files
 
 ```bash
-for f in /tmp/ivy-lsp-*.pid /tmp/ivy-mcp-*.pid; do
+# This root's Session folders: $IVY_OBSERVABILITY_DIR/sessions, else <workspace root>/.observability/sessions
+sessions="${IVY_OBSERVABILITY_DIR:-${IVY_WORKSPACE_ROOT:-<workspace root>}/.observability}/sessions"
+if ps -p $$ > /dev/null 2>&1; then can_see=1; else can_see=0; fi
+for f in "$sessions"/*/*.pid; do
   [ -f "$f" ] || continue
   pid=$(cat "$f" 2>/dev/null)
-  if ps -p "$pid" > /dev/null 2>&1; then
+  if [ "$can_see" = 0 ]; then
+    echo "UNKNOWN: $f (pid=$pid; ps cannot see processes here)"
+  elif ps -p "$pid" > /dev/null 2>&1; then
     echo "ALIVE: $f (pid=$pid)"
   else
-    echo "STALE: $f (pid=$pid)"
+    echo "DEAD: $f (pid=$pid)"
   fi
 done
 ```
 
-Record which PIDs are alive and which are stale.
+The listing covers this workspace root's Session folders only. A server another root's session
+launched is not on it; run the check from that root to list those.
+
+The launcher names each file `<mode>-<wshash>-<session id>-<pid>.pid`: `mcp-` is the plugin's MCP
+server, one per session; `lsp-` is a language server Claude Code started and stops itself. The
+directory is shared by every session on the machine, so a `DEAD` file may be a peer's leftover.
+Under the Bash sandbox `ps` cannot see other processes, which is why the loop says `UNKNOWN` there
+rather than reading every live server as dead (the hooks keep the same rule). Record which PIDs are
+alive, dead and unknown; this check only reads.
 
 #### Check 2: MCP server
 
@@ -45,25 +80,58 @@ Call `ivy_status(mode="capabilities")` (canonical name from `Skill(skill="panthe
 
 #### Check 3: LSP server
 
-Look for recent diagnostics in `<new-diagnostics>` blocks from the current session. If none, check `/tmp/ivy-lsp-lsp-latest.log` for activity within the last 60 seconds:
+Look for recent diagnostics in `<new-diagnostics>` blocks from the current session. If none, check
+this session's LSP log for activity within the last 60 seconds. The servers' logs are
+`ivy-<mode>-<timestamp>-<pid>.log` in the session's log directory, which
+`lib.hook_utils.resolve_log_dir` names: `$IVY_OBSERVABILITY_DIR/sessions/<session id>`, else
+`<workspace root>/.observability/sessions/<session id>`. The session id comes from the plugin's one
+resolver, and is used only when this process's own environment supplied it
+(`lib.hook_utils.session.session_id_from_own_environment`): the resolver's last sources can name
+another session, and another session's log says nothing about this one. The Bash shell expands
+the workspace root (a child `python3` would not see `IVY_*`):
 
 ```bash
-if [ -f /tmp/ivy-lsp-lsp-latest.log ]; then
-  age=$(( $(date +%s) - $(stat -f %m /tmp/ivy-lsp-lsp-latest.log) ))
-  echo "LSP log age: ${age}s"
-  tail -5 /tmp/ivy-lsp-lsp-latest.log
-fi
+own=$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); from lib.hook_utils.session import session_id_from_own_environment as own; sid, source = own(); print('id ' + sid if sid else 'refused source: ' + source)" "${CLAUDE_PLUGIN_ROOT}/hooks/scripts" 2>/dev/null)
+case "$own" in
+  "id "*)
+    log_dir="${IVY_OBSERVABILITY_DIR:-$IVY_WORKSPACE_ROOT/.observability}/sessions/${own#id }"
+    echo "log directory: $log_dir"
+    lsp_log=$(ls -t "$log_dir"/ivy-lsp-*.log 2>/dev/null | head -1)
+    if [ -n "$lsp_log" ]; then
+      age=$(( $(date +%s) - $(stat -f %m "$lsp_log") ))
+      echo "LSP log age: ${age}s ($lsp_log)"
+      tail -5 "$lsp_log"
+    else
+      echo "no Language Server log in $log_dir"
+    fi
+    ;;
+  *)
+    echo "could not name this session's log directory (${own:-the resolver did not load})"
+    ;;
+esac
 ```
+
+Two of its answers are not a dead server. When it could not name this session's log directory,
+read no log at all: the id the resolver had was not this session's own. When the directory holds
+no Language Server log, that does not show that none is running: a server started before a
+`/clear` keeps logging under the earlier session's folder. In both cases rest this check on the
+diagnostics and on Check 2, and report which of the two the block printed.
+
+An LSP log can carry a borrowed id even in this directory: Claude Code passes no session id to a
+language server, so its launcher takes the workspace's last-written one, and the log's head says
+`(source: session file)` when it did.
 
 #### Check 4: Serena server (conditional)
 
-Only check if `PANTHER_IVY_ENABLE_SERENA=1` is set:
+Serena runs only when the `enable_serena` plugin option or `PANTHER_IVY_ENABLE_SERENA` is on
+(`1`/`true`/`yes`/`on`, either one wins; ADR 0005). A plugin option reaches hooks and servers,
+never a Bash command, so this check cannot read the option — check the process and judge it:
 
 ```bash
-if [ "$PANTHER_IVY_ENABLE_SERENA" = "1" ]; then
-  pgrep -f "serena" > /dev/null 2>&1 && echo "SERENA: ALIVE" || echo "SERENA: DEAD"
-fi
+pgrep -f "serena" > /dev/null 2>&1 && echo "SERENA: ALIVE" || echo "SERENA: NOT RUNNING"
 ```
+
+`NOT RUNNING` is a failure only when the user has Serena turned on; otherwise it is the default.
 
 #### Evaluate Results
 
@@ -71,9 +139,9 @@ fi
 
 - `args="preflight"`: return silently to the caller's turn. Do not produce user-facing output. Do not write the active-workflow file (preflight is read-only). The caller's skill body resumes immediately.
 - `args="full-health-check"`: continue into the deep runbook (`references/full-health-check.md`).
-- direct/no-args: report "Stack is healthy. MCP, LSP [, and Serena] all responding." Then clear the active-workflow flag via `ivy_workflow_state(action="clear", protocol="<protocol>")` and yield to the orchestrator.
+- direct/no-args: report "Stack is healthy. MCP, LSP [, and Serena] all responding." Then clear the active-workflow flag via `ivy_workflow_state(action="clear", protocol="<protocol>", outcome="completed")` and yield to the orchestrator.
 
-**If something is dead:** Update phase to `"diagnose"` via `ivy_workflow_state(action="set", workflow="triage", phase="diagnose", protocol="<protocol>")` and proceed to Phase 2. Preflight callers fall through to Phase 2 too — broken tools block the caller, so the user sees the diagnose-and-fix flow regardless of invocation mode.
+**If something is dead:** Update phase to `"1"`, Phase 1 being finished, via `ivy_workflow_state(action="set", workflow="triage", phase="1", protocol="<protocol>")` and proceed to Phase 2. Preflight callers fall through to Phase 2 too — broken tools block the caller, so the user sees the diagnose-and-fix flow regardless of invocation mode.
 
 ---
 
@@ -100,13 +168,14 @@ For each dead component, check logs for the crash reason:
 
 | Component | Log File | Common Causes |
 |-----------|----------|---------------|
-| MCP | `/tmp/ivy-mcp-latest.log` | Port conflict, import error, uncaught exception |
-| LSP | `/tmp/ivy-lsp-lsp-latest.log` | Indexing failure, Z3 import error, workspace path issue |
+| MCP | this session's `ivy-mcp-<timestamp>-<pid>.log` (log directory: Check 3) | Port conflict, import error, uncaught exception |
+| LSP | this session's `ivy-lsp-<timestamp>-<pid>.log` (log directory: Check 3) | Indexing failure, Z3 import error, workspace path issue |
 | Serena | Serena's own log path | Missing `.venv`, missing submodule |
 
 ```bash
-# Check for port conflicts
-for f in /tmp/ivy-mcp-*.port; do
+# Check for port conflicts (read-only). One port file per workspace,
+# ivy-mcp-<wshash>.port, written by the engine's sidecar.
+for f in "${IVY_LSP_RUNTIME_DIR:-/tmp}"/ivy-mcp-*.port; do
   [ -f "$f" ] || continue
   port=$(cat "$f" 2>/dev/null)
   lsof -i :"$port" 2>/dev/null | head -5
@@ -126,15 +195,27 @@ Reason: [extracted from log — last error line or traceback summary]
 Want me to restart it?
 ```
 
-Wait for user confirmation before proceeding to Phase 3. Update phase to `"fix"` via `ivy_workflow_state(action="set", workflow="triage", phase="fix", protocol="<protocol>")`.
+Wait for user confirmation before proceeding to Phase 3. Update phase to `"2"`, Phase 2 being finished, via `ivy_workflow_state(action="set", workflow="triage", phase="2", protocol="<protocol>")`.
 
 #### G7 Diagnosis-Fidelity Gate (post-Phase-2, pre-Phase-3)
 
-Before the user is asked "Want me to restart it?", dispatch `g-fidelity-critic` ×3 in parallel to vet the diagnosis. Use the verbatim G7 prompts at `skills/ivy/references/critic_prompts/g7_triage_diag.md`. Apply the standard 2-of-3 asymmetric vote per `skills/ivy/references/parallel-dispatch.md`.
+Before the user is asked "Want me to restart it?", dispatch `g-fidelity-critic` ×3 in parallel to vet the diagnosis. Use the verbatim G7 prompts at `skills/ivy/references/critic_prompts/g7_triage_diag.md`, and pass that path as `gate_rubric` with the diagnosed component as `artifact` in each critic's `<dispatch-context>`. Apply the standard 2-of-3 asymmetric vote per `skills/ivy/references/parallel-dispatch.md`.
+
+**This dispatch is skill-authorized, not your own initiative.** The panther-ivy-plugin gate contract
+owes it at this point in the workflow; spawning the three critics is the instructed action, not an
+optional elaboration on it, and a general preference for avoiding unnecessary subagents does not
+govern a gate the contract already owes. G7 and G8 dispatch here rather than at the orchestrator
+boundary because this skill's host, `ivy-triage-agent`, does hold `Agent`.
+
+If you genuinely cannot fan out, recording the skip is acceptable **only when labelled as a skip**:
+record `tier: inline`, `vote: inline-1-of-1`, and an `abstain_reason` naming why no fan-out ran.
+**That row is not a review** — it records that the gate was *skipped, and why*. An unlabelled inline
+review is indistinguishable in the journal from three critics agreeing, and so claims evidence nobody
+gathered.
 
 - **VERDICT_SOUND** → continue to "Present diagnosis" + user confirmation flow above.
 - **VERDICT_UNSOUND** → halt; do NOT present the diagnosis to the user; loop back to "Identify failures" with the critic's `CITATION_FAIL` evidence as the new starting hypothesis.
-- **VERDICT_ABSTAIN** → present to user with a caveat in the diagnosis naming the unverifiable claim, per the workflow-specific routing in `.claude/rules/gate-verdicts.md`.
+- **VERDICT_ABSTAIN** → the diagnosis is unverified, not refuted, and ABSTAIN is never a soft pass. Re-diagnose with broader log capture and re-dispatch. Cap at 2 consecutive ABSTAIN cycles; then escalate to the user, stating plainly that the diagnosis could not be verified and naming what the critics could not establish. Do not present it as a confirmed diagnosis — the next question the user is asked is whether to approve a repair based on it.
 
 After aggregation, append a `gate_verdict` journal entry: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="gate_verdict", state='{"gate":"g7","verdict":"sound|unsound|abstain","vote":"2-of-3"}')`.
 
@@ -145,43 +226,40 @@ User override: if the user has prior context indicating the gate is wrong (e.g.,
 ### Phase 3 — Fix
 
 <HARD-GATE>
-Do NOT clean stale state, remove PID files, or trigger MCP/LSP restart
-without explicit user confirmation from Phase 2. The user owns the
-decision to mutate stack state. Aggressive cleanup (kill processes,
-remove all state files) is the escalation option, not the default.
+Do NOT trigger an MCP/LSP restart without explicit user confirmation from
+Phase 2. The user owns the decision to mutate stack state. Never remove a
+PID or port file, or kill a server, from a shell: those files are shared
+with every session on the machine, and their owners (Step 1) delete them
+only on evidence a shell loop cannot trust. The escalation option is a
+fresh Claude Code session, not a kill.
 </HARD-GATE>
 
 Only reached after user confirms they want a restart.
 
-#### Step 1: Clean up stale state
+#### Step 1: Leave stale state to its owners
 
-```bash
-# Remove stale PID files for dead processes
-for f in /tmp/ivy-lsp-*.pid /tmp/ivy-mcp-*.pid; do
-  [ -f "$f" ] || continue
-  pid=$(cat "$f" 2>/dev/null)
-  if ! ps -p "$pid" > /dev/null 2>&1; then
-    rm -f "$f"
-    echo "Removed stale PID file: $f"
-  fi
-done
+Nothing in this step deletes a file. Stale server state has owners that delete it on evidence they
+can trust:
 
-# Remove stale port files if TCP is unreachable
-for f in /tmp/ivy-mcp-*.port; do
-  [ -f "$f" ] || continue
-  port=$(cat "$f" 2>/dev/null)
-  if ! nc -z -w 2 127.0.0.1 "$port" 2>/dev/null; then
-    rm -f "$f"
-    echo "Removed stale port file: $f"
-  fi
-done
-```
+- **PID files** (`<Session folder>/<mode>-<wshash>-<session id>-<pid>.pid`):
+  `cleanup/stale-pids.py` removes every definitely-dead one of its root at each SessionStart, and
+  `cleanup/ivy-lsp.py` ends this session's own MCP servers at SessionEnd. Both keep a file whose
+  liveness `ps` cannot establish. A shell loop cannot keep that rule: under the Bash sandbox
+  `ps -p` fails for every live server, so a loop that removes "stale" files removes live servers'
+  files and leaves those servers untrackable.
+- **Port files** (`${IVY_LSP_RUNTIME_DIR:-/tmp}/ivy-mcp-<wshash>.port`): the engine's. Its sidecar
+  removes its own on shutdown, and a stale one is unlinked on evidence (the port refuses and the
+  file is past its staleness window).
+
+The restart in Step 2 clears what is this session's: the launcher removes its own session's earlier
+PID files when `/mcp` relaunches the MCP server. A fresh session runs the SessionStart sweep for
+every session's dead files.
 
 #### Step 2: Trigger restart
 
-Claude Code auto-restarts MCP/LSP servers on the next tool invocation. After cleaning stale files, invoke a lightweight MCP call to trigger the restart:
+The MCP server is a stdio child of the Claude Code process. Once that child has exited, Claude Code marks the server as failed to connect and does **not** respawn it on the next tool call; `ToolSearch` reports the tools as unavailable and stays that way (observed 2026-09-04: killed PID, waited 8 s, two `ToolSearch` attempts, no respawn). Reconnecting is a user action:
 
-- For MCP: call `ivy_status(mode="capabilities")` — the sidecar restarts automatically
+- For MCP: ask the user to run `/mcp` in their terminal and reconnect `ivy-tools`. Only after they confirm, call `ivy_status(mode="capabilities")` as the first lightweight probe. The agent cannot issue `/mcp` itself.
 - For LSP: the next LSP-dependent operation triggers restart
 
 #### Step 3: Verify recovery
@@ -192,11 +270,23 @@ Re-run Phase 1 checks to confirm the stack is back up. Per `STALENESS_RULE`, do 
 
 #### G8 Repair-Verify Gate (post-fix, pre-return)
 
-After Step 3 reports recovery successful, dispatch `g-fidelity-critic` ×3 in parallel to vet the post-fix indicators. Use the verbatim G8 prompts at `skills/ivy/references/critic_prompts/g8_triage_verify.md`. Apply the standard 2-of-3 asymmetric vote per `skills/ivy/references/parallel-dispatch.md`.
+After Step 3 reports recovery successful, dispatch `g-fidelity-critic` ×3 in parallel to vet the post-fix indicators. Use the verbatim G8 prompts at `skills/ivy/references/critic_prompts/g8_triage_verify.md`, and pass that path as `gate_rubric` with the repaired component as `artifact` in each critic's `<dispatch-context>`. Apply the standard 2-of-3 asymmetric vote per `skills/ivy/references/parallel-dispatch.md`.
+
+**This dispatch is skill-authorized, not your own initiative.** The panther-ivy-plugin gate contract
+owes it at this point in the workflow; spawning the three critics is the instructed action, not an
+optional elaboration on it, and a general preference for avoiding unnecessary subagents does not
+govern a gate the contract already owes. G7 and G8 dispatch here rather than at the orchestrator
+boundary because this skill's host, `ivy-triage-agent`, does hold `Agent`.
+
+If you genuinely cannot fan out, recording the skip is acceptable **only when labelled as a skip**:
+record `tier: inline`, `vote: inline-1-of-1`, and an `abstain_reason` naming why no fan-out ran.
+**That row is not a review** — it records that the gate was *skipped, and why*. An unlabelled inline
+review is indistinguishable in the journal from three critics agreeing, and so claims evidence nobody
+gathered.
 
 - **VERDICT_SOUND** → report success, proceed to Knowledge Gate, return remediation summary to orchestrator.
 - **VERDICT_UNSOUND** → the repair did not take effect; route to "Reflection Gate — Recovery Failed" below with the critic's `CITATION_FAIL` evidence as the new diagnosis hypothesis.
-- **VERDICT_ABSTAIN** → return with caveat in the digest naming the unverifiable post-fix indicator.
+- **VERDICT_ABSTAIN** → ABSTAIN is insufficient evidence, never a soft pass and never a WARN. Its stated cause here is an intermittent or environmental flake, which is the one condition where more evidence is cheaply available: **re-run the verification 3× and take the majority result.** Only if it is still ABSTAIN, return with a caveat in the digest naming the unverifiable post-fix indicator and let the user decide. (This tail used to stop at the caveat, contradicting `.claude/rules/gate-verdicts.md`'s G8 row; the re-run is the surviving procedure.)
 
 After aggregation, append a `gate_verdict` journal entry: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="gate_verdict", state='{"gate":"g8","verdict":"sound|unsound|abstain","vote":"2-of-3"}')`.
 
@@ -207,11 +297,11 @@ If recovery failed, apply the **Reflection Gate** pattern (pause and re-evaluate
 - **Current state:** "Attempted automatic recovery for [component(s)]. Recovery failed — [component] is still unresponsive."
 - **Re-evaluate:** Is this a deeper infrastructure problem beyond automatic repair?
 - **Alternative options** (present via `AskUserQuestion`):
-  - "Retry with more aggressive cleanup (kill processes, remove all state files)"
+  - "Retry from a fresh Claude Code session (its SessionStart sweep collects every dead server's state)"
   - "Escalate — show full diagnostic dump and manual recovery steps"
   - "Abandon triage — work without the broken component"
 
-If the user picks "Retry", loop back to Phase 3 Step 1 with more aggressive cleanup. If "Escalate", proceed to the diagnostic dump below. If "Abandon", clear the active-workflow flag and return.
+If the user picks "Retry", ask them to start a fresh session and re-run triage there; nothing is killed or deleted from this one (Phase 3 HARD-GATE). If "Escalate", proceed to the diagnostic dump below. If "Abandon", clear the active-workflow flag and return.
 
 **If still broken:** Escalate with a full diagnostic dump:
 
@@ -219,24 +309,19 @@ If the user picks "Retry", loop back to Phase 3 Step 1 with more aggressive clea
 Recovery failed. Full diagnostics:
 - MCP log (last 20 lines): [content]
 - LSP log (last 20 lines): [content]
-- PID files: [list]
+- PID files: [list, with Check 1's ALIVE / DEAD / UNKNOWN]
 - Port files: [list]
 - Environment: IVY_WORKSPACE_ROOT=[value], IVY_LSP_DEV_ROOT=[value]
 
 Suggested manual steps:
 1. Check if uvx is on PATH
-2. Try: kill $(cat /tmp/ivy-lsp-*.pid) then retry
+2. Run /mcp and reconnect ivy-tools; if that fails, start a fresh Claude Code session
 3. Re-run the full triage diagnostic cycle (Phases 2-3)
 ```
 
 #### Knowledge Gate: Post-Fix
 
-**KNOWLEDGE GATE (KG)**: Pause for knowledge capture; the orchestrator dispatches `g-knowledge-critic` ×3 in parallel for the G6 vote on whether this session's debugging patterns are worth persisting.
-- Reflect on debugging patterns from infrastructure troubleshooting.
-- Capture the diagnosis-to-fix sequence for future triage sessions.
-- Save session log (observability events + digest).
-- If candidates found, classify and present for user confirmation.
-- Resume workflow after gate completes.
+**KNOWLEDGE GATE (KG)**: Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: debugging patterns from infrastructure troubleshooting and the diagnosis-to-fix sequence for future triage sessions. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 ---
 
@@ -285,33 +370,8 @@ Read `.panther-ivy/active-workflow` on every turn to determine the current phase
 | "Preflight passed, nothing to surface" | Silent pass-through is correct in preflight mode. But on failure, preflight escalates — do not suppress the diagnose-and-fix flow from the user. |
 | "Restart everything to be safe" | Restart only the dead component. Aggressive cleanup is the Phase 3 escalation option, not the default — over-restarting churns workspace state. |
 | "Skip user confirmation, just fix it" | Phase 3 enters only after explicit user confirmation. NEVER restart processes silently — the user owns the decision to mutate stack state. The HARD-GATE in Phase 3 enforces this. |
-| "Capabilities returned a tool list, MCP is healthy" | Necessary but not sufficient. The `full-health-check` runbook enforces inline content validation: tool count, CLI tool PATH, layer-staging consistency. Liveness alone is not health. |
+| "Capabilities returned a tool list, MCP is healthy" | Necessary but not sufficient. The `full-health-check` runbook enforces inline content validation: tool count, Ivy importability against the server's install record, layer-staging consistency. Liveness alone is not health. |
 | "Recovery failed, escalate to a full restart of everything" | Apply the Reflection Gate (Phase 3). Present three options to the user (aggressive cleanup, manual diagnostic dump, abandon) instead of unilateral escalation. |
-
-## Step Tracking
-
-At the start of each phase, create tasks for each step using `TaskCreate`. Mark each `in_progress` before executing and `completed` after.
-
-Phase 1 (Quick Check):
-```
-TaskCreate(subject="Check stale PID files", activeForm="Checking PIDs")
-TaskCreate(subject="Check MCP server health", activeForm="Checking MCP")
-TaskCreate(subject="Check LSP server activity", activeForm="Checking LSP")
-TaskCreate(subject="Check Serena server (if enabled)", activeForm="Checking Serena")
-```
-
-Phase 2 (Diagnose, only if Phase 1 found a dead component):
-```
-TaskCreate(subject="Identify failure cause from logs", activeForm="Identifying failure")
-TaskCreate(subject="Present diagnosis and request user confirmation", activeForm="Presenting diagnosis")
-```
-
-Phase 3 (Fix, only after user confirmation):
-```
-TaskCreate(subject="Clean up stale state files", activeForm="Cleaning state")
-TaskCreate(subject="Trigger restart via lightweight MCP call", activeForm="Triggering restart")
-TaskCreate(subject="Verify recovery via Phase 1 re-run", activeForm="Verifying recovery")
-```
 
 ## Journal Requirements
 
@@ -328,11 +388,11 @@ These entries enable warm session resume and decision traceability.
 
 ## Preflight Export
 
-Other workflows (build, verify, review) silently call triage Phase 1 before their first MCP tool invocation by dispatching the `ivy-triage-agent` with `args="preflight"`. The orchestrator manages dispatch; this body documents the contract:
+Other workflows (build, refine, review) silently call triage Phase 1 before their first MCP tool invocation by dispatching the `ivy-triage-agent` with `args="preflight"`. The orchestrator manages dispatch; this body documents the contract:
 
 - Phase 1 only. No write to `active-workflow`.
 - On healthy: returns to the caller's turn with no user interaction.
-- On failure: proceeds to Phase 2–3 (user interaction required; broken tools block the calling workflow). Because preflight did not write `active-workflow`, the caller's flag remains intact while triage handles repair; upon completion triage emits `pending_dispatch(<caller>, reason="post-triage-repair")` so the orchestrator hands control back to the caller naturally.
+- On failure: proceeds to Phase 2–3 (user interaction required; broken tools block the calling workflow). Because preflight did not write `active-workflow`, the caller's flag remains intact while triage handles repair; upon completion triage returns to whoever dispatched it: a specialist that dispatched it continues at its own phase, and when the loop dispatched it triage names the caller in `next_dispatch_hint`.
 
 ---
 
@@ -340,9 +400,9 @@ Other workflows (build, verify, review) silently call triage Phase 1 before thei
 
 The deep `full-health-check` runbook dispatches `ivy-refiner-agent` for per-phase reviews (see `references/full-health-check.md` Phase 1/2/3 Review sections). Apply the canonical failure-recovery contract from `.claude/rules/agent-dispatch.md` for every dispatch:
 
-- Append `progress{kind: "agent_dispatch_start", agent: "ivy-refiner-agent", workflow: "triage", phase: "<phase>"}` before dispatch.
+- Agent-dispatch telemetry is written by `hooks/scripts/record/agent-dispatch.py` on SubagentStart/Stop. Do not append it manually.
 - Use the per-tier timeout (Sonnet: 90 s).
-- On `timeout`/`context_exhaustion`/`partial`/`malformed`: classify, append `agent_dispatch_failure`, auto-retry once. On second failure or `tool_not_found`/`explicit_error`: present `AskUserQuestion(retry-manually | skip | abandon)`. The "abandon" branch emits `append_pending_dispatch(target_workflow="navigate", reason="agent dispatch failed: ivy-refiner-agent")` and clears the active-workflow flag.
+- On `timeout`/`context_exhaustion`/`partial`/`malformed`: classify, append `agent_dispatch_failure`, auto-retry once. On second failure or `tool_not_found`/`explicit_error`: present `AskUserQuestion(retry-manually | skip | abandon)`. The "abandon" branch clears the active-workflow flag and appends `decision{summary: "Abandon triage phase after agent dispatch failure", context: "ivy-refiner-agent: <why>"}`, per `.claude/rules/agent-dispatch.md`, and proposes no next workflow.
 
 For the underlying MCP tools (`ivy_status`, `ivy_diagnostics`, `ivy_coverage`), apply `.claude/rules/mcp-tool-reliability.md`: on `InputValidationError`, re-load the schema via `ToolSearch({query: "select:<tool>"})` and retry once; on second failure, route to direct triage (recursive call is forbidden — escalate to user instead).
 
@@ -352,7 +412,7 @@ For the underlying MCP tools (`ivy_status`, `ivy_diagnostics`, `ivy_coverage`), 
 
 Before completing, invoke `Skill(skill="panther-ivy-plugin:ivy")` and read `references/completion-gate.md` for the 5-step completion procedure (IDENTIFY → RUN → READ → VERIFY → THEN-claim). For triage, the IDENTIFY claim is "stack health restored" and only the structural check (Step 1) is required — skip the anti-pattern checklist and coverage delta. The 5-step gate is otherwise unchanged.
 
-Per the 4-step Terminal-state HARD-GATE in `.claude/rules/journaling-contract.md` §5: if triage was reached via the preflight-failure escalation path, emit `append_pending_dispatch(<original-caller>, reason="post-triage-repair")` first; otherwise skip the optional `pending_dispatch`. Then clear active-workflow via `ivy_workflow_state(action="clear", protocol="<protocol>")`. Emit the user-visible terminal line in the §8 format `[ivy-triage] {repair_outcome}. {next_action_phrase}` — for example `[ivy-triage] Repair complete. Resuming verify (caller of preflight).` END TURN.
+Per the Terminal-state HARD-GATE in `.claude/rules/journaling-contract.md` §5: clear active-workflow via `ivy_workflow_state(action="clear", protocol="<protocol>", outcome="completed")`, then emit the user-visible terminal-state line in the §8 format `[ivy-triage] {repair_outcome}.` — for example `[ivy-triage] Repair complete.` If the loop dispatched triage from another workflow's preflight, name that workflow in `next_dispatch_hint`; otherwise set it to `null`. END TURN.
 
 ---
 
@@ -360,12 +420,12 @@ Per the 4-step Terminal-state HARD-GATE in `.claude/rules/journaling-contract.md
 
 <HARD-GATE>
 The terminal state of triage is one of:
-- `append_pending_dispatch(<original-caller>, reason="post-triage-repair")` + clear active-workflow flag (preflight-failure escalation path; the caller is read from the originating workflow's preflight invocation).
+- Clear active-workflow flag, emit the terminal-state line, and name the calling workflow in `next_dispatch_hint` (the loop dispatched triage from that workflow's preflight, and dispatches the caller's specialist again).
 - Clear active-workflow flag → return silently to caller's turn (preflight-mode silent pass; no journal entry).
 - Clear active-workflow flag → orchestrator re-activates next user turn (direct/no-args mode, or full-health-check completion).
 
-Do NOT dispatch any workflow directly from triage. Caller resumption
-rides on `append_pending_dispatch(<caller>, reason="post-triage-repair")`.
+Do NOT dispatch any workflow directly from triage. The loop owns dispatch
+and reads the hint.
 Aggressive cleanup actions (kill processes, remove all state files) are
 escalation options gated by user confirmation in Phase 3, not default
 behavior.
@@ -375,10 +435,10 @@ behavior.
 
 - **Called by:** orchestrator on triage dispatch (preflight, full-health-check, or direct user-facing repair).
 - **MCP tools:** `ivy_status`, `ivy_diagnostics`, `ivy_coverage`, `ivy_workflow_state` — canonical names from `Skill(skill="panther-ivy-plugin:ivy-toolkit")`.
-- **Knowledge skills loaded:** `cross-cutting-reflection-patterns` (SB Phase 2, RG Phase 3), `cross-cutting-knowledge-capture` (KG Phase 3), `cross-cutting-completion-gate` (terminal verification).
-- **Log files:** `/tmp/ivy-lsp-lsp-latest.log`, `/tmp/ivy-mcp-latest.log`.
-- **PID files:** `/tmp/ivy-lsp-*.pid`, `/tmp/ivy-mcp-*.pid`.
-- **Port files:** `/tmp/ivy-mcp-*.port`.
+- **Gate discipline:** `.claude/rules/gate-verdicts.md` (SB Phase 2, RG Phase 3); knowledge capture judges the candidate learning KG records at Phase 3, and its vote is the loop's; terminal verification is `skills/ivy/references/completion-gate.md`.
+- **Log files:** this session's `ivy-<mode>-<timestamp>-<pid>.log` in `$IVY_OBSERVABILITY_DIR/sessions/<session id>/`, else `<workspace root>/.observability/sessions/<session id>/` (`lib.hook_utils.resolve_log_dir`).
+- **PID files:** `<mode>-<wshash>-<session id>-<pid>.pid` in the session's own Session folder, beside its logs; a launch with no session of its own writes none; deleted only by `cleanup/stale-pids.py`, `cleanup/ivy-lsp.py` and the launcher's own sweep.
+- **Port files:** `${IVY_LSP_RUNTIME_DIR:-/tmp}/ivy-mcp-<wshash>.port`, one per workspace; the engine's.
 - **Iron law:** `STALENESS_RULE` (`.claude/rules/iron-laws.md`).
 - **Failure-recovery contract:** `.claude/rules/agent-dispatch.md` for sub-agent dispatches; `.claude/rules/mcp-tool-reliability.md` for MCP tool failures.
 

@@ -9,7 +9,7 @@ After each `Write`/`Edit` on a `.ivy` file, the builder agent dispatches critics
 - `*.ivy` (non-test): G2 modeling critics (catalog slice `#200-249` + `#250-299` + NSCT `#260-289`).
 - `*_test_*.ivy`: G3 test-spec critics (catalog slice `#200-208` + `#256-259` + `#300-399`).
 
-On `VERDICT_UNSOUND`, the orchestrator writes `[GAP: #NN <reason>]` markers inline at the cited locations. Before starting the next layer, resolve every `[GAP:]` marker open across the current Phase 3 lifecycle — not just markers from the most recent write. Each marker is either fixed in place or deliberately promoted to `// DEFERRED YYYY-MM-DD: …` per `.claude/rules/gap-markers.md`. On `VERDICT_ABSTAIN`, the verdict lands silently in the workflow journal; read it at the next Reflection Gate.
+On `VERDICT_UNSOUND`, the orchestrator writes `[GAP: #NN <reason>]` markers inline at the cited locations. Before starting the next layer, resolve every `[GAP:]` marker open across the current Phase 3 lifecycle — not just markers from the most recent write. Each marker is either fixed in place or deliberately promoted to `// DEFERRED YYYY-MM-DD: …` per `.claude/rules/gap-markers.md`. On `VERDICT_ABSTAIN`: ABSTAIN is insufficient evidence — **never a soft pass and never a WARN**. Re-dispatch the three critics with refined input; cap at **2 consecutive ABSTAIN cycles**, then halt and surface to the user. It does **not** license starting the next layer. (This line used to say the verdict "lands silently in the workflow journal; read it at the next Reflection Gate" — a soft pass, and one that contradicted the gate's own routing outright.)
 
 ## Phase 5 — Quality Gate Detail
 
@@ -27,7 +27,7 @@ Sequencing: the `Agent(...)` calls go in a single message so the two agents run 
 
 ### Step 2: Aggregate findings
 
-Collect findings from both agents. Classify by severity per `.claude/rules/ivy-formatting.md` Severity Systems ("Finding severity"):
+Collect findings from both agents. Classify by severity per `output-styles/ivy-guided.md` § "Citation and formatting":
 <severity class="finding" value="ERROR"/> /
 <severity class="finding" value="WARNING"/> /
 <severity class="finding" value="INFO"/>.
@@ -60,14 +60,8 @@ Apply the **Situation Briefing** pattern (a structured pre-action context dump):
 
 ### Step 4: Update state
 
-Update phase to `"quality-passed"` via `ivy_workflow_state(action="set", workflow="scaffold", phase="quality-passed", protocol="<protocol>")`.
+Update phase to `"5"` via `ivy_workflow_state(action="set", workflow="build", phase="5", protocol="<protocol>")`.
 
 ### Knowledge Gate: Post-Quality-Gate
 
-**KNOWLEDGE GATE (KG)**: Pause for the G6 knowledge-capture vote — the orchestrator dispatches `g-knowledge-critic` ×3 in parallel (asymmetric vote) on whether session learnings are worth persisting (rules, references, feedback memory).
-
-- Reflect on architecture decisions solidified during quality review.
-- Capture ivy-reviewer-agent findings worth remembering.
-- Save session log (observability events + digest).
-- If candidates found, classify and present for user confirmation.
-- Resume workflow after the vote completes.
+**KNOWLEDGE GATE (KG)**: Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: architecture decisions solidified during quality review and `ivy-reviewer-agent` findings worth remembering. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.

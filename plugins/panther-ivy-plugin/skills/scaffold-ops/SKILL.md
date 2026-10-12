@@ -13,14 +13,48 @@ Operating procedure for the `ivy-builder-agent`. Carries a protocol model from R
 
 ## Phases
 
+### Entry modes
+
+Scaffold has two entry modes. Read the dispatch prompt before starting Phase 0.
+
+- **No rewrite request in the prompt** — normal authoring entry. Proceed to Phase 0 and run the phases in order, or start at the phase the prompt names.
+- **The prompt carries a rewrite request** — targeted fix entry. The refiner diagnosed a fix and cannot apply it, because the refiner agent is read-only on specification files. Do NOT run Phases 1-3; there is no new layer to blueprint. Instead:
+  1. Read the request, which names the file, the line, and the concrete change. If it does not, do not guess: end the run as in step 3, with `next_dispatch_hint` saying that refine must restate the fix as a file, a line and a change.
+  2. Invoke `Skill(skill="panther-ivy-plugin:ivy-syntax")`, apply the Edit, and run `ivy_diagnostics(mode="structural")` on the edited file.
+  3. Clear the active-workflow flag, end on the terminal-state line, and set `next_dispatch_hint` to `refine: re-verify <file>`. The loop dispatches the refiner again in the same turn.
+
+  If the requested change is structural rather than a patch (a layer is wrong or missing), decline the targeted fix: end the run and name `build` in `next_dispatch_hint`, with the layer and the reason, so the normal authoring entry takes it.
+
 ### Phase 0 — Plan-mode option framings
 
-Consumed by `.claude/rules/plan-mode.md` Step 2 (situation briefing) when that rule activates for this skill. `AskUserQuestion` options:
+`AskUserQuestion` options:
 
 - "draft a plan for the new layer we need"
 - "draft a plan to restructure the blueprint"
 - "clarify the modeling scope before writing"
 - "learn the 14-layer template first"
+
+### Step 0 — Establish workflow state if none exists
+
+**Runs before Phase 1, every time.** Read `ivy_workflow_state(action="get", protocol="<protocol>")`.
+If it reports `active: false`, establish the workflow:
+
+```
+ivy_workflow_state(action="set", workflow="build", phase="0", protocol="<protocol>")
+```
+
+If a workflow is already active, **leave it alone** — the orchestrator set it before dispatching and
+a second opening write would move its phase back to `"0"`. A phase value is the number of the last
+phase finished, written as a string; `"0"` means none is finished yet.
+
+**This is an ESTABLISHING write, and it is not the same call as the phase updates below.** Every
+other `action="set"` in this skill moves an *existing* workflow to a new phase. Until 2026-09-11 the
+establishing write existed only in the orchestrator (`skills/ivy/SKILL.md`), so a specialist
+dispatched **directly** — which the corpus shows happening — ran with no active-workflow file at
+all. **G2, G3 and G4 then skipped silently**, because each requires that file and its only
+production writer is this tool; they emit a filterable `[ivy-noop]` and exit 0, so a run with three
+gates missing looked exactly like a clean one. This step is what makes those gates reachable without
+adding any new enforcement surface.
 
 ### Phase 1 — Scope
 
@@ -50,7 +84,7 @@ Three-agent MPE (Conservative Architect / Pragmatic Engineer / Adversarial Audit
 
 #### Step 3: Update state
 
-Update phase to `"scoped"` via `ivy_workflow_state(action="set", workflow="scaffold", phase="scoped", protocol="<protocol>")`.
+Update phase to `"1"` via `ivy_workflow_state(action="set", workflow="build", phase="1", protocol="<protocol>")`.
 
 ### Phase 2 — Blueprint
 
@@ -73,7 +107,7 @@ Branch on the methodology detected in Phase 1, per `references/blueprint-methodo
 - **NACT** → NCT 7-layer prefix + multi-select `AskUserQuestion` for APT lifecycle, cross-cutting white_noise, attack entities.
 - **NSCT** → NCT 7-layer verbatim; the Shadow-NS experiment-config sidecar is emitted at Phase 6, not Phase 2.
 
-Record the chosen layers in `scaffold-state.yaml.layers` with `status: pending`; Phase 3 writes each.
+Record the chosen layers in `build-state.yaml.layers` with `status: pending`; Phase 3 writes each.
 
 #### Situation Briefing — Blueprint Approval
 
@@ -85,10 +119,10 @@ Apply the **Situation Briefing** pattern (a structured pre-action context dump) 
 
 #### Step 4: Write build state
 
-Write `scaffold-state.yaml` via `ivy_workflow_state(action="set_build", protocol="<protocol>", state="<JSON>")`:
+Write `build-state.yaml` via `ivy_workflow_state(action="set_build", protocol="<protocol>", state="<JSON>")`:
 
 ```yaml
-workflow: scaffold
+workflow: build
 protocol: {protocol}
 methodology: {nct|nact|nsct}
 started: {ISO datetime}
@@ -98,19 +132,27 @@ decisions:
   - "reason for layer choices"
 ```
 
-#### Step 5: Update state and fire G1 gate
+#### Step 5: Update state (the orchestrator fires G1)
 
-Update phase to `"blueprint-done"` via `ivy_workflow_state(action="set", workflow="scaffold", phase="blueprint-done", protocol="<protocol>")`.
+Update phase to `"2"`, the blueprint phase being finished, via `ivy_workflow_state(action="set", workflow="build", phase="2", protocol="<protocol>")`.
 
 <HARD-GATE>
-G1 exploration gate fires after `phase=blueprint-done`. Dispatch G1 critics inline using
-the **Multi-Perspective Exploration (MPE)** pattern with the verbatim G1 template — three
-sibling `Explore` agents in parallel via single-message multi-Agent dispatch
-(`Skill(skill="panther-ivy-plugin:ivy")` `references/parallel-dispatch.md` for the
-canonical dispatch shape). Proceed to Phase 3 only on `VERDICT_SOUND`. On `VERDICT_UNSOUND`,
-resolve cited `[GAP: #NN]` markers in `scaffold-state.yaml` or scope notes and re-run the
-gate. On `VERDICT_ABSTAIN`, surface the abstention reason and decide: collect more
-evidence, escalate to Opus tier, or accept and promote relevant GAPs to `// DEFERRED`.
+G1 is owed once that `set` is accepted, and **this skill does not dispatch it.** The orchestrator
+does, at its next turn boundary — `skills/ivy/SKILL.md` section "Phase 1.4 — Owed gates". The `set`
+above is what records it: the hook `record/g1-blueprint-done.py` writes G1's `gate_dispatched` when
+the engine accepts that call, so do not append one here.
+
+Do not restore an inline dispatch here. This skill preloads into `ivy-builder-agent`, whose `tools:`
+list holds **no `Agent`**: the instruction that stood here told this agent to spawn three sibling
+`Explore` agents using a tool it does not hold, so G1 could not run at all. That is a capability
+fact, not a matter of emphasis, and no authority text changes it.
+
+End the turn after the phase write, so the boundary is reached. Phase 3 stays blocked until G1
+returns SOUND or the user accepts it: a vote that is not SOUND holds the gate, and the orchestrator
+asks the user accept or fix. On a fix, resolve the cited `[GAP: #NN]` markers in `build-state.yaml`
+or the scope notes and let the gate re-fire. **ABSTAIN is insufficient evidence, never a soft pass, and it does not license
+promoting GAPs to `// DEFERRED` and proceeding** — the text here used to offer exactly that, which
+contradicted the Phase 3 gate immediately below it.
 </HARD-GATE>
 
 ### Phase 3 — Write
@@ -123,15 +165,15 @@ every [GAP: #NN] marker first; on ABSTAIN, gather evidence or escalate to Opus t
 — do not enter Phase 3 on either.
 </HARD-GATE>
 
-Load `references/layer-scaffolding.md` for the full per-layer scaffolding procedure, the attempt-counter cap, and post-edit workspace-block recovery menu. Summary of the loop:
+Load `references/layer-scaffolding.md` for the full per-layer scaffolding procedure, the attempt-counter cap, and the menu for responding to a post-edit workspace-scope warning. Summary of the loop:
 
 1. Load `Skill(skill="panther-ivy-plugin:ivy-syntax")`.
 2. Write ONE layer at a time in dependency order; run `ivy_compile` after each.
 3. On compile error: dispatch `ivy-refiner-agent`, fix inline, recompile. For the attempt-counter recovery protocol, see `references/layer-scaffolding.md` Step 2.
-4. On compile success: update `scaffold-state.yaml` layer status.
+4. On compile success: update `build-state.yaml` layer status.
 5. Reflection Gate every 3 layers.
 6. Handle type propagation via `Skill(skill="panther-ivy-plugin:propagation-patterns")` if needed.
-7. **Knowledge Gate.** Pause for G6: the orchestrator dispatches `g-knowledge-critic` ×3 in parallel to vote on whether per-layer authoring lessons (recurring fix patterns, scaffolding tweaks, type-propagation gotchas) are worth persisting (rules, references, feedback memory).
+7. **Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: per-layer authoring lessons (recurring fix patterns, scaffolding tweaks, type-propagation gotchas). Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 #### G2 / G3 gate dispatch (inline, per-file)
 
@@ -154,26 +196,19 @@ Critic-slice mapping, ABSTAIN handling, and the full G2/G3 catalog are in `refer
 
 ### Phase 4 — Verify
 
-Hand control to the `verify` workflow via a `pending_dispatch` event — no in-place state mutation, no direct `Skill(...)` invocation:
+Verification is refine's work, and the builder holds no verification tool. End this run so the loop can dispatch the refiner:
 
-1. Append the dispatch:
-   ```
-   append_pending_dispatch(
-     protocol="<protocol>",
-     target_workflow="refine",
-     reason="build Phase 4 — post-modeling verification"
-   )
-   ```
-2. Clear the active-workflow flag: `ivy_workflow_state(action="clear", protocol="<protocol>")`.
-3. End Phase 4. Build's turn is finished.
+1. Clear the active-workflow flag: `ivy_workflow_state(action="clear", protocol="<protocol>", outcome="completed")` — the clear itself records `workflow_ended {completed}`; omitting `outcome` records `unspecified` with a warning.
+2. End on the terminal-state line, `[ivy-build] Phase 4 PASS.`
+3. Set `next_dispatch_hint` to `refine: verify the layers just written`.
 
-The orchestrator's next-turn routing consumes the `pending_dispatch` and dispatches `verify`. On verify completion the orchestrator emits `pending_dispatch(build, phase_hint="quality-gate")` so build re-activates at Phase 5. Build's Phase 5 reads the most recent `gate_verdict` (G4, G5) and `progress` journal entries to learn verify's outcome — the journal is the data bus between workflow frames.
+The loop dispatches the refiner in the same turn. When verification is done it dispatches build again and names Phase 5 in the prompt. Build's Phase 5 reads the most recent `gate_verdict` (G4, G5) and `progress` journal entries to learn the outcome — the journal is the data bus between workflow frames.
 
 ### Phase 5 — Quality Gate
 
-Dispatch `ivy-reviewer-agent` and `ivy-reviewer-agent` in parallel via two `Agent` calls in one message. Aggregate findings by ERROR/WARNING/INFO severity per `.claude/rules/ivy-formatting.md`. On ERROR findings, ask user fix-now-or-accept (gate checkpoint); loop to Phase 3 for structural fixes, Phase 4 for verification, or fix coverage gaps inline. Update phase to `"quality-passed"` via `ivy_workflow_state(action="set", workflow="scaffold", phase="quality-passed", protocol="<protocol>")`.
+Dispatch `ivy-reviewer-agent` and `ivy-reviewer-agent` in parallel via two `Agent` calls in one message. Aggregate findings by ERROR/WARNING/INFO severity per `output-styles/ivy-guided.md` § "Citation and formatting". On ERROR findings, ask user fix-now-or-accept (gate checkpoint); loop to Phase 3 for structural fixes, Phase 4 for verification, or fix coverage gaps inline. Update phase to `"5"` via `ivy_workflow_state(action="set", workflow="build", phase="5", protocol="<protocol>")`.
 
-**Knowledge Gate.** Pause for the G6 knowledge-capture vote (g-knowledge-critic ×3, asymmetric vote): focus areas are architecture decisions solidified during quality review and ivy-reviewer-agent / ivy-reviewer-agent findings worth remembering.
+**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: architecture decisions solidified during quality review and `ivy-reviewer-agent` findings worth remembering. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 Full procedure including dispatch payloads, gate-checkpoint phrasing, and the Situation Briefing template: `references/phase-5-quality-gate.md`.
 
@@ -182,8 +217,7 @@ Full procedure including dispatch payloads, gate-checkpoint phrasing, and the Si
 <HARD-GATE>
 Before completing, invoke `Skill(skill="panther-ivy-plugin:ivy")` and read
 `references/completion-gate.md` for the 5-step IDENTIFY → RUN → READ → VERIFY →
-THEN-claim sequence. Apply the **Reflection Gate** pattern at completion — pause to
-verify each acceptance criterion before claiming done.
+THEN-claim sequence.
 </HARD-GATE>
 
 #### Step 1: Summarize
@@ -193,15 +227,15 @@ Present a summary of what was built:
 - Layers completed (with file paths)
 - Verification status (pass/fail per test)
 - Coverage statistics (MUST/SHOULD/MAY covered)
-- Key design decisions recorded in `scaffold-state.yaml`
+- Key design decisions recorded in `build-state.yaml`
 
 #### Step 1b: NSCT sidecar emission (methodology-conditional)
 
-If `scaffold-state.yaml.methodology == "nsct"`, load `Skill(skill="panther-ivy-plugin:methodology")` and follow its `references/nsct-experiment-template.md` — substitute placeholders from `scaffold-state.yaml`, `mkdir -p experiment-config/protocols/{protocol}/`, and write `experiment_config_{protocol}_shadow.yaml`. Append `progress{detail: "NSCT experiment-config scaffolded at <path>"}`. The sidecar is a scaffold, not runnable; users hand-edit topology, services, and IUT plugin names before running it. Skip entirely for `nct` or `nact`.
+If `build-state.yaml.methodology == "nsct"`, load `Skill(skill="panther-ivy-plugin:methodology")` and follow its `references/nsct-experiment-template.md` — substitute placeholders from `build-state.yaml`, `mkdir -p experiment-config/protocols/{protocol}/`, and write `experiment_config_{protocol}_shadow.yaml`. Append `progress{detail: "NSCT experiment-config scaffolded at <path>"}`. The sidecar is a scaffold, not runnable; users hand-edit topology, services, and IUT plugin names before running it. Skip entirely for `nct` or `nact`.
 
 #### Step 2: Clear state
 
-Per the 4-step Terminal-state HARD-GATE in `.claude/rules/journaling-contract.md` §5: if this scaffold run needs another workflow next (e.g., user explicitly asked for a review after the quality gate), append `pending_dispatch(<next>, reason=<why>)` first. Then clear the active-workflow flag via `ivy_workflow_state(action="clear", protocol="<protocol>")`. Emit the user-visible terminal-state line in the §8 format `[ivy-scaffold] {phase} {verdict}. {next_action_phrase}` — for example `[ivy-scaffold] Phase 6 PASS. Handing off to verify (post-modeling verification).` END TURN; do not Skill() into another ops-skill or Agent() dispatch directly.
+Per the Terminal-state HARD-GATE in `.claude/rules/journaling-contract.md` §5: clear the active-workflow flag via `ivy_workflow_state(action="clear", protocol="<protocol>", outcome="completed")`, then emit the user-visible terminal-state line in the §8 format `[ivy-build] {phase} {verdict}.` — for example `[ivy-build] Phase 6 PASS.` If the user asked for another workflow next (a review after the quality gate, say), name it in `next_dispatch_hint`; otherwise set it to `null`. END TURN; do not Skill() into another ops-skill or Agent() dispatch directly.
 
 ## Process Flow
 
@@ -215,7 +249,7 @@ digraph build_ops {
   g2g3 [shape=diamond, label="G2/G3 SOUND?"];
   scaffold [shape=diamond, label="Structural\npass on N?"];
   more [shape=diamond, label="More\nlayers?"];
-  verify [shape=box, label="Phase 4\nDispatch verify"];
+  verify [shape=box, label="Phase 4\nReturn for verification"];
   quality [shape=box, label="Phase 5\nQuality gate"];
   wrap [shape=box, label="Phase 6\nWrap-up"];
   done [shape=doublecircle];
@@ -229,7 +263,7 @@ digraph build_ops {
   scaffold -> write [label="no — fix"];
   more -> write [label="yes"];
   more -> verify [label="no"];
-  verify -> quality [label="re-entry on pending_dispatch(build)"];
+  verify -> quality [label="the loop dispatches build again"];
   quality -> wrap;
   wrap -> done;
 }
@@ -244,35 +278,7 @@ digraph build_ops {
 | "I'll fix the [GAP] marker later, layer N+1 first" | Resolve every open `[GAP: #NN]` marker across the current Phase 3 lifecycle BEFORE starting the next layer. Each marker is fixed in place or promoted to `// DEFERRED YYYY-MM-DD`. |
 | "The RFC quote feels right from memory" | Always Read the RFC source via the `ivy-refiner-agent` agent or the `methodology` skill. Never paraphrase or quote normative text from memory. |
 | "G2 will fire from the post-write hook, I'll just keep writing" | The builder dispatches G2/G3 inline after each Write/Edit on `.ivy`. The `posttooluse/gates/run-gate.py --id g2` hook is a backstop, not the primary trigger. Inline dispatch produces the asymmetric-vote verdict the workflow consumes. |
-| "Verify failed once — bypass and ship" | Build hands off to verify via `pending_dispatch`; on verify failure the orchestrator returns control to Phase 5. Read the journal `gate_verdict`/`progress` entries before re-entering. |
-
-## Step Tracking
-
-At the start of each phase, create tasks for each step using `TaskCreate`. Mark each `in_progress` before executing and `completed` after.
-
-Phase 1 (Scope):
-```
-TaskCreate(subject="Detect methodology context", activeForm="Detecting methodology")
-TaskCreate(subject="Identify target protocol and RFC", activeForm="Identifying target")
-TaskCreate(subject="Confirm scope with user", activeForm="Confirming scope")
-```
-
-Phase 3 (Write) — per layer:
-```
-TaskCreate(subject="Scaffold layer N: {layer_name}", activeForm="Scaffolding layer N")
-TaskCreate(subject="Structural check on layer N", activeForm="Checking layer N structure")
-TaskCreate(subject="Dispatch G2/G3 critics on layer N", activeForm="Dispatching G2/G3")
-TaskCreate(subject="Verify layer N with ivy_verify", activeForm="Verifying layer N")
-```
-
-Agent dispatch with dependencies (Phase 5):
-```
-TaskCreate(subject="Quality audit (ivy-reviewer-agent)")        → task A
-TaskCreate(subject="Coverage audit (ivy-reviewer-agent)")   → task B
-TaskUpdate(taskId=B, addBlockedBy=[A])
-```
-
-Mark each task `completed` as soon as it finishes. Incomplete tasks stay visible to the user and read as unfinished work.
+| "Verify failed once — bypass and ship" | Build returns at Phase 4 and the loop dispatches the refiner; after a failed verification the loop dispatches build again at Phase 5. Read the journal `gate_verdict`/`progress` entries before continuing. |
 
 ## Journal Requirements
 
@@ -287,36 +293,37 @@ These entries enable warm session resume and decision traceability across sessio
 
 ## Multi-Session State
 
-`scaffold-state.yaml` is the persistence mechanism for multi-session builds:
+`build-state.yaml` is the persistence mechanism for multi-session builds:
 
 - **Written at:** Phase 2 (blueprint)
 - **Updated during:** Phase 3 (layer statuses set to `"complete"` as each layer compiles)
 - **Read on resume:** the orchestrator reads this file in its warm-resume branch and dispatches back to build at the appropriate phase
 
-On session resume, actual progress is inferred from the file system — which `.ivy` files exist combined with the layer statuses in `scaffold-state.yaml`. The phase field in `active-workflow` indicates which phase to resume from.
+On session resume, actual progress is inferred from the file system — which `.ivy` files exist combined with the layer statuses in `build-state.yaml`. The phase field in `active-workflow` indicates which phase to resume from.
 
 ## Background Compilation
 
-When `ivy_compile` would block for minutes, run it in a background subagent via `Agent(run_in_background: true, ...)` while productive work continues in the main conversation. On completion, integrate: SUCCESS → update `scaffold-state.yaml` and proceed; FAILURE → dispatch `ivy-refiner-agent` synchronously. The staleness rule applies: re-run if the source `.ivy` was edited since the background run started. Full when-to-use, spawn prompt template, and during-the-wait guidance: `references/background-compilation.md`.
+When `ivy_compile` would block for minutes, run it in a background subagent via `Agent(run_in_background: true, ...)` while productive work continues in the main conversation. On completion, integrate: SUCCESS → update `build-state.yaml` and proceed; FAILURE → dispatch `ivy-refiner-agent` synchronously. The staleness rule applies: re-run if the source `.ivy` was edited since the background run started. Full when-to-use, spawn prompt template, and during-the-wait guidance: `references/background-compilation.md`.
 
 ## Terminal state
 
 <HARD-GATE>
-The terminal state of scaffold is one of:
-- `append_pending_dispatch(verify, reason="scaffold Phase 4 — post-modeling verification")` + clear active-workflow flag (Phase 4 hand-off).
-- `append_pending_dispatch(<next>, …)` or bare clear of active-workflow flag (Phase 6 completion routing).
+The terminal state of build is the active-workflow flag cleared, the terminal-state line
+emitted, and `next_dispatch_hint` set to one of:
+- `refine: verify the layers just written` (Phase 4).
+- `refine: re-verify <file>` (the targeted fix entry, after the edit).
+- the workflow the user asked for next, or `null` (Phase 6 completion).
 
 Do NOT invoke any other workflow's ops skill (`refine-ops`, `experiment-ops`, `review-ops`,
-`triage-ops`) directly from build. Hand-off rides on `append_pending_dispatch`
-so the causal chain stays visible in the journal. Direct skill invocation
-breaks the workflow state machine.
+`triage-ops`) directly from scaffold. The loop owns dispatch and reads the hint;
+direct skill invocation breaks the workflow state machine.
 </HARD-GATE>
 
 ## Failure recovery (sub-agent dispatches)
 
 Build dispatches `ivy-refiner-agent` (Phase 3 compile-error diagnosis), `ivy-reviewer-agent` + `ivy-reviewer-agent` (Phase 5 quality gate, in parallel), `g-fidelity-critic` ×3 (Phase 3 G2/G3 inline dispatch), and MPE Explore agents (Phase 1 architectural approach). Apply the canonical failure-recovery contract from `.claude/rules/agent-dispatch.md` for every dispatch:
 
-- Append `progress{kind: "agent_dispatch_start", agent: "<name>", workflow: "scaffold", phase: "<phase>"}` before dispatch.
+- Agent-dispatch telemetry is written by `hooks/scripts/record/agent-dispatch.py` on SubagentStart/Stop. Do not append it manually.
 - Use the per-tier timeout (Sonnet: 90 s; Opus: 180 s; `ivy-reviewer-agent` is Opus tier with no auto-retry on `context_exhaustion`).
 - On `timeout`/`context_exhaustion`/`partial`/`malformed`: classify, append `agent_dispatch_failure`, auto-retry once. On second failure or `tool_not_found`/`explicit_error`: present `AskUserQuestion(retry-manually | skip | abandon)`.
 
@@ -325,12 +332,13 @@ For MCP tools (`ivy_compile`, `ivy_diagnostics`, `ivy_workspace`, `ivy_workflow_
 ## Integration
 
 - **Called by:** orchestrator on build dispatch (`Skill(skill="panther-ivy-plugin:ivy")` routing); user requests like "build a model", "scaffold a protocol".
-- **Shortcut command alternative:** `/nct-compile <file>` for a single-shot layer compile without workflow state.
-- **Calls:** `verify` (post-build verification), `ivy-refiner-agent` agent (compile error diagnosis), `ivy-reviewer-agent` + `ivy-reviewer-agent` (Phase 5 quality gate), `g-fidelity-critic` (G2/G3 inline gates), MPE Explore agents (Phase 1).
+- **Single-shot alternative:** call `ivy_compile` directly for a one-off layer compile without workflow state. (There is no `nct-compile` command; `commands/` holds only `nct-health`, `nct-iut-test`, `set-workspace` and `clear-workspace`.)
+- **Calls:** `ivy-refiner-agent` agent (compile error diagnosis), `ivy-reviewer-agent` + `ivy-reviewer-agent` (Phase 5 quality gate), `g-fidelity-critic` (G2/G3 inline gates), MPE Explore agents (Phase 1).
+- **Proposes next:** `refine` (post-build verification, and re-verification after a targeted fix).
 - **Knowledge skills loaded:** `methodology` (Phase 1), `specification-patterns` (Phase 2 — owns the 14-layer template), `ivy-syntax` (Phase 3), `propagation-patterns` (Phase 3 on type change), `ivy-toolkit` (tool selection).
-- **Inline patterns:** Multi-Perspective Exploration (Phase 1 architectural approach, Phase 2 G1 gate), Situation Briefing (Phase 2 blueprint approval, Phase 5 Quality Gate), Reflection Gate (Phase 3 every 3 layers, Phase 6 completion). G6 knowledge-capture vote (`g-knowledge-critic` ×3) at the Knowledge Gates in Phase 3 and Phase 5. Completion gate (`Skill(skill="panther-ivy-plugin:ivy")` `references/completion-gate.md`) at Phase 6.
+- **Inline patterns:** Multi-Perspective Exploration (Phase 1 architectural approach, Phase 2 G1 gate), Situation Briefing (Phase 2 blueprint approval, Phase 5 Quality Gate), Reflection Gate (Phase 3 every 3 layers). A candidate learning is recorded at the Knowledge Gates in Phase 3 and Phase 5. Completion gate (`Skill(skill="panther-ivy-plugin:ivy")` `references/completion-gate.md`) at Phase 6.
 - **MCP tools used:** `ivy_compile`, `ivy_diagnostics`, `ivy_workspace`, `ivy_workflow_state`, `ivy_analysis`.
-- **State files:** `.panther-ivy/active-workflow`, `.panther-ivy/scaffold-state.yaml`.
+- **State files:** `.panther-ivy/active-workflow`, `.panther-ivy/build-state.yaml`.
 - **Failure-recovery contract:** `.claude/rules/agent-dispatch.md` for sub-agent dispatches; `.claude/rules/mcp-tool-reliability.md` for MCP tool failures.
 - **Iron laws:** `NO_LAYER_WITHOUT_SCAFFOLD`, `STALENESS_RULE` (`.claude/rules/iron-laws.md`).
 - **Hook backstop:** `posttooluse/gates/run-gate.py --id g2` (G2) and `posttooluse/gates/run-gate.py --id g3` (G3) PostToolUse hooks fire as backstop; primary dispatch is inline in Phase 3.
@@ -339,6 +347,29 @@ For MCP tools (`ivy_compile`, `ivy_diagnostics`, `ivy_workspace`, `ivy_workflow_
 
 - `references/mpe-architectural-approach.md` — Phase 1 Multi-Perspective Exploration template (Conservative Architect / Pragmatic Engineer / Adversarial Auditor).
 - `references/blueprint-methodology-choices.md` — Phase 2 per-methodology layer selection (NCT 14-layer mapping, NACT multi-select, NSCT Shadow-NS sidecar deferral).
-- `references/layer-scaffolding.md` — Phase 3 per-layer writing procedure, attempt-counter cap, post-edit workspace-block recovery menu.
+- `references/layer-scaffolding.md` — Phase 3 per-layer writing procedure, attempt-counter cap, post-edit workspace-scope warning response menu.
 - `references/phase-5-quality-gate.md` — Phase 5 dispatch payloads, severity classification, and the G2/G3 critic-slice mapping.
 - `references/background-compilation.md` — When and how to run `ivy_compile` in a background subagent during Phase 3.
+
+<!-- Restored inline 2026-09-09: this table lived in .claude/rules/*-anti-patterns.md,
+     whose `paths:` glob was documented as auto-loading on skill entry. Measured: `paths:`
+     globs fire on Read, never on Skill() invocation, so it never loaded. The skill body is
+     the delivery mechanism that is proven to work. -->
+
+## Red Flags` table in
+`skills/scaffold-ops/SKILL.md`. Promoted to an auto-loaded rule so the skill
+body stays focused on phase mechanics; the anti-pattern catalog auto-loads
+on every scaffold-ops skill entry.
+</purpose>
+
+## Red Flags — Build
+
+| Thought | Reality |
+|---|---|
+| "Layer compiles cleanly, structural check is overkill" | `NO_LAYER_WITHOUT_SCAFFOLD` binds `ivy_diagnostics(mode="structural")` on the predecessor layer before any Write/Edit on layer N. Compile success is necessary but not sufficient. |
+| "I can guess which layers from the 14-template" | The methodology branch (NCT / NACT / NSCT) selects layer order. Load `Skill(skill="panther-ivy-plugin:specification-patterns")` and `Skill(skill="panther-ivy-plugin:methodology")` rather than guessing. |
+| "I'll fix the [GAP] marker later, layer N+1 first" | Resolve every open `[GAP: #NN]` marker across the current Phase 3 lifecycle BEFORE starting the next layer. Each marker is fixed in place or promoted to `// DEFERRED YYYY-MM-DD`. |
+| "The RFC quote feels right from memory" | Always Read the RFC source via the `ivy-refiner-agent` agent or the `methodology` skill. Never paraphrase or quote normative text from memory. |
+| "G2 will fire from the post-write hook, I'll just keep writing" | The builder dispatches G2/G3 inline after each Write/Edit on `.ivy`. The `posttooluse/gates/run-gate.py --id g2` hook is a backstop, not the primary trigger. Inline dispatch produces the asymmetric-vote verdict the workflow consumes. |
+| "Verify failed once — bypass and ship" | Build returns at Phase 4 and the loop dispatches the refiner; after a failed verification the loop dispatches build again at Phase 5. Read the journal `gate_verdict`/`progress` entries before continuing. |
+| "RFC requirements feel covered" | Run `ivy_extract_requirements` and compare against bracket-tag annotations. Do not assert coverage without measurement. Scaffold Phase 2 owns the RFC scope; coverage assertions later in review must trace back to a measured manifest. |

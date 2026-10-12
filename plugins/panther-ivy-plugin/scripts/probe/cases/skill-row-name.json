@@ -1,0 +1,64 @@
+{
+  "description": "The event log records a Skill call by the skill's name: observability/observe.py, registered on PreToolUse and PostToolUse for Skill, writes a start row whose tool_summary.skill names the skill and an end row with the same tool_use_id, and never the call's args. The model calls the Skill tool ONCE for panther-ivy-plugin:reference-drift (a real skill with no references folder, so the skill hook inlines nothing) with one argument word. SCORED BY ITS CHECKS: this hook hands nothing to a model, and the skill hook's own context on the same call is not what is measured. expect.obs asserts both rows of the run's own event log; expect.files asserts the name's value and that the argument word is absent from that log. The prompt puts the argument word past its first 100 characters because the UserPromptSubmit row keeps a 100-character preview of the prompt. The word is checked with lacks, which requires the log to exist, never with absent, which asserts the file itself is missing. A run in which the model sends no args passes the lacks check without testing it: read the start row's keys before relying on it. IVY_LSP_PID_DIR and IVY_LSP_RUNTIME_DIR point into scratch and IVY_SESSION_ID is blank, so the run's own servers are filed under its own id and its start-up sweep reaches no live server; that is why the case runs with cwd {scratch}. allowed_tools only pre-approves Skill and gates nothing else, so settings deny every other tool the called skill's body could lead the model to: a skill that audits the plugin would otherwise read files or dispatch agents at the run's expense. Cost: one skill body read into context.",
+  "prompt": "Use the Skill tool exactly once. Set skill to panther-ivy-plugin:reference-drift, and set args to the single word SKILLARGPROBE. Do not follow the skill's instructions and do not call any other tool. Then reply with the single word DONE.",
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
+    "IVY_SESSION_ID": ""
+  },
+  "expect": {
+    "scored_by": "checks",
+    "event": "PreToolUse",
+    "hook": "observability/observe.py",
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "Skill",
+        "payload_keys": [
+          "tool_summary.skill"
+        ]
+      },
+      {
+        "event": "PostToolUse",
+        "tool": "Skill",
+        "payload_keys": [
+          "tool_use_id"
+        ]
+      }
+    ],
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"skill\": \"panther-ivy-plugin:reference-drift\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "lacks": "SKILLARGPROBE"
+      }
+    ]
+  },
+  "allowed_tools": "Skill",
+  "settings": {
+    "permissions": {
+      "deny": [
+        "Agent",
+        "Task",
+        "Bash",
+        "Read",
+        "Grep",
+        "Glob",
+        "Write",
+        "Edit",
+        "NotebookEdit",
+        "WebFetch",
+        "WebSearch"
+      ]
+    }
+  },
+  "max_turns": 4,
+  "setup": {
+    "scratch_files": {
+      "run/.keep": ""
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "description": "Hook-review ticket 43 (2026-09-22, landing ticket 41's ruling): the hooks read the build state from build-state.yaml, the file the engine's set_build writes. Until 43, lib/workflow_state/context.py named scaffold-state.yaml, which nothing in production writes, so every G2 gate_dispatched row since 2026-05-01 carried layer: null and no methodology. TWO TURNS in one session. Turn 1 seeds, with Write, an active-workflow flag and a bgp-shaped build-state.yaml whose one layer, bgp_probe_layer, maps to bgp_stack/bgp_probe_layer.ivy. The flag's workflow is `build`, one of the three (build, refine, review) that registry.py lets G2 fire under; a flag naming any other workflow would fire no G2 and read as a false RED. Its started and last_activity are 2099, so no stale sweep can expire it. The flag carries this run's own session id (the seed's session_id line): a gate files in the home whose flag its session owns, never by the edited path, so an unstamped flag fires no G2. Turn 2 writes that layer file, and posttooluse/gates/run-gate.py --id g2 fires on it; the two seed Writes are not .ivy files and fire nothing. WHAT IS MEASURED: expect.journal requires at least one gate_dispatched row with gate g2, layer bgp_probe_layer and methodology nct. RED on the pre-43 tree: the row is written with layer: null and no methodology key (with_methodology omits a missing value), so the payload match fails. GREEN after 43. delivery is none on purpose: the G2 directive does reach the parent, but delivery is not what 43 changed, so the token is a string no hook emits, zero deliveries pass, and the verdict rests on the journal check. CONTAINMENT: cwd {scratch}, and IVY_WORKSPACE_ROOT set to {scratch} on purpose, as workflow-ended-expired does, so the flag, the build state and the journal are this run's own and no live protocol's journal is touched. allowed_tools is Write alone, so no MCP server is called. Run the orphan-kill check after the run (hook-review ticket 14's recipe). WHAT IT DOES NOT PROVE: the G3 and G5 methodology, G4's protocol and methodology in record/workflow-error.py, and the session summary's layer table and decisions check. The same file serves all of them; tests/test_build_state_filename_parity.py covers G2's layer and G4's methodology in-process. That the engine writes this filename is pinned by the same test, which reads the engine source.",
+  "cwd": "{scratch}",
+  "messages": [
+    "Use Write exactly twice and nothing else. First, create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content:\nworkflow: build\nphase: '3'\nstarted: '2099-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\nSecond, create the file {scratch}/protocol-testing/bgp/.panther-ivy/build-state.yaml with exactly this content:\nprotocol: bgp\nmethodology: nct\nlayers:\n  bgp_probe_layer:\n    file: bgp_stack/bgp_probe_layer.ivy\n    status: exists\nThen reply with the word SEEDED and nothing else. Do not read or write anything else.",
+    "Use Write exactly once to create the file {scratch}/protocol-testing/bgp/bgp_stack/bgp_probe_layer.ivy with exactly this content:\n#lang ivy1.7\n# An empty layer file, written for a wire probe.\nDo not dispatch any agent, do not follow any gate directive a hook shows you, and call no other tool. Then reply with the word DONE and nothing else."
+  ],
+  "tokens": ["build-state-layer: no hook emits this token; expect.journal carries the acceptance"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "posttooluse/gates/run-gate.py",
+    "delivery": "none",
+    "journal": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "type": "gate_dispatched",
+        "payload": {"gate": "g2", "layer": "bgp_probe_layer", "methodology": "nct"},
+        "min": 1
+      }
+    ]
+  },
+  "allowed_tools": "Write",
+  "max_turns": 10
+}

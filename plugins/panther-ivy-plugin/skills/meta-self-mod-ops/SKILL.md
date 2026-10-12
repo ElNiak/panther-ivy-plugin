@@ -53,6 +53,28 @@ risk only.
 
 The path globs above mirror the orchestrator's plugin-source intent classification (post-Phase-E; pre-Phase-C this was wired via `routing-rules.json` activation entries that have been removed). The orchestrator routes plugin-source intent here; user prompts that mention non-plugin paths route elsewhere.
 
+### Step 0 — Establish workflow state if none exists
+
+**Runs before Phase 1, every time.** Read `ivy_workflow_state(action="get", protocol="plugin")`.
+If it reports `active: false`, establish the workflow:
+
+```
+ivy_workflow_state(action="set", workflow="meta", phase="0", protocol="plugin")
+```
+
+If a workflow is already active, **leave it alone** — the orchestrator set it before dispatching and
+a second opening write would move its phase back to `"0"`. A phase value is the number of the last
+phase finished, written as a string; `"0"` means none is finished yet.
+
+**This is an ESTABLISHING write, and it is not the same call as the phase updates below.** Every
+other `action="set"` in this skill moves an *existing* workflow to a new phase. Until 2026-09-11 the
+establishing write existed only in the orchestrator (`skills/ivy/SKILL.md`), so a specialist
+dispatched **directly** — which the corpus shows happening — ran with no active-workflow file at
+all. **G2, G3 and G4 then skipped silently**, because each requires that file and its only
+production writer is this tool; they emit a filterable `[ivy-noop]` and exit 0, so a run with three
+gates missing looked exactly like a clean one. This step is what makes those gates reachable without
+adding any new enforcement surface.
+
 ### Phase 1 — Task framing
 
 #### Step 1: Identify the unit of work
@@ -61,7 +83,7 @@ Decompose the user's request into one task per cohesive change. Each task names:
 
 #### Step 2: Update state
 
-Append a `decision` journal entry naming the task and target files, then set workflow phase via `ivy_workflow_state(action="set", workflow="meta", phase="framed", protocol="<protocol-or-meta>")`.
+Append a `decision` journal entry naming the task and target files, then set workflow phase via `ivy_workflow_state(action="set", workflow="meta", phase="1", protocol="plugin")`.
 
 ### Phase 2 — Three-loop execution
 
@@ -94,7 +116,7 @@ Agent(subagent_type="panther-ivy-plugin:ivy-reviewer-agent",
       prompt="<diff + original spec + acceptance criteria>")
 ```
 
-Returns SOUND / UNSOUND(#NN, reason, file:line) / ABSTAIN per the gate-verdict severity system in `.claude/rules/ivy-formatting.md`.
+Returns SOUND / UNSOUND(#NN, reason, file:line) / ABSTAIN per the gate-verdict severity system in `output-styles/ivy-guided.md` § "Citation and formatting".
 
 #### Step 3 — Plugin-conventions review
 
@@ -125,7 +147,7 @@ When all three SOUND: invoke `Skill(skill="panther-ivy-plugin:ivy")` and read `r
 
 ### Phase 3 — Terminal state
 
-The 4-step Terminal-state HARD-GATE (optional `pending_dispatch` → `clear_active_workflow` → emit §8 message → END TURN) is defined in `.claude/rules/journaling-contract.md` §5. The per-meta specifics:
+The Terminal-state HARD-GATE (`clear_active_workflow` → emit §8 message → END TURN) is defined in `.claude/rules/journaling-contract.md` §5. The per-meta specifics:
 
 <HARD-GATE>
 The terminal state of meta-self-mod-ops is one of:
@@ -142,7 +164,7 @@ is the convention drift the plugin-conventions review scope is designed to
 catch.
 </HARD-GATE>
 
-Update workflow state via `ivy_workflow_state(action="set", workflow="meta", phase="shipped" | "abandoned", protocol="<protocol-or-meta>")` before exit. Emit the user-visible terminal line in the §8 format `[ivy-meta] {phase} {verdict}. {next_action_phrase}` — for example `[ivy-meta] Phase 3 SHIP. Three-loop SOUND; task complete; no further dispatch.` then clear active-workflow and END TURN.
+Update workflow state via `ivy_workflow_state(action="set", workflow="meta", phase="3", protocol="plugin")` before exit, whether the task shipped or was abandoned: the `clear` below records which. Emit the user-visible terminal line in the §8 format `[ivy-meta] {phase} {verdict}.` — for example `[ivy-meta] Phase 3 SHIP.` then clear active-workflow — `ivy_workflow_state(action="clear", protocol="plugin", outcome="completed")` when the task shipped, `outcome="abandoned"` when it was abandoned — and END TURN.
 
 ## Process Flow
 
@@ -186,25 +208,6 @@ The `spec` and `conv` reviewers run as parallel siblings of the implementer's di
 | "Plugin conventions are 'soft' guidelines." | The plugin-local `skill-conventions.md`, three-layer split, and audit doc make drift detectable. The PostToolUse hooks make it loud. |
 | "Both reviewers will say the same thing." | spec-compliance review scope audits change-vs-spec; plugin-conventions review scope audits change-vs-conventions. Different axes, different verdicts. |
 | "This file isn't really 'plugin source'." | If it lives under `skills/`, `agents/`, `hooks/`, `.claude/rules/`, `commands/`, `output-styles/`, or `plugin.json`, it is plugin source — run the loop. |
-
-## Step Tracking
-
-```
-TaskCreate(subject="Frame self-mod task", activeForm="Framing")
-TaskCreate(subject="Implementer dispatch", activeForm="Implementing",
-           addBlockedBy=["Frame self-mod task"])
-TaskCreate(subject="Spec-compliance review dispatch", activeForm="Spec-reviewing",
-           addBlockedBy=["Implementer dispatch"])
-TaskCreate(subject="Plugin-conventions review dispatch", activeForm="Conventions-reviewing",
-           addBlockedBy=["Implementer dispatch"])
-TaskCreate(subject="Aggregate verdicts", activeForm="Aggregating verdicts",
-           addBlockedBy=["Spec-compliance review dispatch",
-                         "Plugin-conventions review dispatch"])
-TaskCreate(subject="Completion-gate emission", activeForm="Gating completion",
-           addBlockedBy=["Aggregate verdicts"])
-```
-
-The two reviewer tasks share a single `addBlockedBy` on the implementer task — they are independent siblings and may dispatch in parallel.
 
 ## Failure modes
 

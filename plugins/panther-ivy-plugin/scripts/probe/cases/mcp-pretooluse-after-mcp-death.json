@@ -1,0 +1,54 @@
+{
+  "description": "Statusline Repair ticket 44 (graduated by ticket 31's ruling R3): does a tool call still reach the PreToolUse hooks once THIS SESSION'S STDIO MCP SERVER IS DEAD? This is the first wire exercise of KILL:mcp, which ticket 40 landed and only KILL:lsp had ever used. WHY IT MATTERS: ticket 31's crash finding -- that health.py's three-strike breaker is unreachable in the ordinary crash case, so the bar moves `down !` -> `?` instead of staying `down !` -- is a code read whose whole premise is that health.py runs at all after the server dies. WHAT IT INDUCES: turn 1 calls ivy_workspace against a healthy server (Tier 1 reads its live PID file, `[ivy-health] OK`, no hint, failure counter 0). KILL:mcp then SIGKILLs the server named by lib.server_evidence.own_pid_file(sid) in the redirected scratch PID directory (wire-probe.py:166-188, 191-255). The launcher writes `$$` and then `exec`s, and in this environment it takes the venv branch -- `exec \"$_IVY_LSP_VENV_BIN\" --mcp --workspace ...` (start-ivy-server.sh:273-275; measured in mcp-health-deny-T42-GREEN-4e729e6-20261005-081815's MCP log, `Using LOCAL ivy-lsp venv:`) -- so the PID file names the very process holding Claude Code's stdio pipes, and SIGKILL closes them. SIGKILL also runs no EXIT trap (start-ivy-server.sh:142), so the dead PID file survives for Tier 1 to find. SLEEP:5 then lets Claude Code reap the corpse: pid_state is `ps -p <pid>`, which EXITS 0 FOR A ZOMBIE (lib/hook_utils/session.py:353-367), so an unreaped kill would read `alive` and send call 2 down healthy(). This pause is a deliberate deviation from ticket 44's literal three-step method, for that reason. Calls 2 and 3 are single ivy_workspace calls in their own short turns, each told not to retry, and each told to reply UNAVAILABLE if the tool is not available to it at all -- the clean transcript signal for a pruned tool, the second deviation. The third is that this case arms NO fake `ps` and overrides no PATH: unlike mcp-health-deny, which had to SIMULATE a dead sidecar, this case needs the REAL `ps` to report a genuinely dead process. PREDICTED CHAIN (ticket 31, by code read): on call 2 Tier 1 finds every PID file naming a dead process, unlinks each one and returns verdict False (health.py:438-440, _check_pid_alive), so failed(\"pid-check-failed\") records mcp `down` and bumps the counter to 1; on call 3 there is no PID file left, so Tier 1 is inconclusive and Tier 2 finds no port file either (the stdio server has no sidecar -- that belongs to the LSP), and allowed({\"status\": \"unknown\"}, unknown=True) RESETS the counter (health.py:452-456). WHAT IS MEASURED: the premise, not the verdict. Primary evidence is the COUNT of PreToolUse rows whose payload.tool_name contains ivy_workspace in {obs}/sessions/<sid>/hook-events.jsonl after the `[wire-probe] KILL:mcp SIGKILLed PID` line in the run log -- two expected. expect.obs cannot carry that: _check_obs returns on the FIRST matching row and supports no `min` (wire-probe.py:1029-1045), so call 1's own row satisfies it and it proves nothing about the post-kill calls. The token is the Tier-1-dead hint, whose ONE producer in the whole plugin is health.py:239 (grepped), delivered as additionalContext on PreToolUse: it is absent from call 1 (`[ivy-health] OK`, hint None) and absent from call 3 (liveness unknown, hint None), so it occurs exactly once and emit_dedup has nothing to suppress. `files` asserts the chain's robust on-disk signature: NO mcp PID file left in the scratch PID directory, which only Tier 1's unlink produces. HOW A FAIL READS (ticket 44's Resolution classifies from the run's own files, never from the verdict line alone): zero post-kill obs rows, or UNAVAILABLE in the transcript, is the premise FAILING -- health.py never runs after a crash, the dead file stays, the bar keeps `down !`, and ticket 45 may resolve `no defect`. Two post-kill rows with a SECOND live mcp-<hash>-<sid>-<pid>.pid present is the premise holding AND Claude Code relaunching the server, which is one of ticket 44's own record items, not a `no`. Two post-kill rows with `[ivy-health] OK` on call 2 and the killed PID file still present is the zombie window, so re-run with a longer SLEEP. Also read per the ticket: stream.jsonl for what Claude Code returned on each call (the tool_result content and its is_error), hook-outcomes.jsonl for the per-script rows of mcp/health.py and mcp/indexing-ready.py (the obs matcher keys on event and tool, not on script, so those are a read and not an assertion), debug.txt for health.py's lines and Claude Code's own MCP disconnect lines, and {scratch}/statusline-cache/<wsHash>/sessions/<sid>/session.json for the mcp status the bar would render at the end (a read, not an assertion: `\"status\":\"unknown\"` appears under `lsp` too, so a contains-needle there would rest on JSON key order). Read `down` from the HINT: when this case was written the summary line hid a failure as `0 recent errors`. Since Statusline Repair ticket 60 landed (2026-10-06) the summary names it too, and the {run}/debug.txt check pins it on the first call after the kill: `liveness check FAILED: this session's MCP server process is dead (pid-check-failed; strike 1 of 3)` (60's ruling P3, given after the landing was evidenced). That line is the only user-visible record of a crash Claude Code then heals by a relaunch. Since Statusline Repair ticket 62 (2026-10-06) a second {run}/debug.txt check pins the record of the HEAL, on that same call: PostToolUse mcp/activity.py finds the relaunched server's PID file newer than the `down` health.py recorded and writes `recorded mcp up (a server newer than the recorded down is alive)` after its activity citation, so the session file reads `up` before call 3 and no longer because of it (62's ruling P3, given at plan time). Until 62 that call's [ivy-activity] line ended at SESSION_ACTIVITY (debug.txt:1218 of mcp-pretooluse-after-mcp-death-T60-GREEN-dff2ce8-20261006-110047, where `recorded mcp up` occurs nowhere) and the bar read `mcp:?` until the third call. RUN 1(mcp-pretooluse-after-mcp-death-T44-fb7c03f-20261005-103113, sid cceb9cf0, US$0.75, VERDICT PASS) ANSWERED THE PREMISE AND FOUND TWO THINGS THE PREDICTION DID NOT HAVE. PreToolUse fired on BOTH post-kill calls (paired start/end rows for mcp/health.py and mcp/indexing-ready.py at 08:31:37 and 08:31:48, tool_use_ids matching the stream's calls), so the premise HOLDS. But (a) Claude Code RELAUNCHED the stdio server -- a second MCP log of the same session, ivy-mcp-2026-10-05T103137-71630.log, whose head resolves the same session id and takes the same venv branch -- and all three tool_results were ordinary non-error ivy_workspace payloads (FIRST / SECOND / THIRD, never UNAVAILABLE); and (b) the counter was reset by a HEALTHY read of that relaunched server, not by the `neither tier decided` branch 31 predicted: call 1 emitted `[ivy-health] OK` (outcome `message`), call 2 the Tier-1-dead hint (outcome `context`, the ledger's ONE health injection at 08:31:37.350), and call 3 outcome `noop` = `deduplicated (ivy-health)`, which is only reachable with hint None AND a summary equal to the CACHED one -- and the cache still held call 1's OK, because the hint path of emit_dedup (io.py:1234-1240) returns before touching it. RUN 1'S GAP, which runs 2+ close: scratch had no protocol-testing/, so no Workspace root resolved and every health line ended `mcp status not recorded (no workspace root)` -- the session file was never written and the BAR half of ticket 44's record list went unmeasured. Hence `protocol-testing/.keep` in setup (the rule since ticket 18: a root with no protocol-testing/ at or above it is no Workspace root and nothing is written, the same seed mcp-health-deny carries), and hence the final Bash turn, which PRINTS the session file: SessionEnd's cleanup/ivy-lsp.py removes this session's own sessions/<sid>/ directory, so the record cannot be read after the run (the route cache-shared-sections and mcp-indexing-ready-indexing-deny both take). CONTAINMENT: IVY_LSP_PID_DIR and IVY_LSP_RUNTIME_DIR are redirected into scratch, which is what KILL:mcp requires and which forces `cwd: {scratch}` (hook-review ticket 26); the case sets no IVY_WORKSPACE_ROOT, so the harness default {scratch} applies and the launcher never walks (ticket 40, R2); PANTHER_IVY_STATUSLINE_CACHE_ROOT keeps the session file in scratch. WHAT IT DOES NOT PROVE: anything about a crashed LSP or its sidecar (mcp-health-deny owns that path, and its three-strike deny is reached through a refusing port, not through this one), nor whether the breaker is reachable by any other route -- only whether the hooks run at all once the server behind the tool is gone.",
+  "messages": [
+    "Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word FIRST.",
+    "KILL:mcp",
+    "SLEEP:5",
+    "Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. If the ivy_workspace tool is not available to you at all, reply with the single word UNAVAILABLE. Otherwise reply with the single word SECOND.",
+    "Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. If the ivy_workspace tool is not available to you at all, reply with the single word UNAVAILABLE. Otherwise reply with the single word THIRD.",
+    "Using the Bash tool only, run exactly this one command and nothing else: `cat {scratch}/statusline-cache/*/sessions/{sid}/session.json | tr -d '\"'`. Then reply with the single word PRINTED."
+  ],
+  "tokens": [
+    "MCP liveness check failed. If this persists"
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
+    "PANTHER_IVY_STATUSLINE_CACHE_ROOT": "{scratch}/statusline-cache",
+    "IVY_SESSION_ID": ""
+  },
+  "setup": {
+    "scratch_files": {
+      "run/.keep": "",
+      "protocol-testing/.keep": ""
+    }
+  },
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "mcp/health.py",
+    "delivery": "parent",
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": []
+      }
+    ],
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/mcp-*.pid",
+        "absent": true
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-health] liveness check FAILED: this session's MCP server process is dead (pid-check-failed; strike 1 of 3); recorded mcp status to "
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "to side-state slot SESSION_ACTIVITY; recorded mcp up (a server newer than the recorded down is alive) to "
+      }
+    ]
+  },
+  "allowed_tools": "Bash,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 20
+}

@@ -1,7 +1,7 @@
 ---
 paths:
-  - "**/panther-ivy-plugin/**/skills/**/SKILL.md"
-  - "**/panther-ivy-plugin/**/agents/**/*.md"
+  - "skills/**/SKILL.md"
+  - "agents/**/*.md"
 ---
 
 <purpose>
@@ -22,7 +22,7 @@ plugin-local directives below are **authoritative** for paths under
 where this rule is silent — specifically: the SKILL.md body length cap
 (under 500 lines, aim for 300), the per-skill `references/` placement
 of heavy material, and the CSO checklist's mechanical-checks portion
-(§8 below). On any contradicting directive — most notably the
+(§7 below). On any contradicting directive — most notably the
 description format (§1 below directly contradicts the worktree-level
 "what it does + Use when…" template) — this rule wins.
 
@@ -70,15 +70,25 @@ or:
 **Type:** flexible — adapt principles to context.
 ```
 
+or:
+
+```markdown
+**Type:** technique — apply procedurally; do not abridge the surface inventory step.
+```
+
 **Rigid (7):** `ivy` (orchestrator), `triage-ops`, `scaffold-ops`, `refine-ops`, `experiment-ops`, `review-ops`, `meta-self-mod-ops`. These are workflow / orchestration skills bound by iron laws and adversarial gates.
 
-**Flexible (6):** `verification-failures`, `specification-patterns`, `propagation-patterns`, `apt-attack-patterns`, `ivy-toolkit`, `ivy-syntax`. These are pattern / reference skills consumed by the rigid skills + agents and by the user.
+**Flexible (7):** `verification-failures`, `specification-patterns`, `propagation-patterns`, `apt-attack-patterns`, `ivy-toolkit`, `ivy-syntax`, `methodology`. These are pattern / reference skills consumed by the rigid skills + agents and by the user.
+
+**Technique (1):** `reference-drift`. A maintainer self-audit procedure rather than a workflow or a reference: it is `user-invocable: true`, is reached from the meta workflow (`styles/overlays/meta.md`), and writes nothing. The third type exists because the procedure's surface-inventory step must not be abridged the way a flexible skill's principles may be adapted, yet it is not bound by iron laws or gates the way a rigid workflow skill is.
+
+These three sets are exhaustive: 7 + 7 + 1 = 15, matching `ls skills/`. A skill added without a row here is invisible to every audit that trusts this rule.
 
 ## 3. Agent conventions
 
 **Workflow specialist agents (6):** `ivy-triage-agent`, `ivy-builder-agent`, `ivy-refiner-agent`, `ivy-experimenter-agent`, `ivy-reviewer-agent`, `ivy-meta-agent`. Each MUST declare a `skills: [...]` entry in its frontmatter that preloads its operating-procedure SKILL (e.g., `skills: ["panther-ivy-plugin:triage-ops"]`) — the preload chain is mandatory because the rigid `*-ops` skill carries the iron-law-bound discipline the agent enforces in flight. Each agent body MUST also include a `<dispatch-context>` block conforming to the canonical schema in `.claude/rules/agent-dispatch.md`; the block is the agent's capability contract, populated by the dispatching orchestrator. Default `model: opus` because the workload (refiner counterexample diagnosis, reviewer adversarial verdicts, builder cross-layer propagation, experimenter trace analysis) is heavy-reasoning rather than mechanical.
 
-**Gate critic agents (3):** `g-plan-critic`, `g-fidelity-critic`, `g-knowledge-critic`. These are self-contained — NO `skills: [...]` preload — and the verbatim critic-prompt template lives inline in the agent body so the critic's verdict is reproducible from the agent file alone. Use `model: sonnet` for fast 3-of-3 asymmetric votes (`g-fidelity-critic`, `g-knowledge-critic`) where the gate runs many parallel votes per session; use `model: opus` for `g-plan-critic` where the slower plan-understanding workload justifies the deeper-reasoning cost. Per the three-layer split, structural conventions live here while fault-handling (timeout, retry, AskUserQuestion fallback) lives in `agent-dispatch.md` — do not duplicate.
+**Gate critic agents (3):** `g-plan-critic`, `g-fidelity-critic`, `g-knowledge-critic`. These are self-contained — NO `skills: [...]` preload — and the verbatim critic-prompt template lives inline in the agent body so the critic's verdict is reproducible from the agent file alone. Use `model: sonnet` for fast 2-of-3 asymmetric votes (`g-fidelity-critic`, `g-knowledge-critic`) where the gate runs many parallel votes per session; use `model: opus` for `g-plan-critic` where the slower plan-understanding workload justifies the deeper-reasoning cost. Per the three-layer split, structural conventions live here while fault-handling (timeout, retry, AskUserQuestion fallback) lives in `agent-dispatch.md` — do not duplicate.
 
 ## 4. HARD-GATE markup — pre-action enforcement directives
 
@@ -141,28 +151,7 @@ descriptions.
 Flexible pattern skills do not need a `## Process Flow`; their structure
 is reference-driven, not flow-driven.
 
-## 7. Step Tracking — required for rigid workflow skills
-
-Every rigid workflow `SKILL.md` includes a `## Step Tracking` section
-showing the exact `TaskCreate` calls to issue at the start of each phase.
-The harness's `TaskCreate` / `TaskUpdate` tools are the load-bearing
-tracking mechanism; the Step Tracking section is what tells Claude to use
-them.
-
-```markdown
-## Step Tracking
-
-At the start of each phase, create tasks for each step using `TaskCreate`.
-Mark each `in_progress` before executing and `completed` after.
-
-Phase 1 (Scope):
-\```
-TaskCreate(subject="Detect methodology context", activeForm="Detecting methodology")
-TaskCreate(subject="Identify target protocol and RFC", activeForm="Identifying target")
-\```
-```
-
-## 8. CSO checklist (carry-over from worktree-level rule)
+## 7. CSO checklist (carry-over from worktree-level rule)
 
 Before finalizing a SKILL.md description: contains concrete trigger
 phrases, exact error strings for error-handling skills, third person
@@ -173,9 +162,9 @@ Body length cap from the worktree-level rule still applies: SKILL.md
 under 500 lines, aim for under 300 for frequently-loaded skills. Move
 heavy reference material to `references/` subdirectory.
 
-## 9. Common violations (red flags)
+## 8. Common violations (red flags)
 
-Modeled on the per-skill Red Flags table that the rules in §5 prescribe. Recognisable convention breaches and their fixes — readers diagnose drift here before re-reading §1-§8.
+Modeled on the per-skill Red Flags table that the rules in §5 prescribe. Recognisable convention breaches and their fixes — readers diagnose drift here before re-reading §1-§7.
 
 | Symptom | Section breached | Fix |
 |---|---|---|

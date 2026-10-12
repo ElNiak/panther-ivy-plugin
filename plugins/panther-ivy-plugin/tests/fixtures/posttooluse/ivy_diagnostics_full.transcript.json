@@ -1,0 +1,17 @@
+{
+  "session_id": "135acf24-0000-0000-0000-000000000000",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_diagnostics",
+  "tool_input": {
+    "file": "protocol-testing/bgp/bgp_stack/bgp_connection.ivy",
+    "mode": "full"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "## Diagnostics (full mode)\n**File**: `bgp_connection.ivy`\n**Found**: 1 error, 2 warnings\n\n### Issues (1)\n- [X] `bgp_connection.ivy:42` unresolved symbol: hold_time"
+    }
+  ],
+  "_provenance": "ivy-lsp formatters, 2026-09-04",
+  "_provenance_note": "Produced by running ivy-lsp's real format_tool_result on a successful ivy_diagnostics result dict (IVY_LSP_NO_CONTEXT_BANNER=1). Success results are NOT routed to format_error, so this is the shape the wire actually carries for ivy_diagnostics."
+}

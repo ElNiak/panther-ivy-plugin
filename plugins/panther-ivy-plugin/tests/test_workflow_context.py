@@ -50,19 +50,33 @@ class TestWorkflowContextCurrent:
         assert mod.WorkflowContext.current() is None
 
     def test_returns_populated_context(self, monkeypatch, tmp_path):
+        from lib.hook_utils import drain_warnings
+
         protocol_dir = tmp_path / "protocol-testing" / "bgp"
         protocol_dir.mkdir(parents=True)
         monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         mod = _import_module()
-        mod.set_active_workflow(str(protocol_dir), "scaffold", "modeling")
+        mod.set_active_workflow(str(protocol_dir), "build", "modeling")
         ctx = mod.WorkflowContext.current(protocol="bgp")
         assert ctx is not None
         assert ctx.protocol_dir == str(protocol_dir)
-        assert ctx.workflow == "scaffold"
+        assert ctx.workflow == "build"
         assert ctx.phase == "modeling"
         assert ctx.started is not None  # Set by set_active_workflow
-        # post-refactor: WorkflowContext exposes only 3 state fields + protocol_dir
+        # Regression guard: last_activity is written by set_active_workflow
+        # (active.py) and must survive WorkflowContext's field filter. If
+        # _WORKFLOW_CONTEXT_FIELDS and the dataclass field ever drift apart
+        # again, this either goes back to None (frozenset missing the key,
+        # so it's filtered out before construction) or the whole call raises
+        # TypeError (dataclass missing the key, so **filtered passes an
+        # argument the constructor doesn't accept).
+        assert ctx.last_activity is not None
+        assert drain_warnings() == [], (
+            "a real active-workflow file must not trip the 'dropped unknown "
+            "fields' warning for a field the schema itself writes"
+        )
+        # post-refactor: WorkflowContext exposes only 4 state fields + protocol_dir
         assert not hasattr(ctx, "invocation_depth")
         assert not hasattr(ctx, "caller")
 
@@ -82,7 +96,7 @@ class TestWorkflowContextCurrent:
                     "workflow": "refine",
                     "phase": "exec",
                     "invocation_depth": 2,
-                    "caller": "scaffold",
+                    "caller": "build",
                     "rogue_field": "should-be-dropped",
                     "another_new_key": 42,
                 },

@@ -1,0 +1,33 @@
+{
+  "description": "Journal map ticket 13 (2026-09-21): the Stop hook's journal row is named for what it is. `record/session-end.py` wrote `session_end` on EVERY turn end while a workflow was active (306 rows across the journals; bgp 29 against 11 starts) and never meant 'the session ended' -- the observability stream has seen ONE `SessionEnd` hook event in 13 sessions. The script is now `record/turn-end.py` and the row is `turn_end`, with the same closed `reason` (`clean_stop` / `stale_workflow`). TWO-PHASE, `seed.fork: false`: the seed turn writes an OWNED flag (`session_id: {sid}`, and a far-future `last_activity` so it is not stale) under IVY_WORKSPACE_ROOT={scratch}; phase 2 is a plain `--resume`, so the flag is this session's own, `cleanup/stale-workflow.py` takes its defer branch at SessionStart, and `WorkflowContext.current(session_id=...)` resolves the protocol dir from the flag's stamp when Stop fires. The one `ivy_workspace(action=\"get\")` call is what flips the session-activity flag (`mcp/activity.py`) that the Stop hook gates on -- without it the hook emits `[ivy-noop] no ivy activity` and writes nothing. This is the first probe case on the Stop event. WHAT IS MEASURED: the hook's systemMessage names the new row (delivery `none` -- a Stop hook's output is user-facing only), and the run's journal holds a `type: turn_end` row with `reason: clean_stop` and NO `type: session_end`. WHAT IT DOES NOT PROVE: the read-side alias (tests/test_journal_integrity.py and ivy-lsp's test_mcp_journal_payload_validation.py), or that a chained Stop is guarded (test_record_turn_end.py).",
+  "seed": {
+    "fork": false,
+    "prompt": "Use Write exactly once to create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content and nothing else:\nworkflow: refine\nphase: compile\nstarted: '2099-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\nThen reply with the word SEEDED and nothing else. Do not read or write anything else."
+  },
+  "prompt": "Call the ivy_workspace tool once with action set to get. Do not call any other tool. Then reply with the single word RECORDED.",
+  "tokens": ["turn_end appended"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "Stop",
+    "hook": "record/turn-end.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "contains": "type: turn_end"
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "contains": "reason: clean_stop"
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "lacks": "type: session_end"
+      }
+    ]
+  },
+  "allowed_tools": "Write,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 8
+}

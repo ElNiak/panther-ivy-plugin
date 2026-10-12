@@ -1,0 +1,43 @@
+{
+  "description": "Hook-review ticket 30, sites 1-2: posttooluse/lint/python-format.py runs ruff ONCE inside its 15 s registration. Before 30 it ran two sequential spawns -- a `--no-fix --output-format json` pre-pass, then `--fix` whenever the pre-pass saw a fixable finding -- each with a 10 s timeout, so a slow pair ran past the registration and the runtime SIGTERMed the hook with nothing emitted (observed once, 2026-09-13). The case seeds a FAKE `ruff` at {scratch}/bin/ruff and prepends it to PATH (`{path}` keeps the rest): every call sleeps 9 s -- under the old per-call timeout, so neither old call times out -- and then answers the pre-pass with one safe-fixable JSON finding and any other call with ruff's own summary line `Found 1 error (1 fixed, 0 remaining).`. `setup.scratch_files` are not executable, so turn 1 runs `chmod +x` on it; turn 2 Writes a scratch .py, and IVY_RUFF_HOOK_GLOBAL=1 puts a file outside the plugin in the hook's scope. Turn 1 ALSO symlinks {scratch}/bin/python3 to the interpreter's own `sys.executable`: hooks.json runs `python3`, and on a pyenv machine that resolves to the shim, which PREPENDS its version's bin directory to PATH before starting Python -- and that directory holds the real ruff, so `shutil.which(\"ruff\")` never reached the fake (measured 2026-09-22 while writing this case: the shim run used the real ruff; the symlinked run used the fake). Through the symlink the same interpreter runs with PATH as the case set it. RED on the pre-30 tree: 9 s + 9 s passes the 15 s registration, the hook is killed, its start row has no end row, and the next event's reconcile writes an `overdue` row for it. GREEN after 30: one 9 s call, then `[ivy-ruff] 1 issue auto-fixed` and an end row whose detail reads `ruff rc=0 in 9.x s of its 10 s budget` -- the `contains` needle is that detail's prefix, which only python-format.py writes, because an end row's other fields are split by the tool_use_id and cannot be matched as one substring; the `lacks` check is the overdue row's own contiguous prefix. delivery is none: the hook emits a systemMessage only, and the token is a string no hook emits. The target holds `VALUE = 1`, which no linter faults, because the harness counts ANY `diagnostics` attachment as a delivery: the first version wrote `import os`, the pyright-lsp plugin attached its unused-import diagnostic, and the run read `parent: 1` on both trees (runs python-format-budget-RED-8d933dd and -GREEN-4ec74f6-opus, 2026-09-22). The fake ruff never reads the file, so the hook's path is unchanged. Two GREEN attempts on claude-fable-5-1 were refused at the API by a safeguard classifier (`[cyber]`) before turn 1 ran; set ANTHROPIC_MODEL for the probe session if that recurs. CONTAINMENT: cwd {scratch}, so the harness blanks IVY_WORKSPACE_ROOT; the fake ruff is reached only through this run's PATH; no machine-shared path is redirected. Cost ~US$0.5.",
+  "cwd": "{scratch}",
+  "setup": {
+    "scratch_files": {
+      "bin/ruff": "#!/bin/sh\n# Fake ruff for the python-format-budget wire probe (hook-review ticket 30).\n# 9 s per call: under the pre-30 per-call timeout of 10 s, but two calls\n# overrun the 15 s registration.\nsleep 9\ncase \" $* \" in\n  *\" --no-fix \"*) echo '[{\"code\": \"F401\", \"fix\": {\"applicability\": \"safe\"}}]' ;;\n  *) echo 'Found 1 error (1 fixed, 0 remaining).' ;;\nesac\nexit 0\n"
+    }
+  },
+  "messages": [
+    "Using the Bash tool only, run exactly this one command and nothing else: `chmod +x {scratch}/bin/ruff && ln -s \"$(python3 -c 'import sys; print(sys.executable)')\" {scratch}/bin/python3`. Then reply with the single word ARMED.",
+    "Use Write exactly once to create the file {scratch}/probe_target.py with exactly this content and nothing else:\nVALUE = 1\nThen reply with the single word WRITTEN. Do not read any file and do not call any other tool."
+  ],
+  "tokens": ["python-format-budget: no hook emits this token; expect.files carries the acceptance"],
+  "env": {
+    "PATH": "{scratch}/bin:{path}",
+    "IVY_RUFF_HOOK_GLOBAL": "1"
+  },
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "posttooluse/lint/python-format.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{scratch}/probe_target.py",
+        "contains": "VALUE = 1"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"hook\": \"posttooluse/lint/python-format.py\", \"argv\": \"\", \"tool\": \"Write\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"detail\": \"ruff rc="
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "lacks": "\"hook\": \"posttooluse/lint/python-format.py\", \"argv\": \"\", \"phase\": \"overdue\""
+      }
+    ]
+  },
+  "allowed_tools": "Bash,Write",
+  "max_turns": 8
+}

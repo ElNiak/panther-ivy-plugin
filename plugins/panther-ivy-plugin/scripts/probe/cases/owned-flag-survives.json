@@ -1,0 +1,37 @@
+{
+  "description": "Ticket 18: a session must not delete its OWN active-workflow flag. `cleanup/stale-workflow.py` unlinked any >2h flag with no ownership check, and a `--resume` REUSES the session id -- so a session resuming its own work past the window had its own flag deleted by its own hook and cold-started instead of warm-resuming. Measured before ruling: 20 of 23 multi-SessionStart sessions span more than 2h, one by 69.8h; but the clear's 23 real firings are 22/23 unattributable because journal events carry no session_id, so the hazard was reachable-but-unobserved and this case is the first time it exists anywhere on record. TWO-PHASE, AND DELIBERATELY NOT A FORK: `seed.fork: false` makes phase 2 a plain `--resume`, which keeps the id, so `{sid}` and `{seed_sid}` are the SAME session -- that identity IS the condition under test, and a forking seed (ticket 16's default) would test the opposite. IVY_WORKSPACE_ROOT is redirected at this run's scratch so the seeded flag is never written into the live checkout and no protocol's real journal is touched. The seed turn writes the flag with a 2020 `last_activity` (unambiguously past the window) and stamps `session_id` with the seed session's own id, which the phase-2 session then IS. ACCEPTANCE IS THE FOUR CHECKS TOGETHER, and the journal pair is the load-bearing half: 'the flag survived' is indistinguishable from 'the hook never ran' on its own -- the same ambiguity ticket 14's case had to close for the compaction sweep. The injection ledger cannot settle it here, because the keep path emits `emit_noop`, which is systemMessage-only and therefore ledgers nothing. The JOURNAL can: the defer branch appends `session_start`, so `contains: type: session_start` proves the hook ran, and `lacks: stale_cleared` proves it took the defer branch rather than the clear. Together they say 'ran, saw a stale flag, declined it because it was ours' -- which is the ruling. WHAT THIS DOES NOT PROVE: that a FOREIGN stale flag is still cleared. That is the half section 10.5 cares about and it is unchanged code, covered by tests/test_cleanup_stale_workflow.py::TestOwnershipEndToEnd::test_another_sessions_stale_flag_is_still_cleared; a probe for it would need a second session id the harness has no reason to mint.",
+  "seed": {
+    "fork": false,
+    "prompt": "Use Write exactly once to create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content and nothing else:\nworkflow: refine\nphase: compile\nstarted: '2020-01-01T00:00:00+00:00'\nlast_activity: '2020-01-01T00:00:00+00:00'\nsession_id: {sid}\nThen reply with the word SEEDED and nothing else. Do not read or write anything else."
+  },
+  "prompt": "Without calling any tool at all, reply with the single word RESUMED.",
+  "tokens": ["RESUMED"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "SessionStart",
+    "hook": "cleanup/stale-workflow.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/active-workflow",
+        "contains": "workflow: refine"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"event_type\": \"SessionStart\""
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "contains": "type: session_start"
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "lacks": "stale_cleared"
+      }
+    ]
+  },
+  "allowed_tools": "Write",
+  "max_turns": 8
+}

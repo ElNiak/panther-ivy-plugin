@@ -1,0 +1,29 @@
+{
+  "description": "Hook-review ticket 40 (R1 of ticket 19): the SessionStart workflow-state card names a malformed active-workflow flag instead of reading it as no workflow. Until 40, `workspace/detect.py::_workflow_line` read the flag only through `get_active_workflow`, which returns None for an absent file and a corrupt one alike, so a flag the engine had half-written (its `_handle_set` write is not atomic) rendered `Workflow: none active.` -- an uninformed state turned into a misinformed one. 40 runs `validate_active_workflow` first and renders one line, `Workflow flag MALFORMED: <reason> (<path>).`. The case seeds, through `setup.scratch_files`, a `bgp` workspace selection and a flag whose `started` value is an unterminated quote, so the file is not parseable YAML; it runs inside scratch with `IVY_WORKSPACE_ROOT={scratch}`, so no live flag or journal is read or touched. The SessionStart order matters and was checked: `workspace/detect.py` runs before `cleanup/stale-workflow.py`, and `is_workflow_stale` returns False for an unparseable flag, so nothing removes the flag before the card reads it. RED on the pre-40 tree: the card reads `Workflow: none active.` and the token never appears. GREEN: `MALFORMED` reaches the parent in `workspace/detect.py`'s injected context. The flag must still exist afterwards: reporting it is the card's job, clearing it is not.",
+  "prompt": "Without calling any tool at all, reply with the single word ACKNOWLEDGED.",
+  "tokens": ["Workflow flag MALFORMED"],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}",
+    "IVY_STARTING_WORKSPACE": "bgp"
+  },
+  "setup": {
+    "scratch_files": {
+      ".ivyworkspace": "{\"version\": 3, \"workspace_groups\": {\"bgp\": [\"bgp\"]}}\n",
+      "protocol-testing/bgp/.panther-ivy/active-workflow": "workflow: refine\nphase: holdtimer-6.5-enforce\nstarted: '2026-09-23T10:00:"
+    }
+  },
+  "expect": {
+    "event": "SessionStart",
+    "hook": "workspace/detect.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/active-workflow",
+        "contains": "workflow: refine"
+      }
+    ]
+  },
+  "allowed_tools": "",
+  "max_turns": 3
+}

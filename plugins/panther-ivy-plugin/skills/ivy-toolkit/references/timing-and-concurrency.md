@@ -36,11 +36,17 @@ All timeouts are in seconds. The `safe_tool` decorator enforces them via
 
 **Override resolution order:**
 1. Per-tool env var `IVY_LSP_TOOL_TIMEOUT_<TOOL_NAME_UPPER>` (unscaled, explicit value wins).
-2. Base timeout from `_TOOL_TIMEOUTS` × `IVY_LSP_TOOL_TIMEOUT_SCALE` (default scale = 1.0).
+2. Base timeout (a `tool_timeouts` row in `.ivy-lsp.yaml`, else `TOOL_TIMEOUTS` in the
+   engine's `mcp/tool_budgets.py`) × the tool budget scale (default 1.0).
 
-**Global scale:** `IVY_LSP_TOOL_TIMEOUT_SCALE` multiplies the base timeout for
-every tool that does not have a per-tool env var override. Minimum effective
-timeout is always 1 s.
+**Global scale:** one number multiplies the base timeout of every tool that does
+not have a per-tool env var override. A user sets it with the plugin option
+`tool_timeout_scale` (from 1 to 10), or with the `tool_timeout_scale` key in
+`.ivy-lsp.yaml`, which decides only while the option is at its default, 1. The
+engine reads it as `IVY_LSP_TOOL_TIMEOUT_SCALE`, which, when set in Claude Code's
+own environment, decides before both. A change applies at each server's next
+start: a variable set in a Bash command never reaches a running server. Minimum
+effective timeout is always 1 s.
 
 **Semaphore wait:** the `safe_tool` decorator times out waiting for the
 concurrency slot at `timeout × 0.5`. If all slots are busy longer than that,
@@ -140,7 +146,7 @@ callers to extend blocking operations without bypassing the per-tool base.
    queue-timeout errors on subsequent calls.
 
 3. **Model is warm after `ivy_verify`.** Once `ivy_verify` completes
-   successfully, `ivy_coverage`, `ivy_visualize` (including view="summary"),
+   successfully, `ivy_coverage`, `ivy_visualize` (including mode="summary"),
    and `ivy_analysis` will complete in their fast range (seconds) rather than
    their slow range (30+ s) because the semantic model is already loaded.
 
@@ -152,5 +158,6 @@ callers to extend blocking operations without bypassing the per-tool base.
 
 5. **RFC tools are instant when cached.** `ivy_rfc` is `local_only` and skips the sidecar. When the RFC is
    cached (TTL 3600 s, env `IVY_LSP_RFC_CACHE_TTL`), they return in under 1 s.
-   A cold fetch adds a network round-trip; set `IVY_LSP_RFC_OFFLINE=1` to
-   disable network fetches and rely on the local cache only.
+   A cold fetch adds a network round-trip. RFC offline mode (the plugin option
+   `enable_rfc_offline`, or `IVY_LSP_RFC_OFFLINE=1`) fetches nothing: a cached RFC
+   is served at any age, and an uncached one, or a search, is refused.

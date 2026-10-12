@@ -13,7 +13,7 @@ The discipline is one of three canonical templates documented in
 * T2: ``[ivy-<surface>] <event> appended to journal at <path>``
 * T3: ``[ivy-<surface>] <thing>: <new> (was: <prev>)``
 
-Two exemption groups:
+Four exemption groups:
 
 * **Library modules** (``hook_utils``, ``workflow_state``,
   ``statusline_cache``, ``style_utils``) are not invoked as hooks.
@@ -21,11 +21,30 @@ Two exemption groups:
   ``lib/log_event.py``) fire on every Claude tool event;
   citing the JSONL path each time would flood the scrollback. The path
   is documented in their docstrings instead.
-* **Internal-state writers** (``mcp/indexing-ready.py``,
-  ``workspace/scope.py``) maintain ephemeral session-scratch
-  files (deny-state counter, inferred-scope tracker) that are not
-  user-facing audit data. Their existing ``systemMessage`` payloads
-  serve different purposes (scope decisions, indexing status).
+* **Internal-state writers** (``workspace/scope.py``) maintain ephemeral
+  session-scratch files (inferred-scope tracker) that are not
+  user-facing audit data. Its existing ``systemMessage`` serves a
+  different purpose (scope decisions).
+* **Claim-nothing writers** (``mcp/indexing-ready.py``) write this
+  session's ``lsp`` Session section, which the statusline renders,
+  but their lines claim no write by ruling (Statusline Repair ticket
+  12; ``output-style.md``'s ``[ivy-ready]`` row): they carry only the
+  write's ``rebuild_clause``, so the T1 template cannot apply. Their
+  lines are pinned by ``TestIndexingReady`` in
+  ``tests/test_statusline_write_outcome_hooks.py``.
+
+Import aliases are resolved (hook-review ticket 31, 2026-09-22). Until then
+a writer imported as ``from lib.statusline_cache import update_overlay_from_hook
+as _overlay_update`` was invisible to this lint, because it matched the
+*called* name against the write names and never looked at what the alias
+bound -- ``render/workflow-aware-annotation.py`` wrote the statusline overlay
+on every ``.ivy`` edit and reported an orientation hint, and nothing here
+went red. Resolving aliases exposed four further hooks the plan had not
+predicted; they are the ratchet ``_KNOWN_UNCITED_WRITERS`` below, a backlog
+snapshot with the same discipline as ``test_journal_integrity.py``'s
+subprocess-env ratchet: a listed hook that starts citing its write must be
+removed here (the test fails on a stale entry), and any hook not listed
+fails outright.
 """
 
 from __future__ import annotations
@@ -53,10 +72,16 @@ _EXEMPT_HOOKS = frozenset({
     # High-frequency event observers — would flood scrollback.
     "observe",
     "log_event",
-    # Internal-state writers — write ephemeral session scratch, not
-    # user-facing audit trails. Their systemMessages serve unrelated
-    # purposes (scope decisions, indexing readiness signals).
+    # Claim-nothing writer — writes this session's `lsp` Session section,
+    # which the bar renders, but its lines claim no write by ruling
+    # (Statusline Repair ticket 12; output-style.md's [ivy-ready] row) and
+    # carry only the write's rebuild clause, so un-exempting it would fail
+    # the T1 lint. Its lines are pinned by TestIndexingReady in
+    # test_statusline_write_outcome_hooks.py.
     "indexing-ready",
+    # Internal-state writer — writes ephemeral session scratch, not a
+    # user-facing audit trail. Its systemMessage serves an unrelated
+    # purpose (scope decisions).
     "scope",
 })
 
@@ -88,18 +113,44 @@ _TEMPLATE_PATTERNS = (
 _WRITE_ATTR_NAMES = frozenset({
     "write_text",
     "append_journal_event",
+    "append_record",  # lib.side_state: the only append-log writer (spec Q13)
     "update_from_hook",
+    "update_overlay_from_hook",  # the per-session statusline overlay
     "update_section",
     "update_sections",
     "update_sections_from_hook",
+    "update_session_section",  # the session file (Statusline Repair 19)
+    "update_session_sections",
+    "update_session_section_from_hook",
+    "update_session_sections_from_hook",
+    "mark_session_activity",  # touches the session-activity flag slot
 })
 
 _WRITE_BARE_NAMES = frozenset({
     "append_journal_event",
     "update_from_hook",
+    "update_overlay_from_hook",
     "update_section",
     "update_sections",
     "update_sections_from_hook",
+    "update_session_section",
+    "update_session_sections",
+    "update_session_section_from_hook",
+    "update_session_sections_from_hook",
+    "mark_session_activity",
+})
+
+# Hooks that write state without a T1/T2/T3 line, exposed when the lint
+# started resolving import aliases (hook-review ticket 31). Keyed by the
+# path relative to ``hooks/scripts``. A backlog snapshot, not a verdict
+# that the write is fine: each entry is owed a citation by its family. Four
+# entries when the ratchet was created; hook-review ticket 39 drained
+# ``mcp/health.py``, ``mcp/indexing-wait.py`` and
+# ``record/skill-invocation.py`` the same day. The one left calls
+# ``mark_session_activity`` on every ``.ivy`` write and reports only its
+# lint findings. The test fails on a stale entry so the set only shrinks.
+_KNOWN_UNCITED_WRITERS = frozenset({
+    "posttooluse/lint/ivy.py",
 })
 
 
@@ -133,8 +184,26 @@ def _open_arg_is_write_mode(node: ast.Call) -> bool:
     return False
 
 
+def _import_aliases(tree: ast.AST) -> dict[str, str]:
+    """Map each locally bound import name to the name it imports.
+
+    ``from lib.statusline_cache import update_overlay_from_hook as
+    _overlay_update`` binds ``_overlay_update``; a call through that name is
+    a call to ``update_overlay_from_hook`` and is matched as one. A plain
+    import maps to itself, so the lookup below never needs a fallback.
+    """
+    aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                aliases[bound] = alias.name.split(".")[-1]
+    return aliases
+
+
 def _writes_state_lines(tree: ast.AST) -> list[int]:
     """Return line numbers where the AST persists state (any write marker)."""
+    aliases = _import_aliases(tree)
     lines: list[int] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -149,9 +218,11 @@ def _writes_state_lines(tree: ast.AST) -> list[int]:
                 lines.append(node.lineno)
             elif attr == "open" and _open_arg_is_write_mode(node):
                 lines.append(node.lineno)
-        # Bare names: append_journal_event(), update_from_hook(), open(... 'w' ...)
+        # Bare names: append_journal_event(), update_from_hook(), open(... 'w' ...),
+        # resolved through the module's import aliases first.
         elif isinstance(func, ast.Name):
-            if func.id in _WRITE_BARE_NAMES:
+            name = aliases.get(func.id, func.id)
+            if name in _WRITE_BARE_NAMES:
                 lines.append(node.lineno)
             elif func.id == "open" and _open_arg_is_write_mode(node):
                 lines.append(node.lineno)
@@ -252,6 +323,7 @@ def test_writing_hooks_cite_path_in_system_message() -> None:
     systemMessage following T1/T2/T3 from output-style.md.
     """
     failures: list[str] = []
+    failing: set[str] = set()
     for path in _all_hook_scripts():
         try:
             tree = ast.parse(path.read_text())
@@ -275,12 +347,20 @@ def test_writing_hooks_cite_path_in_system_message() -> None:
         if not any(_matches_any_template(m) for m in msg_values):
             rel = path.relative_to(HOOKS_DIR)
             unique_lines = sorted(set(write_lines))
+            failing.add(rel.as_posix())
+            if rel.as_posix() in _KNOWN_UNCITED_WRITERS:
+                continue
             failures.append(
                 f"{rel}: writes state at line(s) "
                 f"{','.join(str(n) for n in unique_lines)} but no "
                 f"emit_hook_output systemMessage matches T1/T2/T3."
             )
 
+    stale = sorted(_KNOWN_UNCITED_WRITERS - failing)
+    assert not stale, (
+        "These hooks now cite their writes; remove them from "
+        f"_KNOWN_UNCITED_WRITERS so the backlog only shrinks: {stale}"
+    )
     assert not failures, (
         "Hooks failing the observability-write discipline:\n  "
         + "\n  ".join(failures)

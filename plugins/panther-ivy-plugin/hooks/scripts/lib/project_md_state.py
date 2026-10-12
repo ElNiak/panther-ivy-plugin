@@ -12,6 +12,8 @@ from typing import Any, Dict, FrozenSet
 
 import yaml
 
+from lib.workflow_state.context import _EVENT_VALUE_ENUMS
+
 _PROTOCOL_TESTING_DIR = "protocol-testing"
 _PROJECT_MD_NAME = "PROJECT.md"
 
@@ -19,9 +21,10 @@ _PROJECT_MD_NAME = "PROJECT.md"
 def resolve_protocol_dir(root: Path, protocol: str) -> Path:
     """Return the absolute path to ``<root>/protocol-testing/<protocol>/``.
 
-    Centralised so render-project-md.py, the PostToolUse hook, the
-    statusline segment, and the bootstrap migration all converge on the
-    same path. ``protocol`` is taken verbatim from the workspace state
+    Centralised so render-project-md.py, the PostToolUse hook and the
+    bootstrap migration all converge on the same path (the statusline's
+    Mode/Phase segment did too, until statusline-renderer map ticket 23
+    dropped it). ``protocol`` is taken verbatim from the workspace state
     (``active_group``) without further normalization.
     """
     return root / _PROTOCOL_TESTING_DIR / protocol
@@ -47,11 +50,33 @@ PROJECT_MD_KEYS: FrozenSet[str] = frozenset(
     }
 )
 
-VALID_MODES: FrozenSet[str] = frozenset({"scaffold", "refine", "experiment", "idle"})
-VALID_VERIFY_STATUS: FrozenSet[str] = frozenset({"SAT", "UNSAT", "NOT_RUN"})
-VALID_IUT_VERDICT: FrozenSet[str] = frozenset(
-    {"NO_VIOLATION_FOUND", "NON_COMPLIANT", "TESTER_CRASH", "IUT_CRASH"}
+# Every workflow in workflow_state.context::_KNOWN_WORKFLOWS, plus the `idle`
+# sentinel.
+#
+# A workflow missing here does not merely go unrecorded: render-project-md.py
+# rolls it to `mode: idle, phase: "0"`, and warm-resume is gated on
+# `mode != "idle"`, so an interrupted session of that workflow can never be
+# resumed. Parity is enforced by tests/test_warm_resume.py.
+VALID_MODES: FrozenSet[str] = frozenset(
+    {"build", "refine", "experiment", "review", "triage", "meta", "idle"}
 )
+# PASS/FAIL/VACUOUS/INCOMPLETE are the outcome contract's verify statuses,
+# which ivy_verify journals directly (ivy_lsp/mcp/tools/verify_journal.py).
+#
+# NOT_RUN has two roles and only one of them is legacy. As a *journal verdict*
+# it is pre-cutover: it conflated "ran out of budget" with "never started",
+# the producer no longer writes it, and render-project-md.py reads it as
+# INCOMPLETE. As PROJECT.md's `last_verify` sentinel it is current -- it is
+# what render-project-md.py writes when no verification is recorded at all,
+# which the contract has no other word for.
+VALID_VERIFY_STATUS: FrozenSet[str] = frozenset(
+    {"PASS", "FAIL", "VACUOUS", "INCOMPLETE", "NOT_RUN"}
+)
+# The journal's own `iut_result` verdict set, read rather than typed again: a
+# verdict the journal accepts is one `last_iut_run` accepts.
+VALID_IUT_VERDICT: FrozenSet[str] = _EVENT_VALUE_ENUMS["iut_result"]["verdict"]
+
+IDLE_PHASE = "0"
 
 
 class ProjectMdSchemaError(ValueError):
@@ -69,17 +94,13 @@ def _validate(state: Dict[str, Any]) -> None:
         raise ProjectMdSchemaError(
             f"mode must be one of {sorted(VALID_MODES)}; got {state['mode']!r}"
         )
-    if not isinstance(state["phase"], int) or not 0 <= state["phase"] <= 10:
+    if not isinstance(state["phase"], str) or not state["phase"]:
         raise ProjectMdSchemaError(
-            f"phase must be int in [0, 10]; got {state['phase']!r}"
+            f"phase must be a non-empty string; got {state['phase']!r}"
         )
-    if state["mode"] == "idle" and state["phase"] != 0:
+    if state["mode"] == "idle" and state["phase"] != IDLE_PHASE:
         raise ProjectMdSchemaError(
-            f"mode=idle requires phase=0; got phase={state['phase']!r}"
-        )
-    if state["mode"] != "idle" and state["phase"] == 0:
-        raise ProjectMdSchemaError(
-            f"mode={state['mode']!r} requires phase in [1, 10]; got phase=0"
+            f"mode=idle requires phase={IDLE_PHASE!r}; got {state['phase']!r}"
         )
     lv = state["last_verify"]
     if not isinstance(lv, dict) or lv.get("status") not in VALID_VERIFY_STATUS:

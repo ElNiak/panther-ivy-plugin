@@ -8,7 +8,7 @@ user-invocable: false
 
 **Type:** flexible — adapt principles to context.
 
-**Journal:** read-only knowledge skill. Per `.claude/rules/journaling-contract.md` §1, this skill does NOT write to `.panther-ivy/workflow-journal.yaml`; the orchestrator and the 5 ops-skills are the writer surfaces.
+**Journal:** read-only knowledge skill. Per `.claude/rules/journaling-contract.md` §1, this skill does NOT write to `.panther-ivy/workflow-journal.yaml`; the orchestrator and the 6 ops-skills (scaffold-ops / refine-ops / experiment-ops / review-ops / triage-ops / meta-self-mod-ops) are the writer surfaces.
 
 > **Workspace**: Set active workspace with `/set-workspace <protocol>` for protocol-scoped operations.
 
@@ -86,7 +86,7 @@ module (no deps)
 
 ## Integration
 
-- **LOADED BY:** scaffold workflow (plan phase)
+- **LOADED BY:** build workflow (plan phase)
 
 **Related skills:**
 - **methodology** -- Layer decomposition in NCT/NACT/NSCT workflows

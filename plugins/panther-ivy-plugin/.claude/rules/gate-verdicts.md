@@ -1,14 +1,53 @@
 ---
-description: Calibrated semantics of the three gate-verdict outputs (SOUND, UNSOUND, ABSTAIN) used by every adversarial gate (G0-G8). ABSTAIN is a first-class verdict, not a synonym for SOUND or WARN. Workflow skills cite this rule rather than paraphrasing the semantics in their bodies.
-paths: ["**/skills/*/SKILL.md"]
+description: Maintainer reference for the three gate-verdict outputs (SOUND, UNSOUND, ABSTAIN) across G0-G8. The runtime copies live in the dispatching hooks and skill bodies; this file is where a maintainer checks them against one another.
+paths: ["hooks/**", "skills/**/SKILL.md"]
 ---
 
 <purpose>
-Three calibrated verdict outputs cited by every adversarial-gate dispatch.
-The text below is the canonical semantics; the workflow skills reference it
-rather than restating verdict meanings in their Red Flags or narrative
-sections. Workflow-specific routing on each verdict (which phase to enter,
-which dispatch to emit) stays in the owning ops skill.
+**This is a maintainer reference, not a runtime delivery.** Until 2026-09-09 it
+claimed to be the latter, and the claim was false in a way that mattered.
+
+Every gate's dispatch directive told the model to aggregate verdicts into
+SOUND / UNSOUND / **ABSTAIN**, and then routed only SOUND and UNSOUND. The
+ABSTAIN routing lived here, behind `paths: ["**/skills/*/SKILL.md"]`, which
+fires on a *Read of a SKILL.md* and therefore never at gate-dispatch time.
+`gate_handlers.py` even said "follow the .claude/rules/gate-verdicts.md G0b
+section routing" — a pointer to content that was not in context. A model
+handed an unrouted ABSTAIN improvises, and the likeliest improvisation is the
+one this file explicitly forbids: treating it as a soft pass.
+
+Each gate's routing now lives where the gate fires:
+
+Each row below was verified by reading the named file on 2026-09-09, and the G0,
+G6 and fan-out rows again on 2026-09-23 — this table is the sort of delivery
+claim the rest of this file got wrong, so it states only what was checked.
+
+| Gate | Routing delivered by | Verified at |
+|---|---|---|
+| G0b, G2, G3, G5 | `hooks/scripts/posttooluse/gates/gate_handlers.py`, inlined in each dispatch directive | `dispatch_g0b` / `_g2` / `_g3` / `_g5` |
+| G4 | `hooks/scripts/record/workflow-error.py`, inlined in the dispatch directive | end of the directive string |
+| G0 | `skills/ivy/SKILL.md` (orchestrator body; loads on `Skill()`) | the "G0 plan-gate" paragraph, routes all three verdicts (it read "line 103" until 2026-09-23; the body has grown) |
+| G1 | `skills/ivy/SKILL.md`, which fans G1 out | § "The hold", like every gate the orchestrator drains |
+| G7, G8 | `skills/triage-ops/SKILL.md` | the G7 / G8 verdict blocks |
+| G6 | `skills/ivy/SKILL.md` carries the batch verdict's routing including ABSTAIN, and the per-candidate KEEP/DROP/DEFER aggregation. The gate's off switch is not routing and is not in the skill: `hooks/scripts/record/turn-end.py` reads it, and writes no g6 record while it is off | steps 8 and 9 of the G6 block |
+| Every three-critic fan-out (the orchestrator's drain, G0, G6) | `hooks/scripts/record/return-shape.py` on `PostToolUse:Agent`: its `[ivy-gate]` line names the outcome and the next step (`proceed`, `the gate is held…` for G0b and G1 to G5, `halt and surface…`, `gather more evidence and re-dispatch`, `reconcile the dissenting UNSOUND…`) and reaches the model | `gate_tally.aggregate` and the `emit_hook_output` call in `_count_critic_return` (added 2026-09-23, hook-review ticket 27's R6, landed by ticket 42) |
+
+**Known residue — struck 2026-09-22 (hook-review ticket 21).** This paragraph
+said G6's *batch-level* ABSTAIN routing — re-dispatch, cap at 2 cycles, then halt
+with `gate_verdict{gate=g6, verdict=ABSTAIN, abstain_reason="dispatch_failure"}` —
+was delivered nowhere, because the orchestrator's step 10 deferred the batch
+verdict to `record/return-shape.py`'s `[ivy-gate]` directive. The hook-review
+`record/` review (2026-09-18) found that stale. Step 8 of the G6 block in
+`skills/ivy/SKILL.md`, which loads on `Skill()`, carries exactly that ABSTAIN
+routing. **Since 2026-09-23 the `[ivy-gate]` line reaches the model** — the
+count moved from SubagentStop to `PostToolUse:Agent`, which delivers
+`additionalContext` (hook-review ticket 27's R2 and R6, landed by ticket 42) —
+so step 8 routes on that line and aggregates the three returns itself only
+when no line came with the third return.
+
+Keep this file in step with those when a routing rule changes. The verdict
+*semantics* also ship on every `.ivy` edit via the iron-law card in
+`hooks/scripts/workspace/scope.py`.
 </purpose>
 
 <context>
@@ -17,17 +56,22 @@ plan-fidelity (G0b), exploration (G1), modeling (G2), test-spec (G3),
 verification (G4), trace-analysis (G5), knowledge-capture (G6),
 triage-diagnosis (G7), and triage-repair-verify (G8). Every gate dispatch
 returns one of three verdicts. The verdict severity system is documented
-in `.claude/rules/ivy-formatting.md` §"Severity Systems"; this rule
+in `output-styles/ivy-guided.md` § "Citation and formatting"; this rule
 expands the calibrated meaning of each verdict and the cross-rule
 constraints that bind it.
 
-Rule loaded via `paths: ["**/skills/*/SKILL.md"]` so any skill activation
-brings the calibrated semantics into context. The rule is referenced (not
-duplicated) by scaffold-ops, refine-ops, experiment-ops, review-ops,
-triage-ops, and meta-self-mod-ops. Glossary content for `SOUND` and
-`ABSTAIN` is defined in `skills/refine-ops/references/glossary.md` and
-promoted here because the same calibrated semantics apply across all six
-ops skills, not just refine.
+The previous version of this paragraph said the rule "loaded via
+`paths: ["**/skills/*/SKILL.md"]` so any skill activation brings the calibrated
+semantics into context". **A `paths:` glob fires on a Read, never on `Skill()`**,
+so skill activation brought nothing; only a maintainer reading a `SKILL.md` did.
+
+It also claimed to be referenced by all six ops-skills. Counted 2026-09-09:
+**three do** — `refine-ops`, `experiment-ops`, `triage-ops`. `scaffold-ops`,
+`review-ops` and `meta-self-mod-ops` never cited it.
+
+Glossary content for `SOUND` and `ABSTAIN` is defined in
+`skills/refine-ops/references/glossary.md` and promoted here because the same
+calibrated semantics apply across all the ops skills, not just refine.
 </context>
 
 ## Three verdict states
@@ -43,21 +87,29 @@ ops skills, not just refine.
 ABSTAIN's calibrated meaning is universal; the routing target is
 workflow-specific and stays in the owning skill body:
 
-- `scaffold-ops`: ABSTAIN on G1 → resolve the evidence gap or escalate to
-  Opus tier; do not enter Phase 3 on ABSTAIN.
-- `refine-ops`: ABSTAIN on G4 → Phase 6 Diagnose using `abstain_reason`
-  as the starting hypothesis; the upstream `ivy_verify` is not authoritative.
-- `experiment-ops`: ABSTAIN on G5 → return verdict with caveat naming the
-  unverifiable trace dimension; surface the abstain_reason to the user.
-- `review-ops`: ABSTAIN on G5 → append `gate_verdict{verdict: "abstain",
-  abstain_reason: ...}` and ask the user whether to re-run via
-  `pending_dispatch(experiment, phase_hint="iut")` or accept inconclusive.
-- `triage-ops`: ABSTAIN on G7 (post-Phase-2, pre-fix) → halt; do NOT
-  present the rejected diagnosis to the user; loop back to "Identify
-  failures" and re-diagnose with the critic's `CITATION_FAIL` evidence
-  as the new starting hypothesis. ABSTAIN on G8 (post-Phase-3,
-  pre-return) → return to caller with caveat in digest naming the
-  unverifiable post-fix indicator.
+- **G0b and G1 to G5, the gates the orchestrator drains: every vote that is not SOUND holds
+  the gate.** An ABSTAIN, an UNSOUND, and two SOUND against one UNSOUND end the same way: the
+  loop reads the dissent, says what it means for the model, and asks the user accept or fix,
+  with no second round of critics. Nothing is dispatched to the refiner, builder, reviewer or
+  experimenter on that protocol until the answer, journalled as a `gate_verdict` with
+  `vote: user`, releases the hold; `record/agent-dispatch.py` refuses such a dispatch past one.
+  Runtime copy: `skills/ivy/SKILL.md` § "The hold". A fix then takes the gate's own repair:
+  `[GAP: #NN]` markers for G1, G2 and G3; the refine Diagnose phase with `abstain_reason` as the
+  starting hypothesis for G4, whose upstream `ivy_verify` is not authoritative; the full artifact
+  set for G5, with a caveat naming the trace dimension that could not be attributed, and never a
+  report of the run as clean; the three drift options for G0b, override being an accept.
+- `triage-ops`: ABSTAIN on G7 (post-Phase-2, pre-fix) → re-diagnose with
+  broader log capture and re-dispatch; cap at 2 consecutive ABSTAIN cycles,
+  then escalate to the user stating plainly that the diagnosis is unverified
+  and naming what the critics could not establish. Do not present it as
+  confirmed — the next thing the user is asked is whether to approve a repair
+  based on it. *(Ruled 2026-09-09. This entry previously carried the "halt; do
+  NOT present; loop back with `CITATION_FAIL`" text, which is `triage-ops`'
+  **UNSOUND** routing — the two files had assigned the same routing to
+  different verdicts, and ABSTAIN means unverified, not refuted, so
+  `CITATION_FAIL` evidence may not exist at all.)* ABSTAIN on G8
+  (post-Phase-3, pre-return) → return to caller with caveat in digest naming
+  the unverifiable post-fix indicator.
 - `meta-self-mod-ops`: ABSTAIN on either reviewer in the three-loop →
   retry the implementer with the cited issues, then re-run the failing
   reviewer.
@@ -71,11 +123,11 @@ workflow-specific and stays in the owning skill body:
   include closure changed since the result's timestamp.
 - `gap-markers.md` — UNSOUND verdicts emit `[GAP: #NN]` markers; the
   resolution loop (fix or DEFERRED-promote) is documented there.
-- `agent-dispatch.md` — gate dispatches use the asymmetric Sonnet × 5
+- `agent-dispatch.md` — gate dispatches use the asymmetric 2-of-3
   vote; on critic dispatch failure (timeout, context exhaustion, partial
   output), the rule's failure-recovery contract applies. Auto-retry
   budgets: Sonnet 90 s, Opus 180 s.
-- `ivy-formatting.md` §"Severity Systems" — gate verdicts are one of
+- `output-styles/ivy-guided.md` § "Citation and formatting" — gate verdicts are one of
   three orthogonal severity systems. SOUND/UNSOUND/ABSTAIN does not map
   to PASS/FAIL/WARN (tool-outcome system) or ERROR/WARNING/INFO
   (finding-severity system). An UNSOUND gate verdict may cite multiple
@@ -87,31 +139,36 @@ workflow-specific and stays in the owning skill body:
   critic returns; critics themselves do NOT write the journal (per
   contract §1).
 
-## Anti-paraphrase rule
+## Restatement is required, not forbidden
 
-Skills referencing this rule MUST NOT paraphrase the verdict meanings in
-their Red Flags tables or narrative bodies. Concrete patterns to avoid:
+This section used to be an "anti-paraphrase rule" instructing skills never to
+restate the verdict meanings, on the premise that this file was in context
+whenever they ran. **It was not** (see `<purpose>`), so the rule's effect was to
+suppress the only copies that actually reached the model. Dropped 2026-09-09.
 
-- "ABSTAIN means proceed cautiously" — wrong; ABSTAIN means insufficient
-  evidence, not a soft pass.
-- "SOUND means done" — wrong; SOUND is necessary, not sufficient (see
-  STALENESS_RULE, NO_FIX_WITHOUT_VERIFY).
-- "UNSOUND can be ignored if minor" — wrong; UNSOUND blocks the gate
-  until markers are resolved or DEFERRED-promoted.
+Restate freely where a gate fires. What matters is that the restatements stay
+true, so these three readings remain wrong wherever they appear:
 
-Workflow-specific routing on each verdict is allowed and lives in the
-owning ops skill (per the Workflow-specific ABSTAIN routing table above).
+- "ABSTAIN means proceed cautiously" — ABSTAIN is insufficient evidence, not a
+  soft pass and not a WARN.
+- "SOUND means done" — SOUND is necessary, not sufficient; `STALENESS_RULE` and
+  `NO_FIX_WITHOUT_VERIFY` still bind.
+- "UNSOUND can be ignored if minor" — UNSOUND blocks the gate until every
+  `[GAP: #NN]` is resolved or DEFERRED-promoted.
+
+When a routing rule changes, update the runtime copy named in the `<purpose>`
+table **and** this file in the same change.
 
 <integration
-  cited-by="skills/scaffold-ops, skills/refine-ops, skills/experiment-ops, skills/review-ops, skills/triage-ops, skills/meta-self-mod-ops"
-  related-rules=".claude/rules/iron-laws.md, .claude/rules/gap-markers.md, .claude/rules/agent-dispatch.md, .claude/rules/ivy-formatting.md, .claude/rules/journaling-contract.md"
-  glossary-source-superseded="skills/refine-ops/references/glossary.md (gate-verdict subset only; MPE / iron law / pending_dispatch entries remain in the glossary)"/>
+  cited-by="skills/refine-ops, skills/experiment-ops, skills/triage-ops, skills/verification-failures, hooks/scripts/posttooluse/gates/gate_handlers.py (counted 2026-09-09; scaffold-ops, review-ops and meta-self-mod-ops do NOT cite it, despite an earlier version of this attribute claiming all six did)"
+  related-rules=".claude/rules/iron-laws.md, .claude/rules/gap-markers.md, .claude/rules/agent-dispatch.md, .claude/rules/journaling-contract.md"
+  glossary-source-superseded="skills/refine-ops/references/glossary.md (gate-verdict subset only; MPE / iron law entries remain in the glossary)"/>
 
 ### G0 — plan-soundness (per-plan)
 
 | Verdict | Meaning | Routing |
 |---|---|---|
-| SOUND | Approved plan is internally consistent (no contradictory assumptions, all referenced files exist, ordering avoids broken intermediate states). | Emit `pending_dispatch(<caller>, reason="post-G0-SOUND")` and proceed to first task. |
+| SOUND | Approved plan is internally consistent (no contradictory assumptions, all referenced files exist, ordering avoids broken intermediate states). | In the same turn, set the plan's workflow at `plan_approved`'s `phase_before_plan` and dispatch its specialist; no other row is written. |
 | UNSOUND(#NN, reason, plan-section) | Soundness gap: a missing prerequisite, false assumption, unverifiable claim, or ordering error. | **Halt plan execution.** Surface the gap to user with direct plan quotes; require revision via plan-mode re-entry. |
 | ABSTAIN | Critics had insufficient evidence (mixed votes, unreadable plan file, dependency files inaccessible). | Re-dispatch `g-plan-critic` ×3 with refined input. After 2 ABSTAIN cycles, halt and surface. |
 
@@ -119,9 +176,9 @@ owning ops skill (per the Workflow-specific ABSTAIN routing table above).
 
 | Verdict | Meaning | Routing |
 |---|---|---|
-| SOUND | Action conforms to first task of approved plan. | Emit `pending_dispatch(<caller>, reason="post-G0b-SOUND")` and proceed. Subsequent actions in the same plan task do not re-fire G0b — only the *first* action after `plan_approved` triggers it. |
+| SOUND | Action conforms to first task of approved plan. | Proceed. Subsequent actions in the same plan task do not re-fire G0b — only the *first* action after `plan_approved` triggers it. |
 | UNSOUND(#NN, drift, plan-task) | Action drifted from the plan's first task. The drift cite is mandatory: file path, planned vs observed, and the plan task that was violated. | **Halt next actions.** Surface drift to user with direct code+plan quotes, citing the violated `plan-task`. User options (the only three): (a) **revert** — `git restore <file>` to undo the action, then resume from plan-mode; (b) **override** — append `decision{kind=g0b_override, rationale=<text>}` and continue without the gate (audit trail preserved); (c) **return to plan-mode** — keep the action's filesystem effect, but force a fresh plan that incorporates the drift. |
-| ABSTAIN | Critics had insufficient evidence (mixed votes, missing CITATION_PASS spot-checks, unreadable file state). | Re-dispatch `g-fidelity-critic` ×3 with the original prompt PLUS a `tool_input_digest` and the `plan-task` reference. After 2 ABSTAIN cycles in a row, halt and surface the same drift-options prompt as UNSOUND, with `<drift>` set to "abstain after 2 cycles". |
+| ABSTAIN | Critics had insufficient evidence (mixed votes, missing CITATION_PASS spot-checks, unreadable file state). | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. The three drift options above are the question; override is an accept. |
 
 ### G2 — modeling (per-layer)
 
@@ -129,7 +186,7 @@ owning ops skill (per the Workflow-specific ABSTAIN routing table above).
 |---|---|---|
 | SOUND | Layer file conforms to verification-failures catalog ranges #200-249 + #250-299 (+ #260-289 if NSCT). | Append `gate_verdict{gate=g2, verdict=SOUND}`; proceed to next layer. |
 | UNSOUND(#NN, reason, file:line) | Catalog violation found in the layer file. | Write `[GAP: #NN <reason>]` markers at the cited file:line locations per `.claude/rules/gap-markers.md` (orchestrator only — never let a critic edit the file). Do not proceed to the next layer until each `[GAP:]` is resolved or promoted to `// DEFERRED YYYY-MM-DD: ...`. |
-| ABSTAIN | Critics could not establish soundness with available evidence. | Re-dispatch with refined input; cap at 2 cycles → halt and surface to user. |
+| ABSTAIN | Critics could not establish soundness with available evidence. | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. |
 
 ### G3 — test-spec (per-test-spec)
 
@@ -137,7 +194,7 @@ owning ops skill (per the Workflow-specific ABSTAIN routing table above).
 |---|---|---|
 | SOUND | Test spec conforms to catalog ranges #200-208 + #256-259 + #300-399; coverage matrix matches RFC requirement manifest. | Append `gate_verdict{gate=g3, verdict=SOUND}`; proceed to `ivy_compile` / `ivy_verify`. |
 | UNSOUND(#NN, reason, file:line) | Test spec gap (typically: silently fails to cover a MUST requirement, or over-constrains the generator). | Write `[GAP: #NN <reason>]` markers at the cited file:line locations. Do not proceed until resolved. |
-| ABSTAIN | Insufficient evidence to bless the test spec. | Re-dispatch ×3 with the coverage matrix included; cap at 2 cycles → halt. |
+| ABSTAIN | Insufficient evidence to bless the test spec. | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. |
 
 ### G4 — verification (per-ivy_verify-result)
 
@@ -145,7 +202,7 @@ owning ops skill (per the Workflow-specific ABSTAIN routing table above).
 |---|---|---|
 | SOUND | `ivy_verify` returned `status: OK`; no counterexamples; all invariants hold. | Append `gate_verdict{gate=g4, verdict=SOUND}`; refine workflow advances to its terminal phase. |
 | UNSOUND(#NN, reason, isolate) | `ivy_verify` returned `status: FAIL` (counterexample present, invariant violation, or compile error). | Refine Phase 6 (Diagnose) is dispatched: read the counterexample, classify the failure pattern (#NN per `verification-failures` catalog), draft a fix candidate. |
-| ABSTAIN | Verifier output ambiguous (timeout without counterexample, partial run). | Re-run `ivy_verify` with extended timeout once. On second ABSTAIN, halt and surface to user. |
+| ABSTAIN | Verifier output ambiguous (timeout without counterexample, partial run). | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. The upstream `ivy_verify` result is not authoritative. |
 
 ### G5 — trace-analysis (per-IUT-run)
 
@@ -153,7 +210,7 @@ owning ops skill (per the Workflow-specific ABSTAIN routing table above).
 |---|---|---|
 | SOUND | IUT trace matches the formal model's expected behaviour; no protocol violation observed. | Append `gate_verdict{gate=g5, verdict=SOUND}`; the experiment workflow advances to its terminal phase. |
 | UNSOUND(#NN, reason, spec-file:line) | Trace deviates from the model. The cite must reference the *spec* file:line, not the artifact path — the spec is the mutable target. | Write `[GAP: #NN <reason>]` markers at the cited spec locations. The hardest G5 call is distinguishing real IUT bugs from model bugs; when attribution is genuinely ambiguous, return ABSTAIN rather than commit to an incorrect story. |
-| ABSTAIN | Critics could not establish attribution (real IUT bug vs. model bug). | Re-dispatch ×3 with the full artifact set (analysis_results.json, ivy_tester.log, IUT log, pcap via tshark). On second ABSTAIN, halt with caveat. |
+| ABSTAIN | Critics could not establish attribution (real IUT bug vs. model bug). | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. Never report the run as clean. |
 
 ### G6 — knowledge-capture (per-session)
 
@@ -161,20 +218,20 @@ owning ops skill (per the Workflow-specific ABSTAIN routing table above).
 |---|---|---|
 | SOUND | At least one candidate learning is novel, load-bearing, and portable enough to capture. | Per-candidate aggregation runs: ≥2 KEEP votes → append `knowledge_captured(...)` event with `confidence=high`; ≥2 DROP → no journal write; ≥2 DEFER (or 1-1-1 split) → AskUserQuestion(KEEP / DROP / SKIP) — KEEP writes with `confidence=user-confirmed`, DROP and SKIP do not write. |
 | UNSOUND | No candidate is worth capturing this session (all are either already known, not load-bearing, or too session-specific to generalize). | No `knowledge_captured` events appended; `gate_verdict{gate=g6, verdict=UNSOUND}` is the journal trail for "we considered and rejected". |
-| ABSTAIN | Critics could not vote (dispatch failed or all returned ABSTAIN). | Re-dispatch ×3; cap at 2 cycles → halt with `gate_verdict{gate=g6, verdict=ABSTAIN, abstain_reason="dispatch_failure"}`; user can re-trigger by manually emitting `pending_dispatch`. UX-cost note: G6 dispatches inline on cold-start-eligible session-resume turns (~90s wall-clock). Set `IVY_DISPATCH_G6=0` to opt out for the current session. |
+| ABSTAIN | Critics could not vote (dispatch failed or all returned ABSTAIN). | Re-dispatch ×3; cap at 2 cycles → halt with `gate_verdict{gate=g6, verdict=ABSTAIN, abstain_reason="dispatch_failure"}`; that batch is not offered again, and the next turn end's fresh candidates form the next batch. UX-cost note: G6 dispatches inline on cold-start-eligible session-resume turns (~90s wall-clock). To stop new g6 records, turn the `enable_knowledge_capture` plugin option off, or set `IVY_DISPATCH_G6` to an off spelling (`0`, `false`, `no`, `off`). |
 
 ### G7 — triage diagnose (per-MCP/LSP-failure)
 
 | Verdict | Meaning | Routing |
 |---|---|---|
-| SOUND | Triage completed the 9-step runbook; root cause identified; repair successful. | Append `gate_verdict{gate=g7, verdict=SOUND}`; emit `pending_dispatch(<caller>, reason="post-triage-repair")` to hand control back to the caller. |
+| SOUND | Triage completed the 9-step runbook; root cause identified; repair successful. | Append `gate_verdict{gate=g7, verdict=SOUND}`; triage returns to its dispatcher when the repair is done, and names the caller in `next_dispatch_hint` when the loop dispatched it. |
 | UNSOUND(#NN, reason, runbook-step) | A runbook step failed without successful repair (e.g., MCP server cannot be revived; PID file remains stale). | Surface failure to user with the runbook step that failed. User decides: retry runbook, escalate, or abandon. |
-| ABSTAIN | Diagnosis ambiguous (multiple plausible root causes; insufficient evidence to commit). | Re-diagnose with broader log capture; cap at 2 cycles → escalate to user. |
+| ABSTAIN | Diagnosis ambiguous (multiple plausible root causes; insufficient evidence to commit). | Re-diagnose with broader log capture; cap at 2 cycles → escalate to the user, labelling the diagnosis unverified and naming what could not be established. Never present it as confirmed: the user's next decision is whether to approve a repair based on it. Delivered by `skills/triage-ops/SKILL.md`, not by this file. |
 
 ### G8 — triage repair-verify (per-repair-result)
 
 | Verdict | Meaning | Routing |
 |---|---|---|
-| SOUND | Repair verified by re-running the failing tool; result matches expected pass shape. | Append `gate_verdict{gate=g8, verdict=SOUND}`; triage workflow terminates; `pending_dispatch(<caller>, reason="post-G8-repair-verified")` hands back. |
+| SOUND | Repair verified by re-running the failing tool; result matches expected pass shape. | Append `gate_verdict{gate=g8, verdict=SOUND}`; triage workflow terminates and returns to its dispatcher, naming the caller in `next_dispatch_hint` when the loop dispatched it. |
 | UNSOUND | Repair verification failed (re-run still produces the original failure or a new failure). | Return to G7 diagnose with the new evidence. |
 | ABSTAIN | Verification result inconclusive (intermittent failure, environmental flake). | Run verification 3× and aggregate; majority result wins. If still ABSTAIN, return with caveat and let user decide. |

@@ -4,11 +4,17 @@ Tests the detect_ivy_workspace function by sourcing workspace-common.sh
 and invoking the function in various directory structures.
 """
 
+import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
+
+from tests._launchers import serena_launch
+from tests._selection import write_selection
+from tests.test_session_snapshot import _engine_repo, _git
 
 pytestmark = pytest.mark.unit
 
@@ -57,6 +63,107 @@ def _parse_detection_output(result: subprocess.CompletedProcess) -> dict:
     return info
 
 
+# ---------------------------------------------------------------------------
+# The layouts both detectors are pinned on -- the launcher's
+# detect_ivy_workspace and detect.py's _detect_via_hook_utils. Both take the
+# root from lib.workspace_root.launcher_workspace_root: an IVY_WORKSPACE_ROOT
+# override, verbatim, else find_panther_ivy's PANTHER root, else a
+# .ivyworkspace root. A root holding protocol-testing/ is typed panther, any
+# other standalone; with no root the cwd is typed fallback. Each builder
+# returns (cwd, root, type, env): the directory to detect from, the expected
+# root and type, and what the environment adds.
+# ---------------------------------------------------------------------------
+
+_PANTHER_IVY = Path("panther/plugins/services/testers/panther_ivy")
+
+
+def _ivy_files(directory: Path, count: int = 3) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    for i in range(count):
+        (directory / f"model_{i}.ivy").write_text("#lang ivy1.7\n")
+
+
+def _protocol_directory(base: Path):
+    """A cwd inside ``protocol-testing/bgp/`` keeps the ``panther_ivy`` root.
+
+    ``bgp/.ivyworkspace`` is what the resolver meets first, so a copy that took
+    the marker before the PANTHER root would re-root the session at ``bgp``.
+    ``detect.py`` did exactly that, typed ``standalone``, until ticket 41.
+    """
+    panther_ivy = base / _PANTHER_IVY
+    bgp = panther_ivy / "protocol-testing" / "bgp"
+    _ivy_files(bgp)
+    (bgp / ".ivyworkspace").write_text("{}")
+    return bgp, panther_ivy, "panther", {}
+
+
+def _temp_root(base: Path):
+    """``.ivy`` files near the cwd and no marker anywhere: the cwd, typed ``fallback``.
+
+    The walk adopted ``T`` here. That is the shape of the system temp root, where
+    every live engine keeps ``ivy-lsp-stage-*`` farms of ``.ivy`` links (31's R5).
+    """
+    temp_root = base / "T"
+    _ivy_files(temp_root)
+    cwd = temp_root / "scratch" / "run"
+    cwd.mkdir(parents=True)
+    return cwd, cwd, "fallback", {}
+
+
+def _marker_standalone(base: Path):
+    """A ``.ivyworkspace`` root with no PANTHER root above it is adopted, typed ``standalone``.
+
+    The ``.ivy`` files sit in ``models/``, which the walk adopted instead.
+    """
+    project = base / "project"
+    _ivy_files(project / "models")
+    (project / ".ivyworkspace").write_text("{}")
+    cwd = project / "models" / "deep"
+    cwd.mkdir()
+    return cwd, project, "standalone", {}
+
+
+def _override_without_marker(base: Path):
+    """An ``IVY_WORKSPACE_ROOT`` holding neither marker is taken verbatim, typed ``standalone``.
+
+    The launchers take an override they are handed before they detect anything,
+    and type it ``standalone`` when it holds no ``protocol-testing/``. Both
+    detectors take it the same way, so they name the root the servers are given.
+    """
+    override = base / "override"
+    override.mkdir()
+    cwd = base / "elsewhere"
+    cwd.mkdir()
+    return cwd, override, "standalone", {"IVY_WORKSPACE_ROOT": str(override)}
+
+
+def _override_missing(base: Path):
+    """An ``IVY_WORKSPACE_ROOT`` naming no directory is taken verbatim too.
+
+    The launchers' own override step skips a path that is not a directory and
+    calls ``detect_ivy_workspace``, which takes the override unchecked, as the
+    card and every hook do. Pinned so the two detectors cannot part here.
+    """
+    cwd = base / "elsewhere"
+    cwd.mkdir()
+    missing = base / "missing"
+    return cwd, missing, "standalone", {"IVY_WORKSPACE_ROOT": str(missing)}
+
+
+_LAYOUTS = {
+    "protocol-directory": _protocol_directory,
+    "temp-root": _temp_root,
+    "marker-standalone": _marker_standalone,
+    "override-without-marker": _override_without_marker,
+    "override-missing": _override_missing,
+}
+
+
+def _clean_env(home: Path) -> dict[str, str]:
+    """A minimal environment: no inherited ``IVY_WORKSPACE_ROOT`` or plugin root."""
+    return {"PATH": "/usr/bin:/bin", "HOME": str(home)}
+
+
 class TestDetectIvyWorkspace:
     """Test the detect_ivy_workspace function from workspace-common.sh."""
 
@@ -89,104 +196,219 @@ class TestDetectIvyWorkspace:
         assert info["type"] == "panther"
         assert info["root"] == str(panther_ivy)
 
-    def test_standalone_project_detection(self, workspace_common_sh):
-        """A directory with 3+ .ivy files (no PANTHER structure) should be
-        detected as 'standalone' type.
+    @pytest.mark.parametrize("layout", sorted(_LAYOUTS))
+    def test_the_marker_rule(self, workspace_common_sh, tmp_path, layout):
+        """Statusline Repair ticket 41: a PANTHER root first, else the resolver's
+        ``.ivyworkspace`` root, typed ``standalone``, else the cwd, typed ``fallback``.
         """
-        with tempfile.TemporaryDirectory() as td:
-            isolated = Path(td).resolve()
-            for i in range(4):
-                (isolated / f"spec_{i}.ivy").write_text(f"#lang ivy1.7\n# spec {i}\n")
-
-            env = {"PATH": "/usr/bin:/bin", "HOME": str(isolated)}
-            result = _run_workspace_detection(workspace_common_sh, isolated, env=env)
-            assert result.returncode == 0, f"Script failed: {result.stderr}"
-
-            info = _parse_detection_output(result)
-            assert info["type"] == "standalone"
-            assert info["root"] == str(isolated)
-
-    def test_fallback_no_ivy_files(self, workspace_common_sh, tmp_path):
-        """An empty directory should fall back with type 'fallback' and
-        ROOT set to CWD.
-
-        NOTE: detect_ivy_workspace walks UP from CWD (up to depth 8)
-        looking for directories with >= 3 .ivy files. If sibling test
-        directories in the same tmp tree created .ivy files, the walk-up
-        may find them and report 'standalone' instead. We use a deep
-        isolated subdirectory to minimize this, but accept either result
-        since the walk-up behavior is by design.
-        """
-        isolated = tmp_path / "deep" / "isolated" / "empty"
-        isolated.mkdir(parents=True)
-
-        result = _run_workspace_detection(workspace_common_sh, isolated)
+        base = tmp_path.resolve()
+        cwd, root, kind, extra = _LAYOUTS[layout](base)
+        env = {**_clean_env(base), **extra}
+        result = _run_workspace_detection(workspace_common_sh, cwd, env=env)
         assert result.returncode == 0, f"Script failed: {result.stderr}"
+        assert _parse_detection_output(result) == {"type": kind, "root": str(root)}
 
-        info = _parse_detection_output(result)
-        # Accept either fallback or standalone due to parent-walking behavior
-        assert info["type"] in ("fallback", "standalone")
-
-    def test_few_ivy_files_not_standalone(self, workspace_common_sh):
-        """Only 1-2 .ivy files in the immediate directory should NOT trigger
-        standalone detection on their own.
-        """
-        with tempfile.TemporaryDirectory() as td:
-            isolated = Path(td) / "deep" / "isolated"
-            isolated.mkdir(parents=True)
-            (isolated / "a.ivy").write_text("#lang ivy1.7\n")
-            (isolated / "b.ivy").write_text("#lang ivy1.7\n")
-
-            env = {"PATH": "/usr/bin:/bin", "HOME": str(isolated)}
-            result = _run_workspace_detection(workspace_common_sh, isolated, env=env)
-            assert result.returncode == 0, f"Script failed: {result.stderr}"
-
-            info = _parse_detection_output(result)
-            assert info["type"] in ("fallback", "standalone")
-
-    def test_panther_takes_priority_over_standalone(
+    def test_ivy_files_without_a_marker_are_not_adopted(
         self, workspace_common_sh, tmp_path
     ):
-        """If both PANTHER structure and 3+ .ivy files exist, PANTHER
-        detection should take priority.
+        """``.ivy`` files in the cwd and below it make no workspace without a marker.
+
+        Until Statusline Repair ticket 41 this was ``test_standalone_project_detection``
+        and its siblings for one or two files and for nested files: the launcher adopted
+        the first directory, up to eight ancestors up, holding three or more ``.ivy``
+        files within depth 2. Ticket 31's R5 deleted that walk.
         """
-        panther_ivy = (
-            tmp_path
-            / "panther"
-            / "plugins"
-            / "services"
-            / "testers"
-            / "panther_ivy"
+        base = tmp_path.resolve()
+        models = base / "models"
+        _ivy_files(models, count=4)
+        _ivy_files(models / "nested")
+        result = _run_workspace_detection(
+            workspace_common_sh, models, env=_clean_env(base)
         )
-        (panther_ivy / "protocol-testing").mkdir(parents=True)
-
-        # Also add .ivy files at the root
-        for i in range(5):
-            (tmp_path / f"model_{i}.ivy").write_text("#lang ivy1.7\n")
-
-        result = _run_workspace_detection(workspace_common_sh, tmp_path)
         assert result.returncode == 0, f"Script failed: {result.stderr}"
+        assert _parse_detection_output(result) == {"type": "fallback", "root": str(models)}
 
-        info = _parse_detection_output(result)
-        assert info["type"] == "panther"
+    def test_fallback_no_ivy_files(self, workspace_common_sh, tmp_path):
+        """An empty directory with no marker above it falls back to the cwd.
 
-    def test_nested_ivy_files_detected(self, workspace_common_sh):
-        """Ivy files in subdirectories (up to maxdepth 2) should count
-        toward standalone detection.
+        Until Statusline Repair ticket 41 this accepted ``standalone`` as well,
+        because the walk could adopt ``.ivy`` files a sibling test had left in
+        the shared temp tree.
         """
-        with tempfile.TemporaryDirectory() as td:
-            isolated = Path(td)
-            subdir = isolated / "models"
-            subdir.mkdir()
-            for i in range(3):
-                (subdir / f"spec_{i}.ivy").write_text("#lang ivy1.7\n")
+        base = tmp_path.resolve()
+        isolated = base / "deep" / "isolated" / "empty"
+        isolated.mkdir(parents=True)
+        result = _run_workspace_detection(
+            workspace_common_sh, isolated, env=_clean_env(base)
+        )
+        assert result.returncode == 0, f"Script failed: {result.stderr}"
+        assert _parse_detection_output(result) == {
+            "type": "fallback",
+            "root": str(isolated),
+        }
 
-            env = {"PATH": "/usr/bin:/bin", "HOME": str(isolated)}
-            result = _run_workspace_detection(workspace_common_sh, isolated, env=env)
-            assert result.returncode == 0, f"Script failed: {result.stderr}"
 
-            info = _parse_detection_output(result)
-            assert info["type"] == "standalone"
+def _failing_python(directory: Path) -> Path:
+    """A ``python3`` that fails every call, with one line on its error output.
+
+    Returns:
+        The file each call appends one line to.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    calls = directory / "calls.txt"
+    shim = directory / "python3"
+    shim.write_text(
+        f"#!/bin/sh\necho call >> '{calls}'\necho 'RuntimeError: the shim refuses' >&2\nexit 1\n"
+    )
+    shim.chmod(0o755)
+    return calls
+
+
+class TestAFailedLookupSaysSo:
+    """A failed ``python3`` call in the detection is logged once, and the walk still stands in."""
+
+    @pytest.fixture
+    def workspace_common_sh(self, plugin_root) -> Path:
+        return plugin_root / "scripts" / "workspace-common.sh"
+
+    @staticmethod
+    def _detect(workspace_common_sh: Path, cwd: Path, path: str) -> subprocess.CompletedProcess:
+        """Run the detection with no ``log`` defined; print its type, root and the lines it held."""
+        script = f"""
+set -euo pipefail
+source "{workspace_common_sh}"
+detect_ivy_workspace
+echo "TYPE=$DETECTED_TYPE"
+echo "ROOT=$DETECTED_ROOT"
+printf '%s' "$_LAUNCHER_HELD_LINES"
+"""
+        (cwd / "tmp").mkdir(exist_ok=True)
+        env = {"PATH": path, "HOME": str(cwd), "TMPDIR": str(cwd / "tmp")}
+        return subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True, timeout=10, cwd=str(cwd), env=env
+        )
+
+    def test_the_walk_finds_a_panther_tree_after_one_failed_lookup(self, workspace_common_sh, tmp_path):
+        panther_ivy = tmp_path / _PANTHER_IVY
+        (panther_ivy / "protocol-testing").mkdir(parents=True)
+        calls = _failing_python(tmp_path / "shim")
+
+        result = self._detect(workspace_common_sh, tmp_path, f"{tmp_path / 'shim'}:/usr/bin:/bin")
+
+        assert result.returncode == 0, result.stderr
+        assert calls.read_text().splitlines() == ["call"], "the walk asks the resolver nothing"
+        info = _parse_detection_output(result)
+        assert (info["type"], info["root"]) == ("panther", str(panther_ivy))
+        held = [line for line in result.stdout.splitlines() if not line.startswith(("TYPE=", "ROOT="))]
+        assert held == [
+            "Workspace root lookup (lib.workspace_root) FAILED; its stand-in is the bash walk for a "
+            f"PANTHER tree from {tmp_path}, then the start directory, typed fallback: "
+            "RuntimeError: the shim refuses",
+            "RuntimeError: the shim refuses",
+        ]
+
+    def test_an_answered_lookup_holds_nothing(self, workspace_common_sh, tmp_path):
+        (tmp_path / _PANTHER_IVY / "protocol-testing").mkdir(parents=True)
+
+        result = self._detect(workspace_common_sh, tmp_path, "/usr/bin:/bin")
+
+        assert result.returncode == 0, result.stderr
+        held = [line for line in result.stdout.splitlines() if not line.startswith(("TYPE=", "ROOT="))]
+        assert held == []
+
+
+def _load_detect(plugin_root: Path):
+    """Load ``hooks/scripts/workspace/detect.py`` as a module (its name has no package)."""
+    import importlib.util
+    import sys as _sys
+
+    scripts = plugin_root / "hooks" / "scripts"
+    if str(scripts) not in _sys.path:
+        _sys.path.insert(0, str(scripts))
+    spec = importlib.util.spec_from_file_location(
+        "ticket41_detect", scripts / "workspace" / "detect.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestTheCardFollowsTheLaunchersRule:
+    """``detect.py``'s ``_detect_via_hook_utils``, the ``[ivy-workspace]`` card's detector.
+
+    Statusline Repair ticket 41 (31's R12): the card applies the launcher's rule, on the
+    launcher's layouts. Run in-process, so no hook writes an env file, a session file or
+    a statusline cache; the override is deleted unless the layout sets it.
+    """
+
+    @pytest.mark.parametrize("layout", sorted(_LAYOUTS))
+    def test_the_marker_rule(self, plugin_root, tmp_path, monkeypatch, layout):
+        base = tmp_path.resolve()
+        cwd, root, kind, extra = _LAYOUTS[layout](base)
+        monkeypatch.delenv("IVY_WORKSPACE_ROOT", raising=False)
+        for name, value in extra.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.chdir(cwd)
+        module = _load_detect(plugin_root)
+        assert module._detect_via_hook_utils(cwd) == (str(root), kind)
+
+
+def _project_root(base: Path):
+    """The PANTHER project root itself: the submodule below it is the root."""
+    panther_ivy = base / _PANTHER_IVY
+    (panther_ivy / "protocol-testing" / "quic").mkdir(parents=True)
+    return base, panther_ivy, "panther", {}
+
+
+def _checkout_outside_panther(base: Path):
+    """Ticket 41's plan-time ruling P1 (user): ``find_panther_ivy`` as it is.
+
+    In a ``panther_ivy`` checkout outside PANTHER, a start under a protocol's
+    marker finds no PANTHER root, so both copies root at the protocol, typed
+    ``standalone``, while the statusline cache keys on the checkout.
+    """
+    bgp = base / "panther_ivy" / "protocol-testing" / "bgp"
+    _ivy_files(bgp)
+    (bgp / ".ivyworkspace").write_text("{}")
+    return bgp, bgp, "standalone", {}
+
+
+_PARITY_LAYOUTS = {
+    **_LAYOUTS,
+    "project-root": _project_root,
+    "checkout-outside-panther": _checkout_outside_panther,
+}
+
+
+class TestOneRootForTheLauncherAndTheCard:
+    """Ticket 31's R12: the launcher and the ``[ivy-workspace]`` card name one root.
+
+    Until Statusline Repair ticket 41 each carried its own copy of a walk, and they
+    already disagreed inside ``protocol-testing/<p>/``. This runs the shell
+    ``detect_ivy_workspace`` and ``detect.py``'s ``_detect_via_hook_utils`` on the
+    same tree, from the same cwd, with the same override, and requires one answer.
+    """
+
+    @pytest.mark.parametrize("layout", sorted(_PARITY_LAYOUTS))
+    def test_both_copies_name_one_root(self, plugin_root, tmp_path, monkeypatch, layout):
+        base = tmp_path.resolve()
+        cwd, root, kind, extra = _PARITY_LAYOUTS[layout](base)
+        result = _run_workspace_detection(
+            plugin_root / "scripts" / "workspace-common.sh",
+            cwd,
+            env={**_clean_env(base), **extra},
+        )
+        assert result.returncode == 0, f"Script failed: {result.stderr}"
+        launcher = _parse_detection_output(result)
+
+        monkeypatch.delenv("IVY_WORKSPACE_ROOT", raising=False)
+        for name, value in extra.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.chdir(cwd)
+        card = _load_detect(plugin_root)._detect_via_hook_utils(cwd)
+
+        assert (launcher["root"], launcher["type"]) == card == (str(root), kind)
 
 
 class TestFindPantherIvy:
@@ -222,6 +444,7 @@ echo "FOUND=$result"
             text=True,
             timeout=10,
             cwd=str(tmp_path),
+            env=os.environ.copy(),
         )
         assert result.returncode == 0
         assert f"FOUND={panther_ivy}" in result.stdout
@@ -256,6 +479,7 @@ echo "FOUND=$result"
             text=True,
             timeout=10,
             cwd=str(start_dir),
+            env=os.environ.copy(),
         )
         assert result.returncode == 0
         assert f"FOUND={panther_ivy}" in result.stdout
@@ -314,6 +538,7 @@ echo "SRC=$IVY_LSP_SRC"
             text=True,
             timeout=10,
             cwd=str(tmp_path),
+            env=os.environ.copy(),
         )
         assert result.returncode == 0
         assert f"SRC={dev_root}" in result.stdout
@@ -386,6 +611,7 @@ class TestSerenaOptIn:
 
     def test_serena_enabled_without_source_fails(self, start_serena_sh, tmp_path):
         """When PANTHER_IVY_ENABLE_SERENA=1 but no panther-serena found, exits non-zero."""
+        (tmp_path / "tmp").mkdir()
         result = subprocess.run(
             ["bash", str(start_serena_sh)],
             capture_output=True,
@@ -395,6 +621,8 @@ class TestSerenaOptIn:
             env={
                 "PATH": "/usr/bin:/bin",
                 "HOME": str(tmp_path),
+                "IVY_LSP_LOG_DIR": str(tmp_path),
+                "TMPDIR": str(tmp_path / "tmp"),
                 "PANTHER_IVY_ENABLE_SERENA": "1",
             },
         )
@@ -402,47 +630,419 @@ class TestSerenaOptIn:
         assert result.returncode != 0
 
 
+class TestSerenaEnginePin:
+    """Serena's engine child imports ``ivy_lsp`` through Serena's search path, pinned like a server.
+
+    Serena's language server starts ``ivy_lsp`` from a copy of Serena's environment, so the entry
+    after Serena's own source decides which engine that child runs. ``serena_launch`` builds the
+    ``panther-serena`` layout and a ``serena-mcp-server`` that records its environment; the engine
+    tree is a scratch repo under ``tmp_path``.
+    """
+
+    @staticmethod
+    def _launch(tmp_path: Path, extra_env: dict[str, str]) -> tuple[dict[str, str], str, Path]:
+        """Run Serena's launcher on a scratch engine repo; return its environment, log, and repo."""
+        repo = _engine_repo(tmp_path)
+        (tmp_path / "tmp").mkdir()
+        environment, log = serena_launch(
+            tmp_path,
+            {"IVY_LSP_DEV_ROOT": str(repo), "TMPDIR": str(tmp_path / "tmp"), **extra_env},
+        )
+        handed = dict(pair.partition("=")[::2] for pair in environment.splitlines())
+        return handed, log, repo
+
+    @staticmethod
+    def _entries(handed: dict[str, str]) -> list[Path]:
+        return [Path(entry).resolve() for entry in handed["PYTHONPATH"].split(":") if entry]
+
+    @staticmethod
+    def _serena_source(tmp_path: Path) -> Path:
+        return tmp_path.joinpath(
+            "panther", "plugins", "services", "testers", "panther_ivy", "submodules",
+            "panther-serena", "src",
+        ).resolve()
+
+    def test_a_pinned_serena_names_the_export_right_after_its_own_source(self, tmp_path):
+        handed, log, repo = self._launch(tmp_path, {})
+
+        sha = _git(repo, "rev-parse", "HEAD")
+        snapshot = (repo / ".engine-snapshots" / sha).resolve()
+        entries = self._entries(handed)
+        assert entries[:2] == [self._serena_source(tmp_path), snapshot]
+        assert repo.resolve() not in entries, "the live tree is no longer on Serena's search path"
+        assert (snapshot / "ivy_lsp" / "__init__.py").is_file()
+        assert handed.get("IVY_ENGINE_MODE") == "pinned"
+        assert handed.get("IVY_ENGINE_COMMIT") == sha
+        assert f"[serena] Engine pinned to commit {sha}" in log
+
+    @pytest.mark.parametrize("value", ["1", "true"])
+    def test_live_by_choice_names_the_tree_right_after_serenas_own_source(self, tmp_path, value):
+        handed, log, repo = self._launch(tmp_path, {"IVY_ENGINE_LIVE": value})
+
+        assert self._entries(handed)[:2] == [self._serena_source(tmp_path), repo.resolve()]
+        assert not (repo / ".engine-snapshots").exists()
+        assert handed.get("IVY_ENGINE_MODE") == "live-optin"
+        assert "[serena] Engine runs LIVE by choice" in log
+
+
 # ---------------------------------------------------------------------------
 # 2026-05-02: SessionStart workspace banner regression
 # ---------------------------------------------------------------------------
 
 
-class TestActiveWorkspaceResolution:
-    """Regression for the 2026-05-02 SessionStart workspace bug.
+class TestSerenaSaysAFailedCall:
+    """Serena's launcher logs the library's failure line under its own prefix."""
 
-    Pre-fix: workspace/detect.py:_active_workspace looked only at
-    detected_root for .ivy-workspace-state.json, but the MCP ivy_workspace
-    tool writes the file at the panther_ivy submodule root. The two
-    differ by six directory segments in PANTHER worktrees, so the banner
-    always rendered 'Active workspace: none' even with an explicitly
-    set workspace. Fix delegates resolution to
-    hook_utils.resolve_workspace_state_path.
+    def test_a_failed_session_lookup_is_in_serenas_log(self, tmp_path):
+        _failing_python(tmp_path / "shim")
+        (tmp_path / "tmp").mkdir()
+
+        _, log = serena_launch(
+            tmp_path,
+            {
+                "PATH": f"{tmp_path / 'shim'}:/usr/bin:/bin",
+                "IVY_SESSION_ID": "",
+                "TMPDIR": str(tmp_path / "tmp"),
+            },
+        )
+
+        lines = log.splitlines()
+        assert (
+            "[serena] Session id lookup (lib.hook_utils.session) FAILED; its stand-in is no id, "
+            "so the launch runs unresolved: RuntimeError: the shim refuses"
+        ) in lines
+        assert "[serena] RuntimeError: the shim refuses" in lines
+        assert "[serena] Session id unresolved; the ivy_lsp child runs without one" in lines
+
+
+class TestTheCardSaysWhichSelection:
+    """The session-start card names this session's selection and says which it is.
+
+    The session's own choice is its file in its Session folder; a session that
+    never chose takes the starting workspace; with none, the card says why and
+    how to set one. The card's groups clause closes every sentence that names
+    no group.
     """
 
-    def test_active_workspace_resolves_panther_ivy_root_fallback(
-        self, run_hook, plugin_root: Path, tmp_path: Path
-    ):
-        """SessionStart banner finds bgp state file written at panther_ivy
-        root when detected_root resolves elsewhere.
-        """
-        panther_ivy = tmp_path / "panther_ivy"
-        (panther_ivy / "protocol-testing").mkdir(parents=True)
-        state_file = panther_ivy / ".ivy-workspace-state.json"
-        state_file.write_text('{"active_group": "bgp", "set_by": "explicit"}')
+    SID = "card-selection-test"
 
+    def _run(self, run_hook, plugin_root: Path, tmp_path: Path, **env: str) -> dict:
+        panther_ivy = tmp_path / "panther_ivy"
+        (panther_ivy / "protocol-testing").mkdir(parents=True, exist_ok=True)
+        (panther_ivy / ".ivyworkspace").write_text(
+            '{"workspace_groups": {"bgp": ["bgp"], "apt": ["apt"]}}'
+        )
         cwd = tmp_path / "elsewhere"
-        cwd.mkdir()
-        script = plugin_root / "hooks" / "scripts" / "workspace/detect.py"
-        out = run_hook(
-            script,
-            {"session_id": "test-regression"},
+        cwd.mkdir(exist_ok=True)
+        return run_hook(
+            plugin_root / "hooks" / "scripts" / "workspace/detect.py",
+            {"session_id": self.SID, "hook_event_name": "SessionStart", "source": "startup"},
             env={
                 "IVY_WORKSPACE_ROOT": str(panther_ivy),
                 "CLAUDE_PLUGIN_ROOT": str(plugin_root),
+                "PANTHER_IVY_STATUSLINE_CACHE_ROOT": str(tmp_path / "cache"),
+                "CLAUDE_ENV_FILE": "",
+                **env,
             },
             cwd=cwd,
         )
-        msg = out.get("systemMessage", "")
-        assert "bgp" in msg, (
-            f"Expected 'bgp' in systemMessage, got: {msg!r}"
+
+    @staticmethod
+    def _context(out: dict) -> str:
+        return out.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    def test_the_sessions_own_choice(self, run_hook, plugin_root: Path, tmp_path: Path):
+        write_selection(tmp_path / "panther_ivy", self.SID, "apt")
+        out = self._run(run_hook, plugin_root, tmp_path, IVY_STARTING_WORKSPACE="bgp")
+        assert (
+            "Active workspace restored: apt (set by: explicit), this session's own "
+            "choice. Use /set-workspace to change or /clear-workspace to remove "
+            "restrictions." in self._context(out)
+        ), out
+        assert "Active workspace: apt." in out.get("systemMessage", ""), out
+
+    def test_the_starting_workspace(self, run_hook, plugin_root: Path, tmp_path: Path):
+        out = self._run(run_hook, plugin_root, tmp_path, IVY_STARTING_WORKSPACE="bgp")
+        assert (
+            "Active workspace: bgp, the starting workspace from IVY_STARTING_WORKSPACE; "
+            "this session has chosen none." in self._context(out)
+        ), out
+
+    def test_a_cleared_selection(self, run_hook, plugin_root: Path, tmp_path: Path):
+        write_selection(tmp_path / "panther_ivy", self.SID, None)
+        out = self._run(run_hook, plugin_root, tmp_path, IVY_STARTING_WORKSPACE="bgp")
+        assert (
+            "No active workspace: this session cleared its selection. Use "
+            "/set-workspace <protocol> to restrict edits. Available: bgp, apt."
+            in self._context(out)
+        ), out
+
+    def test_nothing_stored_names_the_option(
+        self, run_hook, plugin_root: Path, tmp_path: Path
+    ):
+        out = self._run(run_hook, plugin_root, tmp_path)
+        assert (
+            "No active workspace set, and no starting workspace is stored: set the "
+            "plugin option starting_workspace" in self._context(out)
+        ), out
+
+    def test_a_starting_name_the_root_does_not_define(
+        self, run_hook, plugin_root: Path, tmp_path: Path
+    ):
+        out = self._run(run_hook, plugin_root, tmp_path, IVY_STARTING_WORKSPACE="quic")
+        assert (
+            "No active workspace set: the starting workspace 'quic' from "
+            "IVY_STARTING_WORKSPACE names no group of this workspace."
+            in self._context(out)
+        ), out
+
+    def test_the_selection_is_seeded_as_a_session_section(
+        self, run_hook, plugin_root: Path, tmp_path: Path, monkeypatch
+    ):
+        """The renderer's partition key: this session's ``selection``, not ``workspace``."""
+        panther_ivy = tmp_path / "panther_ivy"
+        write_selection(panther_ivy, self.SID, "apt")
+        self._run(run_hook, plugin_root, tmp_path)
+
+        monkeypatch.setenv("PANTHER_IVY_STATUSLINE_CACHE_ROOT", str(tmp_path / "cache"))
+        sc = _statusline_cache()
+        session = json.loads(sc.session_path_for(str(panther_ivy), self.SID).read_text())
+        assert session["selection"] == {"group": "apt", "set_by": "explicit"}
+        default = json.loads(sc.cache_path_for(str(panther_ivy), "default").read_text())
+        assert "protocol" not in default["workspace"], default
+
+
+def _statusline_cache():
+    """The hooks' statusline cache library, as the hook imports it."""
+    import importlib
+    import sys
+
+    scripts = str(Path(__file__).resolve().parent.parent / "hooks" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    return importlib.import_module("lib.statusline_cache")
+
+
+# ---------------------------------------------------------------------------
+# Hook-review map #11 ticket 32, site 13: the MCP status line and a dead server.
+# ---------------------------------------------------------------------------
+
+
+#: The session every ``_mcp_status`` call below judges (Statusline Repair ticket 20).
+_CARD_SID = "workspace-card-test"
+
+
+class TestMcpStatusDoesNotBelieveADeadServersLog:
+    """``[MCP-READY]`` in a dead server's log is evidence about a previous one.
+
+    ``_mcp_status`` scanned ``/tmp/ivy-mcp-latest.log`` for the sentinel and
+    reported ``ready`` on a match, with no check that the process which wrote
+    it still exists. ``-latest.log`` was a symlink onto a per-PID file, so the
+    sentinel outlived its server by however long the symlink did, and the
+    card injected at SessionStart then told the model the MCP server was up
+    when nothing was listening.
+
+    Since hook-to-tool-contract ticket 22 the card reads the log through
+    ``server_evidence.mcp_log``, like ``mcp/indexing-ready.py``,
+    ``mcp/indexing-wait.py`` and ``mcp/health.py``: one path, one set of
+    sentinels, one owner gate. Since Statusline Repair ticket 20 that log is
+    the payload session's own, so each case seeds this session's log with
+    ``conftest.py``'s ``server_evidence_seeds``.
+    """
+
+    def _module(self, plugin_root: Path):
+        import importlib.util
+        import sys as _sys
+
+        scripts = plugin_root / "hooks" / "scripts"
+        if str(scripts) not in _sys.path:
+            _sys.path.insert(0, str(scripts))
+        path = scripts / "workspace" / "detect.py"
+        spec = importlib.util.spec_from_file_location("ticket32_detect", path)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def _owner(self, plugin_root, monkeypatch, state: str) -> None:
+        """Make the log's owner read as ``state``, whatever the process table can answer.
+
+        ``server_evidence`` looks ``session`` up at call time and
+        ``log_owner_state`` resolves ``pid_state`` from its module globals, so
+        patching there exercises the real gate. The patch keeps each case
+        independent of the process table: ``pid_state`` shells out to
+        ``/bin/ps``, which the sandbox refuses (``unknown``).
+        """
+        import sys as _sys
+
+        _sys.path.insert(0, str(plugin_root / "hooks" / "scripts"))
+        from lib.hook_utils import session as session_mod
+
+        monkeypatch.setattr(session_mod, "pid_state", lambda _pid: state)
+
+    def test_a_dead_owner_reports_stale_not_ready(
+        self, plugin_root, monkeypatch, server_evidence_seeds
+    ):
+        """A definitely-dead owner's log is a previous server's.
+
+        Patched to ``dead`` since hook-tool-contract ticket 24: this case used to
+        rely on ``is_pid_alive`` collapsing "``ps`` cannot run" into death, and
+        an owner ``ps`` cannot see is now *undetermined* (ticket 23), not dead.
+        """
+        self._owner(plugin_root, monkeypatch, "dead")
+        module = self._module(plugin_root)
+        server_evidence_seeds.log(_CARD_SID, 999999, "[MCP-READY] tools registered\n")
+        assert module._mcp_status(_CARD_SID) == ("stale (previous server)", "")
+
+    def test_an_undetermined_owner_is_trusted_and_said_so(
+        self, plugin_root, monkeypatch, server_evidence_seeds
+    ):
+        """Ticket 23, ruling 5, landed by 22: ``detect.py`` follows the startup
+        wait -- it trusts the log of an owner ``ps`` cannot see and names the
+        doubt in the startup wait's words.
+        """
+        self._owner(plugin_root, monkeypatch, "unknown")
+        module = self._module(plugin_root)
+        server_evidence_seeds.log(_CARD_SID, 4242, "[MCP-READY] tools registered\n")
+        assert module._mcp_status(_CARD_SID) == ("ready", " (log owner undetermined)")
+
+    def test_an_undetermined_owner_without_the_sentinel_is_starting_and_said_so(
+        self, plugin_root, monkeypatch, server_evidence_seeds
+    ):
+        """``starting`` is read from the same log, so it carries the same doubt."""
+        self._owner(plugin_root, monkeypatch, "unknown")
+        module = self._module(plugin_root)
+        server_evidence_seeds.log(_CARD_SID, 4242, "booting\n")
+        assert module._mcp_status(_CARD_SID) == ("starting", " (log owner undetermined)")
+
+    def _capture(self, module, monkeypatch) -> tuple[dict, list]:
+        """Capture the two seed writes: ``workspace`` (shared) and ``mcp`` (session)."""
+        shared: dict[str, dict] = {}
+        session: list[tuple] = []
+        monkeypatch.setattr(
+            module, "_statusline_update_sections", lambda sections: shared.update(sections)
         )
+        monkeypatch.setattr(
+            module,
+            "_session_update",
+            lambda sid, section, data, **kw: session.append((sid, section, data)),
+        )
+        return shared, session
+
+    def test_the_statusline_gets_the_status_without_the_note(
+        self, plugin_root, tmp_path, monkeypatch, server_evidence_seeds
+    ):
+        """The note is for the card. ``_seed_statusline`` maps the exact strings
+        ``ready`` / ``starting``, so a note inside the status would have dropped an
+        undetermined owner's ``ready`` -- the opposite of ruling 5.
+
+        Since Statusline Repair ticket 19 (ticket 10 Q2/Q7, plan-time ruling P1)
+        the seed is SessionStart's **provisional** value: ``ready`` and
+        ``starting`` both write ``starting``, marked, in this session's file;
+        ``indexing-wait.py`` writes the final verdict.
+        """
+        self._owner(plugin_root, monkeypatch, "unknown")
+        module = self._module(plugin_root)
+        server_evidence_seeds.log(_CARD_SID, 4242, "[MCP-READY] tools registered\n")
+        shared, session = self._capture(module, monkeypatch)
+        status, _note = module._mcp_status(_CARD_SID)
+        module._seed_statusline(
+            str(tmp_path),
+            "panther",
+            module.SessionSelection(group="bgp", set_by="explicit"),
+            status,
+            _CARD_SID,
+        )
+        assert "mcp" not in shared
+        assert shared["workspace"]["root"] == str(tmp_path)
+        assert session == [
+            (_CARD_SID, "selection", {"group": "bgp", "set_by": "explicit"}),
+            (_CARD_SID, "mcp", {"status": "starting", "provisional": True}),
+        ]
+
+    @pytest.mark.parametrize(
+        "status", ["not started", "stale (previous server)", "anything else"]
+    )
+    def test_no_hard_evidence_writes_no_mcp(self, plugin_root, tmp_path, monkeypatch, status):
+        """P1: detect.py reads mtimes only, never ``ps``, so it holds no hard evidence of death;
+        a status that is neither ``ready`` nor ``starting`` seeds no ``mcp`` at all."""
+        module = self._module(plugin_root)
+        shared, session = self._capture(module, monkeypatch)
+        module._seed_statusline(
+            str(tmp_path),
+            "panther",
+            module.SessionSelection(group="bgp", set_by="explicit"),
+            status,
+            _CARD_SID,
+        )
+        assert "workspace" in shared
+        # The selection is seeded whatever the server's status; no mcp is.
+        assert session == [
+            (_CARD_SID, "selection", {"group": "bgp", "set_by": "explicit"})
+        ]
+
+    def test_a_live_owner_still_reports_ready(
+        self, plugin_root, monkeypatch, server_evidence_seeds
+    ):
+        """The gate must not swallow the signal it guards."""
+        self._owner(plugin_root, monkeypatch, "alive")
+        module = self._module(plugin_root)
+        server_evidence_seeds.log(_CARD_SID, 4242, "[MCP-READY] tools registered\n")
+        assert module._mcp_status(_CARD_SID) == ("ready", "")
+
+    def test_an_absent_log_still_reports_not_started(self, plugin_root, server_evidence_seeds):
+        module = self._module(plugin_root)
+        assert module._mcp_status(_CARD_SID) == ("not started", "")
+
+    def test_a_live_owner_without_the_sentinel_is_still_starting(
+        self, plugin_root, monkeypatch, server_evidence_seeds
+    ):
+        self._owner(plugin_root, monkeypatch, "alive")
+        module = self._module(plugin_root)
+        server_evidence_seeds.log(_CARD_SID, 4242, "booting\n")
+        assert module._mcp_status(_CARD_SID) == ("starting", "")
+
+    def test_a_pid_file_with_no_log_yet_is_starting(
+        self, plugin_root, monkeypatch, server_evidence_seeds
+    ):
+        """Statusline Repair ticket 20: at SessionStart this session's server is often still
+        launching -- the launcher writes its PID file before the server writes a log. Read from
+        the file's mtime, so no ``ps`` is spent; ``not started`` would seed the statusline ``down``.
+        """
+        monkeypatch.setattr(
+            self._module(plugin_root).server_evidence._session(),
+            "pid_state",
+            lambda _pid: pytest.fail("no ps for a PID file's existence"),
+        )
+        module = self._module(plugin_root)
+        server_evidence_seeds.pid(_CARD_SID, 4242)
+        assert module._mcp_status(_CARD_SID) == ("starting", "")
+
+    def test_a_peers_ready_server_is_not_this_sessions(
+        self, plugin_root, monkeypatch, server_evidence_seeds
+    ):
+        """Statusline Repair ticket 20: until then the card read the machine-wide log, whichever
+        server started last on the machine -- so a peer's ``[MCP-READY]`` said this session's
+        server was ready before it had started."""
+        self._owner(plugin_root, monkeypatch, "alive")
+        module = self._module(plugin_root)
+        server_evidence_seeds.pid("a-peer-session", 4242)
+        server_evidence_seeds.log("a-peer-session", 4242, "[MCP-READY] tools registered\n")
+        assert module._mcp_status(_CARD_SID) == ("not started", "")
+
+    def test_a_payload_naming_no_session_is_not_judged(self, plugin_root, tmp_path, monkeypatch):
+        """No session, no server of its own; the cache maps the words to ``unknown``."""
+        module = self._module(plugin_root)
+        status, note = module._mcp_status(None)
+        assert (status, note) == ("not judged (the hook input names no session)", "")
+        shared, session = self._capture(module, monkeypatch)
+        module._seed_statusline(
+            str(tmp_path),
+            "panther",
+            module.SessionSelection(group="bgp", set_by="explicit"),
+            status,
+            None,
+        )
+        # No session, no session file: the workspace section alone.
+        assert set(shared) == {"workspace"}
+        assert session == []

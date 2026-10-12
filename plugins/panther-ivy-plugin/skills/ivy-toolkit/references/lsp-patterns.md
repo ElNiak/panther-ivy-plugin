@@ -178,7 +178,7 @@ Resolve callers (incomingCalls) or callees (outgoingCalls) for a call hierarchy 
 | Find definition | `LSP goToDefinition` (in validation) or `Grep` + `Read` (general) |
 | All references | `LSP findReferences` (in validation) or `Grep` (general) |
 | File structure | `LSP documentSymbol` (in validation) or `ivy_model_info` (general) |
-| Model analysis | Always `ivy_diagnostics`, `ivy_visualize(view="summary")` (MCP tools) |
+| Model analysis | Always `ivy_diagnostics`, `ivy_visualize(mode="summary")` (MCP tools) |
 | Coverage | Always `ivy_coverage` (MCP tool) |
 
 ### Diagnostics in Claude Code

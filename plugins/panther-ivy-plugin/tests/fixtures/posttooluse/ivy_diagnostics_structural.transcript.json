@@ -1,0 +1,16 @@
+{
+  "session_id": "f2102acf-fff9-48c2-816b-40b59d45ba3b",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_diagnostics",
+  "tool_input": {
+    "relative_path": "protocol-testing/bgp/bgp_utils/bgp_time.ivy",
+    "mode": "structural",
+    "layers": null,
+    "min_severity": null,
+    "scope": ""
+  },
+  "tool_response": "{\"success\": true, \"file\": \"protocol-testing/bgp/bgp_utils/bgp_time.ivy\", \"mode\": \"structural\", \"diagnostics\": [], \"diagnostic_count\": 0, \"error_count\": 0, \"warning_count\": 0}",
+  "_rendered_markdown": "## Diagnostics (structural mode)\n**File**: `protocol-testing/bgp/bgp_utils/bgp_time.ivy`\nNo issues found.",
+  "_provenance": "ivy-lsp MCP server, session f2102acf-fff9-48c2-816b-40b59d45ba3b, 2026-09-07",
+  "_provenance_note": "Both shapes are verbatim from ONE real CallToolResult in this session's ivy-mcp log: `tool_response` is what a hook receives (Claude Code hands it JSON.stringify(structuredContent) and drops the text blocks), and `_rendered_markdown` is the text block the same response carried, which a server without structuredContent would deliver instead. `tool_input` is the request's own `params.arguments` from the same log, so nothing here is reconstructed, so a [wire, markdown] parametrization over this fixture compares two real renders of the same result rather than a guess."
+}

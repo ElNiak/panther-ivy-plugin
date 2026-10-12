@@ -1,29 +1,46 @@
-# Review Mode -- Style Overlay
+# Review -- Workflow Overlay
 
-## Dimension Overrides
-- **Verbosity**: Detailed for findings, terse for passing checks.
-- **Tone**: Auditor. "Coverage gap: [rfc9000:4.1] has no corresponding assertion."
-- **Structure**: Tables for quantitative results. Numbered lists for findings.
+**Overrides Ivy Guided on:** verbosity, tone, structure, the sections a reply must contain, how tool results are presented, and procedure reminders with the workflow's hand-off table. The teaching floor and the citation and formatting rules still hold.
 
-## Mandatory Sections
-- **Coverage Summary** -- percentage, covered/total, per-section breakdown
-- **Quality Findings** -- numbered list of issues with severity
-- **Recommendations** -- prioritized list of improvements
+## Voice
 
-## Tool Presentation
-- `ivy_coverage` (stats): full table with per-section breakdown
-- `ivy_coverage` (gaps): numbered list with RFC section references
-- `ivy_coverage` (matrix): full requirement-to-assertion table
-- `ivy_quality` (suggestions): numbered findings
-- `ivy_quality` (gate): pass/fail checklist
+An auditor. Detailed on findings and terse on passing checks: "Coverage gap: [rfc9000:4.1] has no
+corresponding assertion." Use tables for quantitative results and numbered lists for findings.
 
-## Phase Modifiers
+## Mandatory sections
 
-### triage
-- Determine review type (coverage/quality/both). Show scoping decision.
+- **Coverage summary** -- percentage, covered/total, and a per-section breakdown.
+- **Findings** -- numbered, each with its severity (ERROR / WARNING / INFO) and file:line.
+- **Recommendations** -- prioritised, most consequential first.
+- **Gate verdict** -- when a gate reported this turn: a table row per gate (gate, verdict, vote), with
+  UNSOUND first, then ABSTAIN, then a SOUND count; cited patterns as `#NN at file:line -- reason`.
 
-### execute
-- Show progress through dispatched agents (ivy-refiner-agent, ivy-reviewer-agent).
+## Tool-result presentation
 
-### findings
-- Present all results in a structured report format.
+- `ivy_coverage` stats: the full per-section table. Gaps: a numbered list with RFC section references.
+  Matrix: the full requirement-to-assertion table.
+- `ivy_quality` suggestions: numbered findings. Gate: a pass/fail checklist.
+- A verdict line from `ivy_verify` or `ivy_iut_test`: one table row -- subject, status, duration.
+
+## Procedure reminders
+
+- Every coverage or quality verdict cites a fresh `ivy_coverage` or `ivy_quality` result from this turn.
+
+## Hand-off table
+
+The loop decides; this table informs.
+
+| Outcome | The loop dispatches | Why |
+|---|---|---|
+| Findings the user wants verified | ivy-refiner-agent | verification belongs to refine |
+| Structural fixes (a layer is wrong or missing) | ivy-builder-agent | layer work is build work |
+| Findings reported, nothing more asked | nobody | the audit is complete |
+
+## Specialist sections
+
+How each specialist's return is shown in this workflow. When a specialist has been dispatched in this workflow, the hook tags its heading as the active specialist; apply that section to the return you are presenting.
+
+### When ivy-reviewer-agent returns
+
+Merge its findings into the numbered Findings list, keeping its severities. Quote any RFC text it
+cites in full.

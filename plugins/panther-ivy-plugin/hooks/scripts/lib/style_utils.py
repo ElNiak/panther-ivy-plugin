@@ -50,21 +50,28 @@ def load_style_file(plugin_root: str, relative_path: str) -> str | None:
 def compose_style(
     plugin_root: str,
     workflow: str | None,
-    phase: str | None,
+    active_agent: str | None = None,
 ) -> str:
-    """Compose the workflow overlay with active phase highlighted.
+    """Compose the workflow overlay with the active specialist's section marked.
 
-    Base formatting conventions are handled by output styles at the session
-    level. This function only returns the workflow overlay when a workflow
-    is active.
+    The session-wide base is the Ivy Guided output style; this returns only the
+    per-workflow overlay composed on top of it, and only while a workflow is
+    active (style-composition map, ticket 04: one overlay per workflow, with a
+    section per specialist). The section of the most recently dispatched
+    specialist is marked, because the overlay composes at UserPromptSubmit,
+    when no specialist is running and "active" can only mean the last one
+    dispatched.
 
     Args:
         plugin_root: Path to the plugin root directory.
         workflow: Active workflow name (e.g., "refine"), or None.
-        phase: Active phase within the workflow (e.g., "compile"), or None.
+        active_agent: Short name of the specialist most recently dispatched in
+            this workflow (e.g., "ivy-builder-agent"), or None when none has
+            been.
 
     Returns:
-        Workflow overlay markdown, or empty string if no workflow active.
+        Workflow overlay markdown, or empty string if no workflow is active or
+        the workflow has no overlay.
     """
     if not workflow:
         return ""
@@ -73,19 +80,23 @@ def compose_style(
     if not overlay:
         return ""
 
-    if phase:
-        overlay = _highlight_active_phase(overlay, phase)
+    if active_agent:
+        overlay = _mark_active_specialist(overlay, active_agent)
 
     return overlay
 
 
-def _highlight_active_phase(overlay: str, phase: str) -> str:
-    """Mark the active phase section with [ACTIVE PHASE] in the overlay content."""
+def _mark_active_specialist(overlay: str, agent: str) -> str:
+    """Mark ``### When <agent> returns`` with ``[ACTIVE SPECIALIST]``.
+
+    Exact match on the agent's short name; an agent with no section in this
+    overlay marks nothing, and the body alone applies.
+    """
     pattern = re.compile(
-        rf"^(###\s+{re.escape(phase)})\s*$",
+        rf"^(###\s+When\s+{re.escape(agent)}\s+returns)\s*$",
         re.MULTILINE,
     )
-    return pattern.sub(rf"\1 [ACTIVE PHASE]", overlay)
+    return pattern.sub(r"\1 [ACTIVE SPECIALIST]", overlay)
 
 
 def resolve_plugin_root() -> str:

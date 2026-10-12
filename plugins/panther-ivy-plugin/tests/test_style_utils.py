@@ -70,40 +70,47 @@ class TestComposeStyle:
         styles_dir = tmp_path / "styles"
         styles_dir.mkdir()
         (styles_dir / "base.md").write_text("# Base\nbase rules\n")
-        result = mod.compose_style(str(tmp_path), workflow=None, phase=None)
+        result = mod.compose_style(str(tmp_path), workflow=None)
         assert result == ""
 
-    def test_overlay_only_when_workflow_active(self, tmp_path):
-        mod = _import()
+    @staticmethod
+    def _overlay(tmp_path) -> None:
         styles_dir = tmp_path / "styles"
         (styles_dir / "overlays").mkdir(parents=True)
         (styles_dir / "base.md").write_text("# Base\nbase rules\n")
         (styles_dir / "overlays" / "refine.md").write_text(
-            "# Verify\nverify rules\n\n## Phase Modifiers\n\n"
-            "### compile\ncompile stuff\n\n### diagnose\ndiagnose stuff\n"
+            "# Refine\nrefine rules\n\n"
+            "## When ivy-refiner-agent returns\n\nrefiner stuff\n\n"
+            "### When ivy-refiner-agent returns\nrefiner stuff\n\n"
+            "### When ivy-builder-agent returns\nbuilder stuff\n"
         )
-        result = mod.compose_style(str(tmp_path), workflow="refine", phase="compile")
-        assert "base rules" not in result
-        assert "verify rules" in result
-        assert "[ACTIVE PHASE]" in result
-        assert "compile stuff" in result
 
-    def test_missing_phase_still_includes_overlay(self, tmp_path):
+    def test_marks_only_the_named_specialists_section(self, tmp_path):
         mod = _import()
-        styles_dir = tmp_path / "styles"
-        (styles_dir / "overlays").mkdir(parents=True)
-        (styles_dir / "base.md").write_text("# Base\nbase rules\n")
-        (styles_dir / "overlays" / "refine.md").write_text("# Verify\nverify rules\n")
-        result = mod.compose_style(str(tmp_path), workflow="refine", phase="unknown")
-        assert "verify rules" in result
-        assert "[ACTIVE PHASE]" not in result
+        self._overlay(tmp_path)
+        result = mod.compose_style(
+            str(tmp_path), workflow="refine", active_agent="ivy-builder-agent"
+        )
+        assert "base rules" not in result
+        assert "refine rules" in result
+        assert "### When ivy-builder-agent returns [ACTIVE SPECIALIST]" in result
+        assert result.count("[ACTIVE SPECIALIST]") == 1
+
+    @pytest.mark.parametrize("agent", [None, "ivy-experimenter-agent", "ivy-builder"])
+    def test_an_absent_or_unmatched_agent_marks_nothing(self, tmp_path, agent):
+        """Exact match only: a prefix of a name is not the name."""
+        mod = _import()
+        self._overlay(tmp_path)
+        result = mod.compose_style(str(tmp_path), workflow="refine", active_agent=agent)
+        assert "refine rules" in result
+        assert "[ACTIVE SPECIALIST]" not in result
 
     def test_missing_overlay_returns_empty(self, tmp_path):
         mod = _import()
         styles_dir = tmp_path / "styles"
         styles_dir.mkdir()
         (styles_dir / "base.md").write_text("# Base\nbase rules\n")
-        result = mod.compose_style(str(tmp_path), workflow="nonexistent", phase=None)
+        result = mod.compose_style(str(tmp_path), workflow="nonexistent")
         assert result == ""
 
 

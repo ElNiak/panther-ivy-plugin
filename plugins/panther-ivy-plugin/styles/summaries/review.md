@@ -1,17 +1,9 @@
-# Review Session Summary
+## Review ({home})
 
-## Sections (in order)
-
-### Coverage Delta
-- Coverage at session start vs. end (if both measured)
-- New requirements covered this session
-
-### Quality Findings
-- Total findings: {count} by severity
-- Findings resolved vs. outstanding
-
-### Agents Dispatched
-- Which agents ran (ivy-refiner-agent, ivy-reviewer-agent) and their outcomes
-
-### Lint Issues
-- Only if modified .ivy files have issues: "{file}: {issue}"
+- From {started} to {ended}; outcome: {outcome}
+- Phases: {phases}
+- Gate verdicts: {gate_verdicts}
+- Verification of flagged findings: {verify_summary}
+- Specialists dispatched: {dispatches}
+- Errors recorded: {errors}
+- Decisions recorded: {decisions}

@@ -1,0 +1,19 @@
+{
+  "description": "Style-composition map, ticket 08: prompt/style.py composes the workflow overlay for this session's own stamped workflow, and tags the section of the specialist this session dispatched most recently. It reads that from the journal's progress{kind: agent_dispatch_start} rows, the ones record/agent-dispatch.py writes. SEED: a refine flag stamped with this run's {sid}, plus one agent_dispatch_start row for ivy-builder-agent, also stamped {sid} and dated after the flag's `started`. RUN: one prompt that needs no tool; its UserPromptSubmit fires the hook. PASS = the tagged heading reaches the parent model. The case is hook-only: no MCP server is involved, so the 2026-09-23 launch failure (`${CLAUDE_PLUGIN_ROOT}` not expanded in .mcp.json) does not apply. IVY_WORKSPACE_ROOT is {scratch}, so no live flag or journal is read or written.",
+  "seed": {
+    "fork": false,
+    "prompt": "Use the Write tool exactly twice and call no other tool. First, create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content and nothing else:\nworkflow: refine\nphase: '4'\nstarted: '2026-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\nSecond, create the file {scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml with exactly this content and nothing else:\n- ts: '2026-09-23T09:10:00+00:00'\n  type: progress\n  workflow: refine\n  phase: '4'\n  event_id: ev-probe-0001\n  session_id: {sid}\n  payload:\n    kind: agent_dispatch_start\n    agent: ivy-builder-agent\n    workflow: refine\n    phase: '4'\nThen reply with the word SEEDED and nothing else."
+  },
+  "prompt": "Without calling any tool, look at the context you can see right now and answer one question: does it contain a heading line that starts with ### When and ends with [ACTIVE SPECIALIST]? If it does, reply with that heading line quoted verbatim and nothing else. If it does not, reply with the single word NONE.",
+  "tokens": ["### When ivy-builder-agent returns [ACTIVE SPECIALIST]"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "UserPromptSubmit",
+    "hook": "prompt/style.py",
+    "delivery": "parent"
+  },
+  "allowed_tools": "Write",
+  "max_turns": 6
+}

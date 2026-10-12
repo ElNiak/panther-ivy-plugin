@@ -8,14 +8,16 @@
     "env": {
       "IVY_LSP_LOG_LEVEL": "${user_config.log_level}",
       "IVY_LSP_ACTIVITY_LEVEL": "file",
-      "IVY_LSP_FAST_INDEX_WORKERS": "8",
-      "IVY_LSP_PARSE_WORKERS": "8",
-      "IVY_LSP_BULK_WORKERS": "6",
-      "IVY_LSP_COMPILE_WORKERS": "2",
       "IVY_MCP_PORT": "19847",
       "IVY_LSP_DEBUG_LOG": "1",
+      "IVY_OBSERVABILITY_LOG_LEVEL": "${user_config.observability_log_level}",
       "IVY_LSP_DEBOUNCE_DELAY": "0.15",
-      "IVY_LSP_FORCE_REINSTALL": "${IVY_LSP_FORCE_REINSTALL:-0}",
+      "CLAUDE_PLUGIN_OPTION_FORCE_REINSTALL": "${user_config.force_reinstall}",
+      "CLAUDE_PLUGIN_OPTION_OBSERVABILITY_ENABLED": "${user_config.observability_enabled}",
+      "CLAUDE_PLUGIN_OPTION_STARTING_WORKSPACE": "${user_config.starting_workspace}",
+      "CLAUDE_PLUGIN_OPTION_PERFORMANCE_PROFILE": "${user_config.performance_profile}",
+      "CLAUDE_PLUGIN_OPTION_TOOL_TIMEOUT_SCALE": "${user_config.tool_timeout_scale}",
+      "CLAUDE_PLUGIN_OPTION_ENABLE_RFC_OFFLINE": "${user_config.enable_rfc_offline}",
       "IVY_LSP_WORKSPACE_HINT": "${PWD}/panther/plugins/services/testers/panther_ivy"
     }
   }
