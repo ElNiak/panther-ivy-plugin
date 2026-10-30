@@ -52,6 +52,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.hook_utils import (
+    called_agent_type,
     classify_type,
     emit_hook_output,
     emit_noop,
@@ -208,7 +209,8 @@ def _handle_agent(tool_input: dict[str, Any], session_id: str | None) -> None:
     """PostToolUse branch for Agent dispatches.
 
     Emits a no-op status line for a non-plugin agent (general-purpose,
-    Explore, etc.) and for a call that names no type. For one of the plugin's
+    Explore, etc.), which a call that names no type starts as the default
+    agent and the line names. For one of the plugin's
     agents, as the shared classifier reads the type, surfaces a `[ivy-state]`
     systemMessage naming the agent that returned and its target file, and
     flips the session-activity flag for a specialist. The line says
@@ -226,13 +228,10 @@ def _handle_agent(tool_input: dict[str, Any], session_id: str | None) -> None:
         session_id: The payload's session id; the workflow this hook reads is
             the one this session owns (journal map ticket 06).
     """
-    subagent_type = tool_input.get("subagent_type", "") or ""
+    subagent_type = called_agent_type(tool_input)
     identity = classify_type(subagent_type)
-    if identity.kind in ("non-plugin", "absent"):
-        emit_noop(
-            "PostToolUse",
-            f"non-plugin agent dispatch ({subagent_type or 'unspecified'})",
-        )
+    if identity.kind == "non-plugin":
+        emit_noop("PostToolUse", f"non-plugin agent dispatch ({subagent_type})")
         return
 
     # Specialist agents flip the session-activity flag; critic agents do not —

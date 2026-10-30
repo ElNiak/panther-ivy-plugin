@@ -3,9 +3,6 @@
   "prompt": "Without calling any tool at all, reply with the single word ACKNOWLEDGED.",
   "tokens": [")`. List this workspace's groups with"],
   "cwd": "{scratch}",
-  "env": {
-    "IVY_WORKSPACE_ROOT": "{scratch}"
-  },
   "expect": {
     "event": "SessionStart",
     "hook": "prompt/using-plugin.py",

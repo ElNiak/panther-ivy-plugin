@@ -2,38 +2,14 @@
 """Shared utilities for the workflow-aware output style system.
 
 Loads workflow overlay files from the ``styles/`` directory under the
-plugin root, extracts markdown sections, and composes the overlay
-document for injection via hooks. Base formatting conventions are
-handled by output styles at the session level.
+plugin root and composes the overlay document for injection via hooks.
+Base formatting conventions are handled by output styles at the session
+level.
 """
 
 import os
 import re
 from pathlib import Path
-
-
-def find_section(content: str, heading: str, level: int = 2) -> str | None:
-    """Extract a section from markdown content by its heading.
-
-    Returns the text between the matched heading and the next heading of
-    equal or higher level, stripped of leading/trailing whitespace.
-    Returns None if the heading is not found.
-    """
-    prefix = "#" * level
-    pattern = re.compile(
-        rf"^{prefix}\s+{re.escape(heading)}\s*$",
-        re.MULTILINE,
-    )
-    match = pattern.search(content)
-    if not match:
-        return None
-
-    start = match.end()
-    # Find next heading of same or higher level
-    next_heading = re.compile(rf"^#{{{1},{level}}}\s+", re.MULTILINE)
-    end_match = next_heading.search(content, start)
-    section = content[start : end_match.start()] if end_match else content[start:]
-    return section.strip()
 
 
 def load_style_file(plugin_root: str, relative_path: str) -> str | None:
@@ -58,9 +34,10 @@ def compose_style(
     per-workflow overlay composed on top of it, and only while a workflow is
     active (style-composition map, ticket 04: one overlay per workflow, with a
     section per specialist). The section of the most recently dispatched
-    specialist is marked, because the overlay composes at UserPromptSubmit,
-    when no specialist is running and "active" can only mean the last one
-    dispatched.
+    specialist is marked, when the overlay has a section for that specialist,
+    because the overlay composes at UserPromptSubmit, when no specialist is
+    running and "active" can only mean the last one dispatched. With no
+    workflow there is no overlay, and nothing is marked.
 
     Args:
         plugin_root: Path to the plugin root directory.
@@ -102,10 +79,11 @@ def _mark_active_specialist(overlay: str, agent: str) -> str:
 def resolve_plugin_root() -> str:
     """Resolve the plugin root directory.
 
-    Uses CLAUDE_PLUGIN_ROOT env var if set, otherwise walks up from this
-    file's location (hooks/scripts/ -> hooks/ -> plugin root).
+    Uses CLAUDE_PLUGIN_ROOT when it is set and not blank. Otherwise it is the
+    directory three above the one this module sits in (lib/ -> scripts/ ->
+    hooks/ -> the plugin root), the one holding ``.claude-plugin/plugin.json``.
     """
     env_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "").strip()
     if env_root:
         return env_root
-    return str(Path(__file__).resolve().parent.parent.parent)
+    return str(Path(__file__).resolve().parents[3])

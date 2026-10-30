@@ -44,6 +44,7 @@ target_protocol: quic
 rfc_source: rfc9000
 target_role: server
 iut_layer: picoquic
+effort: e-<12 hex>   # the build effort, named before the build was dispatched
 ```
 
 ## Step 4 — Scaffold Phase 2 (Blueprint)
@@ -59,8 +60,12 @@ applies the 14-layer template. For QUIC server NCT the relevant subset:
 | 4 — Connection | `quic_stack/quic_connection.ivy` | exists |
 | 7 — Test spec | `quic_tests/server_tests/quic_server_test_handshake.ivy` | NEW |
 
-`build-state.yaml.layers` records each layer's status; only layer 7 will
-be authored in this run.
+Only layer 7 will be authored in this run, so it is the one planned file:
+Phase 2 opens one work ticket for it in the build effort, which the
+orchestrator opened with the user's answer before it dispatched the build.
+Its includes already exist, so the ticket has no blockers. Phase 3 claims
+the ticket before writing the file and closes it done, citing the compile,
+once the file compiles.
 
 ## Step 5 — Scaffold Phase 3 (Implement layer 7)
 

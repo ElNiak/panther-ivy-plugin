@@ -17,16 +17,10 @@
     "MCP liveness check failed. If this persists"
   ],
   "cwd": "{scratch}",
-  "env": {
-    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
-    "PANTHER_IVY_STATUSLINE_CACHE_ROOT": "{scratch}/statusline-cache",
-    "IVY_SESSION_ID": ""
-  },
   "setup": {
     "scratch_files": {
-      "run/.keep": "",
       "protocol-testing/.keep": "",
-      "tools/snap.py": "\"\"\"Print this session's MCP evidence at one moment.\n\nUsage: python3 snap.py <label> <session id>\n\nPrints this session's PID files with a kill -0 verdict each, its statusline session file,\nits MCP health breaker slot and the names of its MCP logs, all read from the run's observability\ndirectory, which the probe's environment redirects.\n\"\"\"\n\nimport glob\nimport os\nimport sys\n\nlabel, sid = sys.argv[1], sys.argv[2]\nprint(f\"== snapshot {label}\")\n\npid_dir = os.path.join(os.environ.get(\"IVY_OBSERVABILITY_DIR\", \"\"), \"sessions\", sid)\npid_files = sorted(glob.glob(os.path.join(pid_dir, \"*.pid\")))\nfor path in pid_files:\n    name = os.path.basename(path)\n    try:\n        pid = int(open(path).read().strip())\n    except (OSError, ValueError) as exc:\n        print(f\"pid-file {name} unreadable ({exc.__class__.__name__})\")\n        continue\n    try:\n        os.kill(pid, 0)\n        verdict = \"alive\"\n    except ProcessLookupError:\n        verdict = \"dead\"\n    except PermissionError:\n        verdict = \"alive (not ours)\"\n    print(f\"pid-file {name} pid={pid} {verdict}\")\nif not pid_files:\n    print(\"pid-file none\")\n\ncache = os.environ.get(\"PANTHER_IVY_STATUSLINE_CACHE_ROOT\", \"\")\nsession_files = glob.glob(os.path.join(cache, \"*\", \"sessions\", sid, \"session.json\"))\nfor path in session_files:\n    print(\"session-file \" + open(path).read().strip())\nif not session_files:\n    print(\"session-file none\")\n\nobs = os.environ.get(\"IVY_OBSERVABILITY_DIR\", \"\")\nfolder = os.path.join(obs, \"sessions\", sid)\nslots = glob.glob(os.path.join(folder, \"**\", \"mcp-health-state.json\"), recursive=True)\nfor path in slots:\n    print(f\"breaker {os.path.relpath(path, folder)} \" + open(path).read().strip())\nif not slots:\n    print(\"breaker none\")\n\nlogs = sorted(glob.glob(os.path.join(folder, \"ivy-mcp-*.log\")))\nfor path in logs:\n    print(f\"mcp-log {os.path.basename(path)} {os.path.getsize(path)} B\")\nif not logs:\n    print(\"mcp-log none\")\n"
+      "tools/snap.py": "\"\"\"Print this session's MCP evidence at one moment.\n\nUsage: python3 snap.py <label> <session id>\n\nPrints this session's PID files with a kill -0 verdict each, its statusline session file,\nits MCP health breaker slot and the names of its MCP logs, all read from the run's observability\ndirectory, which the probe's environment redirects.\n\"\"\"\n\nimport glob\nimport os\nimport sys\n\nlabel, sid = sys.argv[1], sys.argv[2]\nprint(f\"== snapshot {label}\")\n\npid_dir = os.path.join(os.environ.get(\"IVY_OBSERVABILITY_DIR\", \"\"), \"sessions\", sid)\npid_files = sorted(glob.glob(os.path.join(pid_dir, \"*.pid\")))\nfor path in pid_files:\n    name = os.path.basename(path)\n    try:\n        pid = int(open(path).read().strip())\n    except (OSError, ValueError) as exc:\n        print(f\"pid-file {name} unreadable ({exc.__class__.__name__})\")\n        continue\n    try:\n        os.kill(pid, 0)\n        verdict = \"alive\"\n    except ProcessLookupError:\n        verdict = \"dead\"\n    except PermissionError:\n        verdict = \"alive (not ours)\"\n    print(f\"pid-file {name} pid={pid} {verdict}\")\nif not pid_files:\n    print(\"pid-file none\")\n\nsession_files = glob.glob(os.path.join(pid_dir, \"statusline-session.json\"))\nfor path in session_files:\n    print(\"session-file \" + open(path).read().strip())\nif not session_files:\n    print(\"session-file none\")\n\nobs = os.environ.get(\"IVY_OBSERVABILITY_DIR\", \"\")\nfolder = os.path.join(obs, \"sessions\", sid)\nslots = glob.glob(os.path.join(folder, \"**\", \"mcp-health-state.json\"), recursive=True)\nfor path in slots:\n    print(f\"breaker {os.path.relpath(path, folder)} \" + open(path).read().strip())\nif not slots:\n    print(\"breaker none\")\n\nlogs = sorted(glob.glob(os.path.join(folder, \"ivy-mcp-*.log\")))\nfor path in logs:\n    print(f\"mcp-log {os.path.basename(path)} {os.path.getsize(path)} B\")\nif not logs:\n    print(\"mcp-log none\")\n"
     }
   },
   "arm": {
@@ -49,11 +43,11 @@
     "files": [
       {
         "path": "{run}/debug.txt",
-        "contains": "[ivy-health] liveness check FAILED: this session's MCP server process is dead (pid-check-failed; strike 1 of 3); recorded mcp status to "
+        "contains": "[ivy-health] liveness check FAILED: this session's MCP server process is dead (died; strike 1 of 3); recorded mcp status to "
       },
       {
         "path": "{run}/debug.txt",
-        "contains": "[ivy-health] liveness check FAILED: this session's MCP server process is dead (pid-check-failed; 3 consecutive failures, call denied); recorded mcp status to "
+        "contains": "[ivy-health] liveness check FAILED: this session's MCP server process is dead (died; 3 consecutive failures, call denied); recorded mcp status to "
       },
       {
         "path": "{run}/debug.txt",

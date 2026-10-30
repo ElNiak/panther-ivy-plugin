@@ -35,15 +35,18 @@ def _extract_one(entry: dict) -> dict | None:
             or f"fix_attempt key={payload.get('key')} attempt={payload.get('attempt')}"
         )
         evidence = [payload["key"]] if payload.get("key") else []
-    elif etype == "decision":
-        # A classification row records how a prose turn was routed. The loop
-        # writes one on most prose turns, so as a candidate it would refill
-        # the batch after every verdict and keep the knowledge gate owed.
-        if payload.get("kind") == "classification":
-            return None
+    elif etype == "progress" and payload.get("kind") == "candidate_learning":
+        # What a Knowledge Gate recorded. A `decision` row is never a
+        # candidate: it points at a determination, and its gist is not a
+        # learning.
         summary = payload.get("summary", "")
         evidence = []
     elif etype == "error":
+        # A finding is what a key/value tool reported about the spec (a gate
+        # check that did not pass, an error diagnostic), not a failure to
+        # learn from. The marker decides it, never the tool or the pattern.
+        if payload.get("finding") is True:
+            return None
         summary = payload.get("pattern", "")
         # Evidence requires BOTH `file` and `line` per the journaling-contract.md `error` schema.
         # If only one is set, the source event is malformed and we conservatively drop evidence

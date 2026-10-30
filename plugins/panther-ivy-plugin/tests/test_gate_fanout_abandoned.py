@@ -140,6 +140,30 @@ def _seed_workflow(tmp_path: Path, session_id: str | None = SID) -> Path:
     return protocol_dir
 
 
+def _verdicts(tallies: dict) -> dict:
+    """Each open tally as its verdicts, in return order (an entry keeps more)."""
+    from lib.gate_tally import tally_entries
+
+    return {
+        gate: [e["verdict"] for e in tally_entries(value)]
+        for gate, value in tallies.items()
+    }
+
+
+def _dispatched(protocol_dir: Path, gate: str) -> None:
+    """This session's ``gate_dispatched`` row for *gate*, which its tally binds to."""
+    from lib.workflow_state import append_journal_event
+
+    assert append_journal_event(
+        str(protocol_dir),
+        "gate_dispatched",
+        {"gate": gate, "trigger": "test", "artifact": None},
+        "refine",
+        "compile",
+        session_id=SID,
+    )
+
+
 def _gate_verdicts(protocol_dir: Path) -> list:
     path = protocol_dir / ".panther-ivy" / "workflow-journal.yaml"
     if not path.exists():
@@ -175,7 +199,7 @@ class TestASessionlessPrompt:
 
         out = _run(STYLE, payload, tmp_path, env_extra={"IVY_SESSION_ID": "peer"})
 
-        assert _tallies("peer") == {
+        assert _verdicts(_tallies("peer")) == {
             "g2": ["SOUND"]
         }, f"the peer's tally was discarded: {out}"
         assert "additionalContext" not in out.get(
@@ -196,7 +220,7 @@ class TestTheOpenerKeepsALiveList:
         _dispatch(tmp_path, "G2 critic 1")
         _return(tmp_path, "G2 critic 1", "VERDICT_SOUND")
         _dispatch(tmp_path, "G2 critic 2")
-        assert _tallies() == {"g2": ["SOUND"]}
+        assert _verdicts(_tallies()) == {"g2": ["SOUND"]}
 
 
 class TestAbandonedFanOutIsDiscarded:
@@ -266,6 +290,7 @@ class TestAbandonedFanOutIsDiscarded:
     def test_a_re_fan_after_the_discard_starts_from_an_empty_tally(self, tmp_path):
         """Ticket 27, fact 2: the re-fan used to complete the dead tally."""
         protocol_dir = _seed_workflow(tmp_path)
+        _dispatched(protocol_dir, "g2")
         _dispatch(tmp_path, "G2 critic 1")
         _return(tmp_path, "G2 critic 1", "VERDICT_UNSOUND")
         _return(tmp_path, "G2 critic 1", "VERDICT_UNSOUND")

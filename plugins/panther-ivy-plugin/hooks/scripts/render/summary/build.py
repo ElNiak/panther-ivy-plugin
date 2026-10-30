@@ -8,7 +8,9 @@ The document has one section per workflow the session ran, found from this
 session's own journal rows in every home and rendered from
 ``styles/summaries/<workflow>.md``, then a session-wide section from
 ``styles/summaries/none.md`` (the ``.ivy`` files modified, lint, claim
-markers, the agents dispatched, tool metrics), always last. It is written
+markers, the agents dispatched, tool metrics), always last. A run whose
+workflow has no template there is left out, and a warning on the hook's line
+names the workflow, its home and the template it looked for. It is written
 whole to ``session-summary.md`` in the session's observability directory.
 The model never sees it.
 
@@ -24,11 +26,11 @@ from typing import Literal, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from lib.hook_utils import is_session_active, session_root
+from lib.hook_utils import is_session_active, push_warning, session_root
 from lib.side_state import SESSION_SUMMARY, side_state
 from lib.style_utils import load_style_file, resolve_plugin_root
 from render.summary.helpers import (
-    CLAIM_PATTERNS,
+    CLAIM_KINDS,
     GitBudgetSpent,
     check_lint,
     count_claims,
@@ -40,19 +42,6 @@ from render.summary.helpers import (
     session_rows,
     session_runs,
     session_used_ivy_tools,
-)
-
-# A workflow with no template of its own (a legacy value in an old row) still
-# gets a heading and its outcome rather than vanishing from the account.
-_FALLBACK_RUN_TEMPLATE = "## {workflow} ({home})\n\n- Outcome: {outcome}"
-
-_CLAIM_LABELS = (
-    ("resolved", "confirmed"),
-    ("iut_finding", "IUT findings"),
-    ("guard_added", "guards added"),
-    ("deferred", "deferred"),
-    ("n_a", "N/A"),
-    ("known_deviation", "known deviations"),
 )
 
 
@@ -70,7 +59,7 @@ def session_fields(ivy_files: list[str], hook_input: dict) -> dict[str, str]:
     """
     root, _source = session_root()
     lint: list[str] = []
-    claims = {k: 0 for k in CLAIM_PATTERNS}
+    claims = {k: 0 for k in CLAIM_KINDS}
     for path in ivy_files:
         try:
             content = Path(path).read_text()
@@ -85,7 +74,11 @@ def session_fields(ivy_files: list[str], hook_input: dict) -> dict[str, str]:
     return {
         "ivy_files": str(len(ivy_files) or ""),
         "lint_issues": ("\n" + "\n".join(lint)) if lint else "",
-        "claims": ", ".join(f"{claims[k]} {label}" for k, label in _CLAIM_LABELS if claims[k]),
+        "claims": ", ".join(
+            f"{claims[k]} {label}"
+            for k, (_pattern, label) in CLAIM_KINDS.items()
+            if claims[k]
+        ),
         "agents": dispatched_agents(hook_input),
         "tool_metrics": gather_tool_metrics(hook_input),
     }
@@ -111,8 +104,21 @@ def build_summary(
     """
     plugin_root = resolve_plugin_root()
     sections: list[str] = []
+    left_out: set[tuple[str, str]] = set()
     for home, workflow, rows in session_runs(session_rows(session_id)):
-        template = load_style_file(plugin_root, f"summaries/{workflow}.md") or _FALLBACK_RUN_TEMPLATE
+        relative = f"summaries/{workflow}.md"
+        template = load_style_file(plugin_root, relative)
+        if not template:
+            # A run is never rendered under a stand-in heading: it is left out,
+            # and the line says which workflow, in which home, had no template.
+            if (workflow, home) not in left_out:
+                left_out.add((workflow, home))
+                push_warning(
+                    f"[ivy-summary] workflow {workflow!r} in {home} has no summary "
+                    f"template at {Path(plugin_root) / 'styles' / relative}; "
+                    "its run is left out of the summary"
+                )
+            continue
         sections.append(render_template(template, run_fields(home, workflow, rows)))
     general = load_style_file(plugin_root, "summaries/none.md") or ""
     ivy_files = find_modified_ivy_files(hook_input, budget_s=git_budget_s)

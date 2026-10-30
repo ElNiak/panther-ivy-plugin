@@ -175,6 +175,44 @@ def test_a_row_never_written_ends_the_wait(tmp_path):
     assert time.monotonic() - started < 1.5
 
 
+# --- the call's input as issued ------------------------------------------------------
+
+
+def _issuing(call: str, call_input: object) -> dict:
+    row = _assistant(call=call)
+    row["message"]["content"][0]["input"] = call_input
+    return row
+
+
+def test_the_calls_input_is_read_from_its_issuing_row(tmp_path):
+    issued = {"questions": [{"question": "Q?", "multiSelect": False}], "metadata": {"source": "{}"}}
+    path = _write(
+        tmp_path / "t.jsonl",
+        [_prompt(), _issuing(CALL, issued), _tool_result(CALL), _issuing("toolu_later", {"x": 1})],
+    )
+    assert ai_stamp.find_call_input(path, CALL, wait_s=0) == issued
+
+
+def test_the_input_needs_no_turn_start_in_the_tail(tmp_path, monkeypatch):
+    monkeypatch.setattr(ai_stamp, "TAIL_START_BYTES", 512)
+    filler = [_tool_result(f"toolu_{n:04d}") for n in range(200)]
+    path = _write(tmp_path / "t.jsonl", [_prompt(), *filler, _issuing(CALL, {"k": "v"})])
+    assert path.stat().st_size > 20 * 512
+    assert ai_stamp.find_call_input(path, CALL, wait_s=0) == {"k": "v"}
+
+
+def test_a_block_with_no_object_input_reads_as_empty(tmp_path):
+    path = _write(tmp_path / "t.jsonl", [_prompt(), _issuing(CALL, "not an object")])
+    assert ai_stamp.find_call_input(path, CALL, wait_s=0) == {}
+
+
+def test_a_call_never_written_has_no_input(tmp_path):
+    path = _write(tmp_path / "t.jsonl", [_prompt()])
+    started = time.monotonic()
+    assert ai_stamp.find_call_input(path, CALL, wait_s=0.3) is None
+    assert time.monotonic() - started < 1.5
+
+
 # --- the plugin's identity -------------------------------------------------------------
 
 
@@ -219,6 +257,64 @@ def test_a_missing_manifest_is_a_gap(tmp_path):
     identity = ai_stamp.plugin_identity(tmp_path)
     assert identity.version is None
     assert any("plugin.json" in gap for gap in identity.gaps)
+
+
+SNAP_SHA = "dd29f8029f3058e83b1d94ac6b701e7cc936ab27"
+
+
+def _snapshot_in_a_checkout(tmp_path: Path, manifest: str | None) -> Path:
+    """A session snapshot inside an enclosing repository, as the launcher lays it out.
+
+    The snapshot is an export, not a checkout, so ``git`` run in it would answer for the
+    enclosing repository: its commit, and dirty with the untracked snapshot. A stamp that
+    names the snapshot's commit, clean, therefore did not ask ``git``.
+    """
+    outer = tmp_path / "panther"
+    outer.mkdir()
+    (outer / "README").write_text("outer\n")
+    _git(outer, "init", "-q")
+    _git(outer, "add", ".")
+    _git(outer, "commit", "-q", "-m", "outer")
+    root = _plugin(outer / ".plugin-snapshots" / SNAP_SHA)
+    if manifest is not None:
+        (root / ".session-snapshot.json").write_text(manifest)
+    return root
+
+
+def test_a_snapshot_names_its_own_commit_not_the_enclosing_repository(tmp_path):
+    root = _snapshot_in_a_checkout(tmp_path, json.dumps({"sha": SNAP_SHA}))
+    identity = ai_stamp.plugin_identity(root)
+    assert (identity.version, identity.commit, identity.dirty, identity.not_a_checkout) == (
+        "1.2.3", SNAP_SHA, False, False)
+    assert identity.gaps == ()
+
+
+def test_a_snapshot_stamp_is_clean_and_names_no_checkout_gap(tmp_path):
+    path = _write(tmp_path / "t.jsonl", [_prompt(), _assistant(call=CALL)])
+    root = _snapshot_in_a_checkout(tmp_path, json.dumps({"sha": SNAP_SHA}))
+    result = ai_stamp.compute_ai_stamp(_payload(path), root, wait_s=0)
+    assert result.stamp["plugin_commit"] == SNAP_SHA
+    assert result.stamp["plugin_dirty"] is False
+    assert "plugin_not_a_checkout" not in result.stamp
+
+
+@pytest.mark.parametrize(
+    ("manifest", "why"),
+    [
+        ("{not json", "could not be read"),
+        (json.dumps({"sha": "0" * 40}), "names commit 0000000"),
+    ],
+)
+def test_a_snapshot_whose_identity_cannot_be_read_names_no_commit_and_says_why(
+    tmp_path, manifest, why
+):
+    # A fallback to git would name the enclosing repository's commit here.
+    root = _snapshot_in_a_checkout(tmp_path, manifest)
+    identity = ai_stamp.plugin_identity(root)
+    assert identity.commit is None and identity.dirty is None
+    assert identity.not_a_checkout is False
+    assert any(".session-snapshot.json" in gap and why in gap for gap in identity.gaps), (
+        identity.gaps)
 
 
 # --- the whole stamp ---------------------------------------------------------------------

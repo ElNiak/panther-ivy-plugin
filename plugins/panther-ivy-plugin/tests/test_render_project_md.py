@@ -14,8 +14,8 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 RENDER_SCRIPT = PLUGIN_ROOT / "scripts" / "render-project-md.py"
 
 sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
-from lib.workflow_state.active import set_active_workflow  # noqa: E402
 from lib.workflow_state.schema import build_entry, dump_entries  # noqa: E402
+from tests._active_workflow import seed_active_workflow  # noqa: E402
 
 
 def _seed_journal(protocol_dir: Path, events: list) -> None:
@@ -32,16 +32,6 @@ def _seed_journal(protocol_dir: Path, events: list) -> None:
         for e in events
     ]
     dump_entries(panther_dir / "workflow-journal.yaml", entries)
-
-
-def _seed_active_workflow(protocol_dir: Path, workflow: str, phase: str) -> None:
-    """Write .panther-ivy/active-workflow via the PRODUCTION writer.
-
-    Mirrors _seed_journal's use of the real build_entry/dump_entries: this
-    delegates to set_active_workflow() rather than hand-rolling the YAML,
-    so the fixture and the real writer can never drift apart.
-    """
-    set_active_workflow(str(protocol_dir), workflow, phase)
 
 
 def _read_state(project_md: Path) -> dict:
@@ -73,7 +63,7 @@ def test_renders_real_writer_output_without_crashing(tmp_path):
             }
         ],
     )
-    _seed_active_workflow(protocol_dir, "build", "phase-3-manifest")
+    seed_active_workflow(protocol_dir, "build", "phase-3-manifest")
     result = _run_render(protocol_dir)
     assert result.returncode == 0, result.stderr
     state = _read_state(protocol_dir / "PROJECT.md")
@@ -95,6 +85,23 @@ def test_derives_idle_when_no_events(tmp_path):
     assert state["last_iut_run"] is None
 
 
+def test_a_defer_layer_row_puts_no_deferred_layers_in_the_view(tmp_path):
+    """A deferred layer is a work ticket marked deferred; the view lists none.
+
+    A ``progress{kind: defer_layer}`` row is no longer read, so even one in
+    the journal leaves the rendered frontmatter without the key.
+    """
+    protocol_dir = tmp_path / "bgp"
+    _seed_journal(
+        protocol_dir,
+        [{"type": "progress", "payload": {"kind": "defer_layer", "layer": "bgp_fsm"}}],
+    )
+    result = _run_render(protocol_dir)
+    assert result.returncode == 0, result.stderr
+    state = _read_state(protocol_dir / "PROJECT.md")
+    assert "deferred_layers" not in state
+
+
 def test_derives_scaffold_phase_3_from_active_workflow_file(tmp_path):
     """Formerly test_derives_scaffold_phase_3_from_phase_transition_event.
 
@@ -114,7 +121,7 @@ def test_derives_scaffold_phase_3_from_active_workflow_file(tmp_path):
             }
         ],
     )
-    _seed_active_workflow(protocol_dir, "build", "3")
+    seed_active_workflow(protocol_dir, "build", "3")
     result = _run_render(protocol_dir)
     assert result.returncode == 0, result.stderr
     state = _read_state(protocol_dir / "PROJECT.md")
@@ -330,7 +337,7 @@ def test_unknown_workflow_falls_back_to_idle(tmp_path):
     """
     protocol_dir = tmp_path / "bgp"
     _seed_journal(protocol_dir, [])
-    _seed_active_workflow(protocol_dir, "scaffold", "1")
+    seed_active_workflow(protocol_dir, "scaffold", "1")
     result = _run_render(protocol_dir)
     assert result.returncode == 0, result.stderr
     state = _read_state(protocol_dir / "PROJECT.md")

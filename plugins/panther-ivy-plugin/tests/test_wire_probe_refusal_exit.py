@@ -147,13 +147,17 @@ class TestEveryOtherEndingKeepsItsCode:
         assert "VOID: cannot read" in done.stdout
         assert done.stderr == ""
 
-    def test_a_run_record_missing_its_fields_still_ends_in_a_traceback(
+    def test_a_run_record_missing_its_fields_is_void_and_names_them(
         self, probe, tmp_path
     ):
         run_dir = tmp_path / "bare-run"
         run_dir.mkdir()
         (run_dir / "run.json").write_text("{}")
         done = probe.run("score", "--run", str(run_dir))
-        assert done.returncode == EXIT_FAIL
-        assert "Traceback" in done.stderr
-        assert "KeyError" in done.stderr
+        assert done.returncode == EXIT_VOID
+        assert done.stdout == (
+            f"VOID: {run_dir.resolve() / 'run.json'} lacks 'session_id', 'tokens', 'expect', "
+            "'plugin_name', 'cwd', which the judge needs\n"
+        )
+        assert done.stderr == ""
+        assert not (run_dir / "verdict.json").exists()

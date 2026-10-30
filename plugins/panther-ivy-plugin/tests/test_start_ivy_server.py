@@ -1384,7 +1384,7 @@ def _pin_launch(
 ) -> tuple[subprocess.CompletedProcess, Path, str]:
     """Run the launcher on the engine tree ``repo`` to its ``exec``; return run, record and log.
 
-    ``tier`` "venv" gives the tree a ``.venv/bin/ivy_lsp`` server, the launcher's first choice;
+    ``tier`` "venv" gives the tree a ``.venv-3.11/bin/ivy_lsp`` server, the launcher's first choice;
     "uvx" gives it none, so the ``uvx`` on ``PATH`` is what the launcher starts. ``repo`` None
     hands the launcher no engine tree at all. ``inherited`` hands it a ``PYTHONPATH`` entry of its
     own, which must stay behind the engine's. Each ``run`` keeps its own record and log.
@@ -1394,10 +1394,10 @@ def _pin_launch(
     shim.mkdir(exist_ok=True)
     if tier == "venv":
         assert repo is not None
-        _server_shim(repo / ".venv" / "bin" / "ivy_lsp", record)
+        _server_shim(repo / ".venv-3.11" / "bin" / "ivy_lsp", record)
     else:
         if repo is not None:
-            shutil.rmtree(repo / ".venv", ignore_errors=True)
+            shutil.rmtree(repo / ".venv-3.11", ignore_errors=True)
         _server_shim(shim / "uvx", record)
     (tmp_path / "tmp").mkdir(exist_ok=True)
     env = {"TMPDIR": str(tmp_path / "tmp")}
@@ -1618,3 +1618,47 @@ def test_an_inherited_engine_variable_never_reaches_the_server(tmp_path, mode, c
     assert {name for name, value in handed.items() if value is None} == expected_unset
     if case == "live-optin":
         assert handed["IVY_ENGINE_UNCOMMITTED"] == "unknown"
+
+
+# --- The environment a local engine tree's server runs in ---
+#
+# A local engine tree's server runs under the tree's Python 3.11 environment, ``.venv-3.11``. The
+# older ``.venv`` beside it is never started: a tree without ``.venv-3.11`` goes to the local-source
+# ``uvx``, whatever else it holds.
+
+
+def _local_venv_line(log: str, mode: str) -> Path:
+    """The environment the one ``Using LOCAL ivy-lsp venv`` line names, resolved."""
+    marker = f"[ivy-{mode}] Using LOCAL ivy-lsp venv: "
+    lines = [line for line in log.splitlines() if marker in line]
+    assert len(lines) == 1, log
+    return Path(lines[0].split(marker, 1)[1].strip()).resolve()
+
+
+@pytest.mark.parametrize("mode", ["mcp", "lsp"])
+def test_a_tree_holding_both_environments_runs_its_python_3_11_one(tmp_path, mode):
+    """``.venv-3.11/bin/ivy_lsp`` is started and named; the older ``.venv`` server never runs."""
+    repo, _sha = _dirty_engine(tmp_path)
+    older = tmp_path / "older-environment-server.txt"
+    _server_shim(repo / ".venv" / "bin" / "ivy_lsp", older)
+
+    _result, record, log = _pin_launch(tmp_path, repo, mode=mode)
+
+    assert _local_venv_line(log, mode) == (repo / ".venv-3.11" / "bin" / "ivy_lsp").resolve()
+    assert "SERVER_PID=" in record.read_text()
+    assert not older.exists(), "the older environment's server was started"
+
+
+@pytest.mark.parametrize("mode", ["mcp", "lsp"])
+def test_a_tree_holding_only_the_older_environment_starts_uvx(tmp_path, mode):
+    """No fallback to ``.venv``: with no ``.venv-3.11`` the local-source ``uvx`` is started."""
+    repo, _sha = _dirty_engine(tmp_path)
+    older = tmp_path / "older-environment-server.txt"
+    _server_shim(repo / ".venv" / "bin" / "ivy_lsp", older)
+
+    _result, record, log = _pin_launch(tmp_path, repo, mode=mode, tier="uvx")
+
+    assert f"[ivy-{mode}] Using LOCAL ivy-lsp via uvx: " in log
+    assert "Using LOCAL ivy-lsp venv" not in log
+    assert "SERVER_PID=" in record.read_text()
+    assert not older.exists(), "the older environment's server was started"

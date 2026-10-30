@@ -109,11 +109,9 @@ _VALID_EVENT_TYPES = frozenset({
 # `session_end` became `turn_end` on 2026-09-21 (journal map ticket 13, from 01's ruling 6): the
 # writer is a *Stop* hook, so the row lands on every turn end while a workflow is active -- 306
 # rows across the journals, bgp alone 29 against 11 starts -- and never meant "the session
-# ended". The old rows are not rewritten; `schema.py::alias_legacy_entry` reads them back as
-# `turn_end` at the journal's read door (`get_journal_entries`), never at the loader, so a
-# rotation re-dumps them exactly as written. Under the same ticket
-# `session_start.stale_cleared` was retired (no writer since 12 landed the stale-clear as
-# `workflow_ended {expired}`).
+# ended". The old rows are not rewritten and are read back exactly as written. Under the same
+# ticket `session_start.stale_cleared` was retired (no writer since 12 landed the stale-clear
+# as `workflow_ended {expired}`).
 
 
 # Event types whose payload keys are open-ended evidence rather than a
@@ -141,16 +139,17 @@ _EVENT_PAYLOAD_SCHEMA: dict[str, dict[str, tuple[str, ...]]] = {
     "session_start":     {"required": ("resumed_from",),          "optional": ()},
     "turn_end":          {"required": ("reason",),                "optional": ("clean", "phase_at_exit")},
     "phase_transition":  {"required": ("from", "to"),             "optional": ()},
-    # The pointer row of a determination: its one-line gist and its id. Rows
-    # written before the pointer existed carry `context` and no id, and read
-    # back as free notes.
-    "decision":          {"required": ("summary",),               "optional": ("determination_id", "context")},
+    # The pointer row of a determination: its one-line gist and its id. Only a
+    # determination's writer appends it, and always with the id. Rows written
+    # before the pointer existed carry `context` and no id, and read back as
+    # free notes.
+    "decision":          {"required": ("summary", "determination_id"), "optional": ("context",)},
     "progress":          {"required": (),                         "optional": ("detail", "kind")},
     "error":             {"required": ("pattern",),               "optional": ("file", "line", "tool", "tool_name", "recoverable", "tool_result_excerpt")},
     # `candidate_count`, `since_ts`, `turn_end_ts`: G6's batch, written by
     # record/turn-end.py at the turn end -- its size and the window that
     # rebuilds it (hook-review ticket 33; mirrored in the engine).
-    "gate_dispatched":   {"required": ("gate", "trigger", "artifact"), "optional": ("layer", "methodology", "artifacts", "tool_name", "plan_approved_ts", "observed_action", "candidate_count", "since_ts", "turn_end_ts")},
+    "gate_dispatched":   {"required": ("gate", "trigger", "artifact"), "optional": ("methodology", "artifacts", "tool_name", "plan_approved_ts", "observed_action", "candidate_count", "since_ts", "turn_end_ts", "preserved_output")},
     "gate_verdict":      {"required": ("gate", "verdict", "vote"), "optional": ("patterns", "cycle", "tier", "duration_s", "abstain_reason")},
     "plan_approved":     {"required": ("workflow", "phase_before_plan", "plan_file"), "optional": ("supersedes",)},
     "knowledge_captured": {"required": ("rule_file", "summary"),  "optional": ("g6_cycle", "kept_count", "dropped_count")},
@@ -202,10 +201,11 @@ _EVENT_VALUE_ENUMS: dict[str, dict[str, frozenset[str]]] = {
             "empty_scope", "no_obligations", "trivial_obligations", "no_evidence",
             "timeout", "cancelled", "queue_timeout", "aborted", "memory_exhausted",
             "still_computing", "index_stale", "index_unknown", "resolver_unavailable",
-            "model_not_ready", "file_not_found", "compile_error", "environment_missing",
+            "model_not_ready", "file_not_found", "environment_missing",
             "ivy_install_mismatch", "permission_denied", "schema_downgrade",
-            "lock_contended", "no_files_matched", "unknown_action",
-            "model_unavailable", "internal_error",
+            "lock_contended", "no_files_matched", "no_test_scope", "no_requirements",
+            "no_coverage_baseline", "no_stored_index", "unknown_action",
+            "model_unavailable", "staging_failed", "internal_error",
         }),
     },
     "gate_verdict": {

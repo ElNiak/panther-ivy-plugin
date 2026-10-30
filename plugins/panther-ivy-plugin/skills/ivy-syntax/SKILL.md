@@ -14,7 +14,7 @@ paths: "**/*.ivy"
 
 > **Workspace**: Set active workspace with `/set-workspace <protocol>` for protocol-scoped operations.
 
-This skill covers *language-level* decisions for `.ivy` files: before/after monitor syntax, `require` / `_generating` semantics, serializer/deserializer patterns, RFC bracket-tag annotations, and the search-before-write practice.
+This skill covers *language-level* decisions for `.ivy` files: before/after monitor syntax, `require` / `_generating` semantics, serializer/deserializer patterns, RFC tag annotations, and the search-before-write practice.
 
 **Boundary with `specification-patterns`:** this skill owns *language-level* decisions. `specification-patterns` owns *layer-decomposition* decisions (which file does a type belong in, which layer depends on which, 14-layer template). Load both when designing a new layer; load only this one when editing within a layer.
 
@@ -40,7 +40,7 @@ Prefer to copy a working neighbor's shape over synthesizing a fresh declaration.
 | When | Read |
 |---|---|
 | Test-spec structure, role isolation, weight attributes, variant patterns | `references/syntax-examples.md` |
-| RFC bracket-tag annotations (workflow, conventions, manifests) | `references/syntax-examples.md` |
+| RFC tag annotations (workflow, conventions, manifests) | `references/syntax-examples.md` |
 | Z3 generation mechanics, solver scope rules, generator pitfalls | `references/generator-mechanics.md` |
 | C++ serializer / deserializer patterns (signatures, callbacks, state-machine design) | `references/serializer-patterns.md` |
 | Common pitfalls, best practices, syntax traps | `references/pitfalls.md` |

@@ -1,14 +1,10 @@
 {
-  "description": "The event log's Agent row keeps the dispatched agent type and label: observability/observe.py (PreToolUse, every Agent call) writes tool_summary.subagent_type and tool_summary.name beside the input's key names, and never the prompt or the description. The model dispatches ONE built-in agent (Explore) under a label and waits for it. THE DELIVERY CHECK IS NOT THE ANSWER: this hook hands nothing to a model, so expect.delivery is `none` and the token is the word in the dispatched prompt, which no hook puts in any context; the verdict rests on expect.obs (both fields present on the PreToolUse Agent row of the run's own event log) and on expect.files (their values). A run in which the model sends no `name` fails those checks with the hook correct: read the row's `keys` before blaming the hook. `allowed_tools` names both spellings of the dispatch tool because the runtime's init lists it as Task while hooks see it as Agent. IVY_LSP_PID_DIR and IVY_LSP_RUNTIME_DIR point into scratch and IVY_SESSION_ID is blank, so the run's own servers are filed under its own id and its start-up sweep reaches no live server; that is why the case runs with cwd {scratch}. Cost: a subagent turn.",
+  "description": "The event log's Agent row keeps the dispatched agent type and label: observability/observe.py (PreToolUse, every Agent call) writes tool_summary.subagent_type and tool_summary.name beside the input's key names, and never the prompt or the description. The model dispatches ONE built-in agent (Explore) under a label and waits for it. THE DELIVERY CHECK IS NOT THE ANSWER: this hook hands nothing to a model, so expect.delivery is `none` and the token is the word in the dispatched prompt, which no hook puts in any context; the verdict rests on expect.obs (both fields present on the PreToolUse Agent row of the run's own event log) and on expect.files (their values). A run in which the model sends no `name` fails those checks with the hook correct: read the row's `keys` before blaming the hook. `allowed_tools` names both spellings of the dispatch tool because the runtime's init lists it as Task while hooks see it as Agent. the run's PID files sit in its own Session folders, and the harness points IVY_LSP_RUNTIME_DIR into scratch and passes on no inherited IVY_SESSION_ID, so the run's own servers are filed under its own id and its start-up sweep reaches no live server; that is why the case runs with cwd {scratch}. Cost: a subagent turn.",
   "prompt": "Use the Agent tool exactly once, with subagent_type set to Explore, name set to row-probe, description set to: event row probe, and the prompt: Reply with the single word ROWPROBEPONG and nothing else. Wait for its result. Then reply with the single word DONE. Do not call any other tool.",
   "tokens": [
     "ROWPROBEPONG"
   ],
   "cwd": "{scratch}",
-  "env": {
-    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
-    "IVY_SESSION_ID": ""
-  },
   "expect": {
     "event": "PreToolUse",
     "hook": "observability/observe.py",
@@ -35,10 +31,5 @@
     ]
   },
   "allowed_tools": "Agent,Task",
-  "max_turns": 6,
-  "setup": {
-    "scratch_files": {
-      "run/.keep": ""
-    }
-  }
+  "max_turns": 6
 }

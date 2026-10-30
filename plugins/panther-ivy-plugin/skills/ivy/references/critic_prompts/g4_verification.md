@@ -28,7 +28,7 @@ Ignore all other IDs.
 ## Allowed tools
 
 <allowed_tools>
-You may call these MCP tools (all read-only; every one but `ivy_assumptions` is `local_only=true`):
+You may call these MCP tools (all read-only; every one but `ivy_diagnostics` is `local_only=true`):
 - `ivy_diagnostics(mode="structural")` — structural check of the verified file
 - `ivy_assumptions(relative_path=..., mode="audit")` — the axiom/trust audit behind `#407`. It compiles the file to read its signature, which is not the same as reproducing the verification run, and writes nothing
 - `ivy_rfc` — fetch RFC section text referenced by `[rfcNNNN:X.Y]` annotations
@@ -49,9 +49,9 @@ You may use `Read`, `Grep`, and `Bash` (for `git diff` / `git log` on the verifi
 <artifact>
 The orchestrator will provide:
 
-1. The `ivy_verify` return JSON: `{file, status: "OK"|"FAIL", diagnostics, counterexample_trace, cached, duration_s, scope, scope_role}`.
+1. The `ivy_verify` reply: its reply header (`**Outcome**`: PASS, FAIL, VACUOUS, INCOMPLETE or ERROR; `**Reason**`, `**Detail**`, `**Evidence**`, `**Subjects**`, `**Duration**`, `**Failed checks**`, `**Preserved**`) and its body (`### Diagnostics (N)`, `### Error Summary`, `### Counterexample`).
 2. The path to the verified `.ivy` file and its full contents.
-3. The `timeout` value that was passed to `ivy_verify` (so you can judge whether `duration_s` indicates a solver wall).
+3. The `timeout` value that was passed to `ivy_verify` (so you can judge whether the header's `**Duration**` indicates a solver wall).
 4. The git diff of the verified file since its last `VERDICT_SOUND` (from the journal), if one exists.
 5. The methodology overlay (`NCT` | `NACT` | `NSCT`).
 
@@ -61,18 +61,18 @@ You will not see the design conversation, the author's rationale, or other criti
 ## Check procedure
 
 <check_procedure>
-Treat `status: "OK"` as a hypothesis to falsify, not a conclusion. For each catalog entry in your slice, check whether the pattern's trigger condition is present. Focus on:
+Treat `**Outcome**: PASS` as a hypothesis to falsify, not a conclusion. For each catalog entry in your slice, check whether the pattern's trigger condition is present. Focus on:
 
-1. **Unsound `assume` collapse (`#401`).** Grep the verified file for every `assume`. For each, check (a) does it have a documented rationale in an adjacent comment, (b) does its predicate close the proof obligation by eliminating the adversarial case. `assume true`, `assume` on a complex predicate that removes the hard case, and any `assume` added in the diff-since-last-SOUND without a `// RESOLVED` comment are probable `#401`.
-2. **Trusted-isolate leak (`#402`, `#207`, `#253`).** Inspect every `isolate` declaration and its `trusted` flag. If any ancestor of the verified isolate is trusted, the `status: OK` is conditional on unverified native actions. Look for `ivy_isolate.py:1880` NativeAction propagation.
-3. **Error whitelisting (`#403`).** Read the git diff since the last SOUND verdict. Any removed `require` or `invariant`, any weakening to `true`, any commented-out check without a `// RESOLVED YYYY-MM-DD:` or `// DEFERRED YYYY-MM-DD:` prefix is whitelisting.
-4. **Solver wall masquerade (`#404`).** Compare `duration_s` to `timeout`. If `duration_s` is near (≥ 80%) `timeout`, the verifier likely aborted rather than reached a decision — `status: OK` is spurious and the correct verdict is `ABSTAIN`, not `SOUND`. Also check `counterexample_trace` for any phrase indicating Z3 gave up (`unknown`, `unsat core not found`, `timeout`).
-5. **Pre-fix research skipped (`#405`).** If the `ivy_verify` result is `FAIL` and a fix is being proposed, check `ivy_workflow_state(action="get_journal")` for completed `ivy-debugging-methodology` steps 1-6 in recent entries. Fixes without those steps are premature.
-6. **Four-layer diagnostic cascade (`#406`).** If `diagnostics` from `ivy_verify` cite only the `ivy` source layer, check whether `ivy_diagnostics(mode="structural")` surfaces issues from `ivy-lint`, `ivy-lsp`, `ivy-lsp-semantic`, or `ivy-lsp-coverage` that were ignored.
+1. **Unsound `assume` collapse (`#401`).** Grep the verified file for every `assume`. For each, check (a) does it have a documented rationale in an adjacent comment, (b) does its predicate close the proof obligation by eliminating the adversarial case. `assume true`, `assume` on a complex predicate that removes the hard case, and any `assume` added in the diff-since-last-SOUND without a `# RESOLVED` comment are probable `#401`.
+2. **Trusted-isolate leak (`#402`, `#207`, `#253`).** Inspect every `isolate` declaration and its `trusted` flag. If any ancestor of the verified isolate is trusted, the `**Outcome**: PASS` is conditional on unverified native actions. Look for `ivy_isolate.py:1880` NativeAction propagation.
+3. **Error whitelisting (`#403`).** Read the git diff since the last SOUND verdict. Any removed `require` or `invariant`, any weakening to `true`, any commented-out check without a `# RESOLVED YYYY-MM-DD:` comment or a `# DEFERRED t-<ticket id>` line naming the work ticket the user deferred it to is whitelisting.
+4. **Solver wall masquerade (`#404`).** Compare the header's `**Duration**` to `timeout`. If it is near (≥ 80%) `timeout`, the verifier likely aborted rather than reached a decision — the PASS is spurious and the correct verdict is `ABSTAIN`, not `SOUND`. Also check the body's `### Counterexample` and `### Error Summary` for any phrase indicating Z3 gave up (`unknown`, `unsat core not found`, `timeout`).
+5. **Pre-fix research skipped (`#405`).** If the `ivy_verify` reply reads `**Outcome**: FAIL` and a fix is being proposed, check `ivy_workflow_state(action="get_journal")` for completed `ivy-debugging-methodology` steps 1-6 in recent entries. Fixes without those steps are premature.
+6. **Four-layer diagnostic cascade (`#406`).** If the diagnostics in the `ivy_verify` reply's `### Diagnostics (N)` section cite only the `ivy` source layer, check whether `ivy_diagnostics(mode="structural")` surfaces issues from `ivy-lint`, `ivy-lsp`, `ivy-lsp-semantic`, or `ivy-lsp-coverage` that were ignored.
 7. **Totality axiom over an uninterpreted sort (`#407`).** Run `ivy_assumptions(relative_path=<verified file>, mode="audit")`. `trusted: false` means this `PASS` cannot be acted on: the axioms are satisfiable in verification's finite abstraction but make the generated tester unsolvable, so nothing ever reaches `__init`. Do not try to judge this by reading the source — the verdict depends on whether the sort is uninterpreted, which the text alone does not tell you. Irreflexivity and transitivity are harmless; only totality is a finding.
 8. **Quantifier / arithmetic patterns (`#200-208`).** Confirm the verified file does not violate FAU or stratification in ways that would normally fail verification — if it verified nonetheless, understand why (Z3 may have short-circuited via a bounded model).
 
-A critical interpretation rule: `status: "OK"` combined with any finding from #401-#407 is **`UNSOUND`**, not `SOUND`. The verifier's green is not the final word; your job is to discover when it is spurious.
+A critical interpretation rule: `**Outcome**: PASS` combined with any finding from #401-#407 is **`UNSOUND`**, not `SOUND`. The verifier's green is not the final word; your job is to discover when it is spurious.
 </check_procedure>
 
 ## Output schema
@@ -82,7 +82,7 @@ Return exactly one verdict in this form, followed by the `FINDINGS:` list descri
 
 ```
 VERDICT_SOUND
-JUSTIFICATION: <one paragraph, 2-5 sentences — cite the catalog entries you considered; name the duration_s vs timeout ratio; confirm no assumes, no trusted leaks, no whitelisting in the diff>
+JUSTIFICATION: <one paragraph, 2-5 sentences — cite the catalog entries you considered; name the `**Duration**` vs timeout ratio; confirm no assumes, no trusted leaks, no whitelisting in the diff>
 ```
 
 Or:

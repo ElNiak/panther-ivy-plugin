@@ -199,6 +199,14 @@ class TestTheCardIsGivenOnceThenRecalled:
         assert context.startswith("[ivy-retry] Transient failure on ivy_verify.")
         assert "AskUserQuestion with exactly three options" in context
 
+    def test_the_repair_option_continues_at_the_current_phase(self, tmp_path):
+        """After a triage repair the work goes on at its phase; nothing is queued."""
+        out = self._fire(tmp_path)
+        context = out["hookSpecificOutput"]["additionalContext"]
+        assert "when triage returns, continue at the current phase" in context
+        assert "pending_dispatch(" not in context
+        assert "post-triage-repair" not in context
+
     def test_a_repeat_carries_a_short_reminder_and_never_a_noop(self, tmp_path):
         self._fire(tmp_path)
         out = self._fire(tmp_path)

@@ -321,7 +321,7 @@ Suggested manual steps:
 
 #### Knowledge Gate: Post-Fix
 
-**KNOWLEDGE GATE (KG)**: Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: debugging patterns from infrastructure troubleshooting and the diagnosis-to-fix sequence for future triage sessions. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
+**KNOWLEDGE GATE (KG)**: Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="progress", state='{"kind": "candidate_learning", "summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: debugging patterns from infrastructure troubleshooting and the diagnosis-to-fix sequence for future triage sessions. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 ---
 
@@ -377,8 +377,11 @@ Read `.panther-ivy/active-workflow` on every turn to determine the current phase
 
 Throughout this workflow, record state changes to the workflow journal:
 
-- **Decisions**: When making or confirming a design/implementation choice (e.g., abandoning recovery after Phase 3 escalation, opting for aggressive cleanup), call:
-  `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<what was decided>", "context": "<why>"}')`
+- **Decisions**: A choice about how the protocol is specified or verified is recorded by whoever settles it.
+  When you settle it yourself, record it as a determination, which writes its own `decision` pointer row (append none yourself):
+  `ivy_workflow_state(action="record", act="determine", protocol="<protocol>", state='{"decider": "model", "question": "<the question>", "answer": "<what you chose>", "summary": "<one-line gist>", "rationale": "<why>"}')`
+  When the user must settle it, you cannot ask: stop at the choice and return it, with the question, its alternatives (the one you recommend first) and its subject in `claim`, and `"ask the user: <the question>"` in `next_dispatch_hint`. The loop asks it as a framed question, and the answer is recorded as the user's determination.
+  A routing choice (which tool, which phase next, whether to dispatch) records nothing.
 - **Progress**: After completing a meaningful sub-step (e.g., "Phase 1 found 2 dead components", "Phase 3 cleaned 3 stale PID files"), call:
   `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="progress", state='{"detail": "<what completed>"}')`
 
@@ -402,7 +405,7 @@ The deep `full-health-check` runbook dispatches `ivy-refiner-agent` for per-phas
 
 - Agent-dispatch telemetry is written by `hooks/scripts/record/agent-dispatch.py` on SubagentStart/Stop. Do not append it manually.
 - Use the per-tier timeout (Sonnet: 90 s).
-- On `timeout`/`context_exhaustion`/`partial`/`malformed`: classify, append `agent_dispatch_failure`, auto-retry once. On second failure or `tool_not_found`/`explicit_error`: present `AskUserQuestion(retry-manually | skip | abandon)`. The "abandon" branch clears the active-workflow flag and appends `decision{summary: "Abandon triage phase after agent dispatch failure", context: "ivy-refiner-agent: <why>"}`, per `.claude/rules/agent-dispatch.md`, and proposes no next workflow.
+- On `timeout`/`context_exhaustion`/`partial`/`malformed`: classify, append `agent_dispatch_failure`, auto-retry once. On second failure or `tool_not_found`/`explicit_error`: present `AskUserQuestion(retry-manually | skip | abandon)`. The "abandon" branch clears the active-workflow flag and appends `progress{kind: "escalation", summary: "Abandon triage phase after agent dispatch failure", context: "ivy-refiner-agent: <why>"}`, per `.claude/rules/agent-dispatch.md`, and proposes no next workflow.
 
 For the underlying MCP tools (`ivy_status`, `ivy_diagnostics`, `ivy_coverage`), apply `.claude/rules/mcp-tool-reliability.md`: on `InputValidationError`, re-load the schema via `ToolSearch({query: "select:<tool>"})` and retry once; on second failure, route to direct triage (recursive call is forbidden — escalate to user instead).
 

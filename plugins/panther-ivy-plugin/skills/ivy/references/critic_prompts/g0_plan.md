@@ -39,7 +39,7 @@ You may use `Read`, `Grep`, and `Glob` on files inside the active workspace, inc
 </allowed_tools>
 
 <forbidden_tools>
-**You may not** call any tool that writes to the filesystem. You may not call `ivy_compile`, `ivy_verify`, `ivy_iut_test`, `ivy_propagation`, or any tool that spawns a subprocess outside the local_only set.
+**You may not** call any tool that writes to the filesystem. You may not call `ivy_compile`, `ivy_verify`, `ivy_iut_test` or `ivy_propagation`, nor any tool your `<allowed_tools>` block does not list: you may call only the tools it lists.
 
 **You may not** edit any file. The orchestrator alone writes `[GAP: #NN <reason>]` markers based on your verdict.
 </forbidden_tools>
@@ -51,7 +51,7 @@ The orchestrator will provide:
 
 1. The absolute path to the plan file and its contents.
 2. The `plan_approved` journal entry (workflow, phase_before_plan, plan_file, supersedes).
-3. Current `build-state.yaml` contents (decisions, layers, tracks, open_items).
+3. Current `build-state.yaml` contents (its `effort`, and any `decisions`, `layers`, `tracks` or `open_items` block written before, exactly as written), and the build effort's work tickets: the files of `protocol-testing/<protocol>/.panther-ivy/tickets/` whose `effort` is that id, each naming one planned file, its blockers and, once closed, how it ended.
 4. The superseded `decision` and `gate_verdict` journal entries, if any, that the plan reverses.
 5. The RFC citations listed in the plan.
 6. The methodology overlay (`NCT` | `NACT` | `NSCT`) — read from `build-state.yaml:methodology`.

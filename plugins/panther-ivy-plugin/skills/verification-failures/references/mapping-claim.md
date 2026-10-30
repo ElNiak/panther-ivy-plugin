@@ -34,7 +34,7 @@ The Ivy assertion would be:
 Does this capture the RFC intent?
 
 Options:
-(a) Yes — add this monitor with the bracket tag
+(a) Yes — add this monitor with the RFC tag
 (b) Close, but needs adjustment — {describe what to change}
 (c) Wrong action/layer — this should be on {different_action}
 (d) Not testable from the wire — mark as not-applicable
@@ -54,7 +54,7 @@ This is a {SHOULD|MAY} requirement. Options:
 
 | Resolution | Action |
 |------------|--------|
-| Add monitor | Write before/after clause + bracket tag |
+| Add monitor | Write before/after clause + RFC tag |
 | Mark N/A | Add to manifest as `testable: false` with reason |
 | Adjust mapping | Edit proposed assertion per user guidance |
 | Defer | Add to manifest without Ivy assertion |

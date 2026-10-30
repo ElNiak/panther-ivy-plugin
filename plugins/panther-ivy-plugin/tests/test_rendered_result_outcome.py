@@ -1,23 +1,22 @@
-"""The structuredContent path must read the outcome contract.
+"""The parser reads the outcome contract from the reply header.
 
-Claude Code delivers ``structuredContent`` and drops the text blocks (measured
-2026-09-07; ``tests/test_rendered_result_structured.py`` records it), so the
-JSON path is the only one the model, the hooks and the G4 gate ever see. An
-earlier fix taught the *markdown* heading to say ``NOT_RUN`` -- the path that
-is discarded -- so a timed-out ``ivy_verify`` still reached every consumer as
-``FAIL``.
+Every ivy-tools reply opens with its reply header, whose ``**Outcome**`` line
+is the status the server derived from what the run evaluated. The header is
+the one place the parser reads the status, so a body's heading never decides
+it.
 """
 
 from __future__ import annotations
 
 import ast
 import importlib.util
-import json
 import sys
 import types
 from pathlib import Path
 
 import pytest
+
+from tests._reply import reply_text
 
 pytestmark = pytest.mark.unit
 
@@ -28,23 +27,14 @@ RENDERED_RESULT = HOOK_SCRIPTS / "lib" / "hook_utils" / "rendered_result.py"
 
 @pytest.fixture
 def parse(monkeypatch: pytest.MonkeyPatch):
-    """``parse_rendered_result`` over a result dict, as the hooks receive it."""
+    """``parse_rendered_result`` over a result's reply, as the hooks receive it."""
     monkeypatch.syspath_prepend(str(HOOK_SCRIPTS))
     from lib.hook_utils.rendered_result import parse_rendered_result
 
     def _parse(payload: dict, tool: str | None = "ivy_verify"):
-        return parse_rendered_result(json.dumps(payload), tool=tool)
+        return parse_rendered_result(reply_text(payload), tool=tool)
 
     return _parse
-
-
-@pytest.fixture
-def parse_markdown(monkeypatch: pytest.MonkeyPatch):
-    """``parse_rendered_result`` over rendered markdown."""
-    monkeypatch.syspath_prepend(str(HOOK_SCRIPTS))
-    from lib.hook_utils.rendered_result import parse_rendered_result
-
-    return parse_rendered_result
 
 
 TIMED_OUT = {
@@ -74,7 +64,7 @@ VACUOUS = {
 def test_a_timed_out_verify_is_not_reported_as_a_failure(parse):
     """THE LIVE DEFECT.
 
-    ``_from_structured`` mapped a falsy ``success`` to FAIL with no timeout
+    The parser once mapped a falsy ``success`` to FAIL with no timeout
     branch, and ``timed_out`` was read nowhere in this repo.
     """
     parsed = parse(TIMED_OUT)
@@ -105,19 +95,6 @@ def test_a_timeout_keeps_the_detail_the_journal_classifies(parse):
     "Operation timed out" event it writes today.
     """
     assert parse(TIMED_OUT).error == "run timed out"
-
-
-def test_a_result_without_an_outcome_still_parses(parse):
-    """Additive migration: an older server sends no outcome key."""
-    parsed = parse({"success": True, "check_results": {"failed": 0}})
-    assert parsed.status == "PASS"
-    assert parsed.outcome() == "passed"
-
-
-def test_compile_without_an_outcome_still_says_success(parse):
-    parsed = parse({"success": True}, tool="ivy_compile")
-    assert parsed.status == "SUCCESS"
-    assert parsed.outcome() == "passed"
 
 
 def test_a_genuine_failure_is_still_a_failure(parse):
@@ -156,25 +133,27 @@ def test_an_environment_error_is_not_a_refuted_model(parse):
     assert parsed.error == "model not ready"
 
 
-def test_an_outcome_without_a_status_falls_back_to_success(parse):
-    """A malformed envelope must not swallow the derivation below it."""
+def test_an_outcome_without_a_status_is_derived_by_the_writer(parse):
+    """A malformed envelope does not swallow the derivation behind it.
+
+    The header's writer derives the outcome ``safe_tool`` would when the
+    result's own has no status, so the reply still states one.
+    """
     parsed = parse({"success": True, "outcome": {"reason": "timeout"}})
     assert parsed.status == "PASS"
 
 
-@pytest.mark.parametrize("status", ["VACUOUS", "INCOMPLETE", "ERROR"])
-def test_the_markdown_heading_reads_the_new_statuses(parse_markdown, status):
-    """The formatter keys its heading on the same vocabulary."""
-    parsed = parse_markdown(f"## Verification: {status}\n")
-    assert parsed.status == status
+def test_the_heading_names_the_tool_never_the_status(monkeypatch: pytest.MonkeyPatch):
+    """The header states the status; a ``##`` heading below it only names the tool."""
+    monkeypatch.syspath_prepend(str(HOOK_SCRIPTS))
+    from lib.hook_utils.rendered_result import parse_rendered_result
+
+    text = reply_text(
+        {"success": True, "check_results": {"failed": 0}}, "## Verification: FAIL\n"
+    )
+    parsed = parse_rendered_result(text)
     assert parsed.tool == "ivy_verify"
-
-
-def test_the_markdown_heading_still_reads_the_legacy_not_run(parse_markdown):
-    """Kept readable for payloads captured before the contract landed."""
-    parsed = parse_markdown("## Verification: NOT_RUN\n")
-    assert parsed.status == "NOT_RUN"
-    assert parsed.outcome() == "unknown"
+    assert parsed.status == "PASS"
 
 
 def _parser_with_one_more_entry(
@@ -183,6 +162,7 @@ def _parser_with_one_more_entry(
     """``parse_rendered_result`` from a copy of the module whose ``table``
     holds one more entry, written into its literal before anything reads it.
     """
+    monkeypatch.syspath_prepend(str(HOOK_SCRIPTS))
     tree = ast.parse(RENDERED_RESULT.read_text(encoding="utf-8"))
     for node in tree.body:
         if isinstance(node, ast.AnnAssign):
@@ -210,35 +190,34 @@ def _parser_with_one_more_entry(
     return module.parse_rendered_result
 
 
-# The headings below take the engine's form, `## <Kind>: <STATUS>`, as
+# The heading below takes the engine's form, `## <Kind>: <STATUS>`, as
 # `formatters/verification.py::_format_ivy_verify` and `_format_ivy_compile`
 # write it. The added kind, tool and status are stand-ins.
 
 
-def test_a_kind_added_to_the_kind_table_parses_from_its_heading(
+def test_a_kind_added_to_the_kind_table_names_the_tool_from_its_heading(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """A heading kind is listed once, in the table that names its tool."""
     parse = _parser_with_one_more_entry(
         monkeypatch, "_HEADING_KIND_TO_TOOL", "Simulation", "ivy_simulate"
     )
-    parsed = parse("## Simulation: PASS\n")
+    parsed = parse(reply_text({"success": True}, "## Simulation: PASS\n"))
     assert parsed.tool == "ivy_simulate"
     assert parsed.status == "PASS"
     assert parsed.outcome() == "passed"
 
 
-def test_a_status_added_to_the_status_table_parses_from_its_heading(
+def test_a_status_added_to_the_status_table_classifies_from_the_header(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """A status is listed once, in the table that classifies it, and is read
-    as written: a regex metacharacter in it is a literal character.
-    """
+    """A status is listed once, in the table that classifies it."""
     parse = _parser_with_one_more_entry(
         monkeypatch, "_STATUS_OUTCOMES", "PASS+WARN", "passed"
     )
-    parsed = parse("## Verification: PASS+WARN\n")
-    assert parsed.tool == "ivy_verify"
+    parsed = parse(
+        reply_text({"outcome": {"status": "PASS+WARN", "evidence": {"evaluated": 1}}})
+    )
     assert parsed.status == "PASS+WARN"
     assert parsed.outcome() == "passed"
 

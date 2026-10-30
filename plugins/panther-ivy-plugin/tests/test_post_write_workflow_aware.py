@@ -220,10 +220,15 @@ class TestAgentCallWithNoType:
     def test_emits_noop_and_flips_no_flag(self, tmp_path):
         msg = _agent_line(tmp_path, {"prompt": "search for X"})
         assert msg.startswith("[ivy-noop]"), f"got: {msg!r}"
-        assert "non-plugin agent dispatch (unspecified)" in msg, f"got: {msg!r}"
+        assert "non-plugin agent dispatch (general-purpose)" in msg, f"got: {msg!r}"
         assert not _flag_path(tmp_path).exists(), (
             "Activity flag must NOT be set for a call with no type"
         )
+
+    def test_a_blank_type_names_the_default_agent(self, tmp_path):
+        msg = _agent_line(tmp_path, {"subagent_type": "   ", "prompt": "search for X"})
+        assert msg.startswith("[ivy-noop]"), f"got: {msg!r}"
+        assert "non-plugin agent dispatch (general-purpose)" in msg, f"got: {msg!r}"
 
 
 def _seed_active_workflow(
@@ -231,8 +236,8 @@ def _seed_active_workflow(
 ) -> None:
     """Write a valid active-workflow flag directly, stamped with ``session_id``.
 
-    The on-disk shape of ``lib.workflow_state.active.set_active_workflow`` plus
-    the ``session_id`` stamp the PostToolUse hook adds, written directly so
+    The on-disk shape the engine's ``ivy_workflow_state(action="set")`` writes,
+    plus the ``session_id`` stamp the PostToolUse hook adds, written directly so
     this file stays subprocess-driven (the same helper as
     ``tests/test_agent_dispatch_hook.py``'s).
     """

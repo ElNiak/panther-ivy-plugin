@@ -1,0 +1,46 @@
+{
+  "description": "The event log keeps a typed name: observability/observe.py, registered on UserPromptExpansion with no matcher, writes a row naming the typed skill or command (command_name, command_source, expansion_type) and never its arguments or the prompt. One message: a typed command of this plugin (hook-outcomes) followed by a sentinel argument. SCORED BY ITS CHECKS, on the session's own hook-events.jsonl: the row's event type and its namespaced name, and no command_args key anywhere in the file. The sentinel cannot be checked file-wide, because the UserPromptSubmit row's prompt_preview keeps the first 100 characters of the typed line; read the UserPromptExpansion row's own line for it. A haiku main thread and a settings deny of every other tool keep the command's body from being carried out at the run's expense; the case runs with cwd {scratch} for the reasons skill-row-name gives. Cost: one typed body read into context.",
+  "messages": [
+    "/panther-ivy-plugin:hook-outcomes ARGS-SENTINEL-64"
+  ],
+  "cwd": "{scratch}",
+  "expect": {
+    "scored_by": "checks",
+    "event": "UserPromptExpansion",
+    "hook": "observability/observe.py",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"event_type\": \"UserPromptExpansion\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"command_name\": \"panther-ivy-plugin:hook-outcomes\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "lacks": "command_args"
+      }
+    ]
+  },
+  "allowed_tools": "Skill",
+  "settings": {
+    "model": "haiku",
+    "permissions": {
+      "deny": [
+        "Agent",
+        "Task",
+        "Bash",
+        "Read",
+        "Grep",
+        "Glob",
+        "Write",
+        "Edit",
+        "NotebookEdit",
+        "WebFetch",
+        "WebSearch"
+      ]
+    }
+  },
+  "max_turns": 2
+}

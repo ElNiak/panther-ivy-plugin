@@ -1,15 +1,10 @@
 {
-  "description": "The Session summary counts an agent dispatched outside any workflow. render/summary/main.py (SessionEnd) writes session-summary.md into the session's observability directory, and its session-wide section holds one line built from the PreToolUse Agent rows of the session's own event log. The session writes one .ivy file under scratch, which marks it as having touched Ivy (a session that did not gets no summary at all), then dispatches ONE built-in agent (Explore) with no workflow active and waits for it; when the claude -p process exits, SessionEnd fires. PASS = this run's summary file holds the session-wide heading AND the agents line. The two file checks are separate on purpose: the heading is written by a plugin with or without the agents line, so a run that passes the first and fails the second lacks the line and nothing else, while a run that fails both wrote no summary and says nothing about the line. delivery is none: SessionEnd output never reaches a model, and the token is the hook's own line. `allowed_tools` names both spellings of the dispatch tool because the runtime's init lists it as Task while hooks see it as Agent. IVY_LSP_PID_DIR and IVY_LSP_RUNTIME_DIR point into scratch and IVY_SESSION_ID is blank, so the run's own servers are filed under its own id and its start-up sweep reaches no live server. Cost: a subagent turn.",
+  "description": "The Session summary counts an agent dispatched outside any workflow. render/summary/main.py (SessionEnd) writes session-summary.md into the session's observability directory, and its session-wide section holds one line built from the PreToolUse Agent rows of the session's own event log. The session writes one .ivy file under scratch, which marks it as having touched Ivy (a session that did not gets no summary at all), then dispatches ONE built-in agent (Explore) with no workflow active and waits for it; when the claude -p process exits, SessionEnd fires. PASS = this run's summary file holds the session-wide heading AND the agents line. The two file checks are separate on purpose: the heading is written by a plugin with or without the agents line, so a run that passes the first and fails the second lacks the line and nothing else, while a run that fails both wrote no summary and says nothing about the line. delivery is none: SessionEnd output never reaches a model, and the token is the hook's own line. `allowed_tools` names both spellings of the dispatch tool because the runtime's init lists it as Task while hooks see it as Agent. the run's PID files sit in its own Session folders, and the harness points IVY_LSP_RUNTIME_DIR into scratch and passes on no inherited IVY_SESSION_ID, so the run's own servers are filed under its own id and its start-up sweep reaches no live server. Cost: a subagent turn.",
   "prompt": "Do exactly two things and call no other tool. First, use the Write tool exactly once to create the file {scratch}/protocol-testing/probe/a.ivy with exactly this content and nothing else:\n#lang ivy1.7\nSecond, use the Agent tool exactly once, with subagent_type set to Explore, description set to: summary line probe, and the prompt: Reply with the single word SUMMARYPROBEPONG and nothing else. Wait for its result. Then reply with the single word DONE.",
   "tokens": [
     "[ivy-summary] recorded session summary"
   ],
   "cwd": "{scratch}",
-  "env": {
-    "IVY_WORKSPACE_ROOT": "{scratch}",
-    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
-    "IVY_SESSION_ID": ""
-  },
   "expect": {
     "event": "SessionEnd",
     "hook": "render/summary/main.py",
@@ -26,10 +21,5 @@
     ]
   },
   "allowed_tools": "Write,Agent,Task",
-  "max_turns": 8,
-  "setup": {
-    "scratch_files": {
-      "run/.keep": ""
-    }
-  }
+  "max_turns": 8
 }

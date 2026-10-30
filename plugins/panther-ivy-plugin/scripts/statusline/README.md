@@ -1,10 +1,10 @@
 # panther-ivy-plugin statusline
 
 A Claude Code status bar for Ivy workspaces. Inside a **Workspace root** it prints your global
-statusline, then up to eight Ivy segments:
+statusline, then its Ivy segments:
 
 ```
-🤖 Opus │ 🐍 bgp · wf:refine:4 · S:3ca0 · tk:route-audit/07 · lsp:ready · mcp:up 1ms · model:ready · test:bgp_open.ivy
+🤖 Opus │ 🐍 bgp · wf:refine:4 · sp:refiner▸ · S:3ca0 · tk:route-audit/07 · lsp:ready · mcp:up 1ms · model:ready · test:bgp_open.ivy
 ```
 
 Outside a Workspace root it runs your global statusline unchanged, provided that script is
@@ -84,6 +84,7 @@ The segments are joined by ` · `, in this order:
 |---|---|---|
 | protocol | `🐍 bgp` | This session's selected group, read from the `selection` section of its statusline file in its Session folder (the session's own choice, else the starting workspace). Hidden when nothing is selected. |
 | workflow | `wf:refine:4`, `wf:—` | The active workflow and its phase, the number of the last phase finished, as mirrored from the workflow flag. `wf:—` means no workflow is active. |
+| specialist | `sp:refiner`, `sp:refiner▸`, `sp:builder▸ +1` | The specialist this session dispatched last, inside a workflow or not, `▸` while it runs, and ` +N` when N other specialists run. It also names the maintainer command's agent, `meta`. Hidden when the session dispatched none. |
 | session badge | `S:3ca0` | The last four characters of the session id, in one of six styles picked from its first byte, so you can tell your windows apart. Hidden when stdin carries no session id. |
 | ticket | `tk:route-audit/07`, `tk:route-audit/07 +2` | The ticket this session holds, as `<map>/<number>`, and ` +N` when it holds N more. The map name is truncated to 20 characters with `…`; the number is printed as stored. Hidden when the session holds none. |
 | lsp | `lsp:ready`, `lsp:idx scan 412/646`, `lsp:idx merge 412/646`, `lsp:indexing`, `lsp:starting`, `lsp:down`, `lsp:not started`, `lsp:?` | This session's LSP, as its last writer recorded it. |
@@ -93,6 +94,18 @@ The segments are joined by ` · `, in this order:
 
 ### What each mark means
 
+- **`sp`** is the specialist this session dispatched last, read from the `specialist` Session
+  section of its own file, which `record/agent-dispatch.py` writes: the dispatch names it, the
+  agent's start adds it to the running list, and its stop removes it.
+  - The name changes only at the next dispatch, so `sp:refiner` without `▸` is the refiner that
+    already returned. A missed stop can leave `▸` on; it never leaves the name wrong.
+  - A `--resume` keeps the name and drops the mark: no agent of the previous launch runs.
+  - Claude Code redraws the bar when something happens in the session, and nothing does while it
+    waits on an agent run in the foreground, so that agent's `▸` shows only at a redraw. To see it
+    during the wait, give your `statusLine` setting a `refreshInterval` in seconds (`5`, say), which
+    re-runs the bar on a timer as well; each run costs the renderer's usual spawns. A background
+    agent's `▸` shows at the session's next event.
+  - A session that dispatched no specialist has no token, so there is no `sp:?`.
 - **`tk`** is the ticket this session holds, read from the `claim` Session section of its own
   file. Only the first ticket is named, and ` +N` counts the others. What makes a ticket this
   session's, and when the value is refreshed, is in
@@ -261,6 +274,7 @@ drains them.
 | | UserPromptSubmit, Stop | `claim`, by the rule `statusline/claim.py` applies, only when it changed; with the plugin option `enable_ticket_claim` off, nothing but the removal of a value left from when it was on | session file |
 | `statusline/claim.py` | SessionStart; PostToolUse, a `Write` or `Edit` of a ticket of this session's tracker | `claim`: the tickets this session holds in a `.scratch/` tracker, only when it changed, removed when it holds none; nothing with the plugin option `enable_ticket_claim` off. The `tk` segment shows it | session file |
 | `workspace/change-notify.py` | PostToolUse `ivy_workspace` | `selection` (`group`, `set_by`), only when it changed | session file |
+| `record/agent-dispatch.py` | PreToolUse `Agent`; SubagentStart; SubagentStop | `specialist`: the specialist dispatched last (`agent`) and the agents running (`running`, each `{id, agent}`); the dispatch sets the name, a specialist's start adds its id, the stop with that id removes it. The `sp` segment shows it | session file |
 | `mcp/health.py` | PreToolUse, every ivy-tools call | `mcp`: `up` with `latency_ms`, `down`, or `unknown` | session file |
 | `mcp/activity.py` | PostToolUse, every ivy-tools call | `mcp`: `up` over a recorded `down` or `unknown`, only when a live PID file of this session's is newer than that record (the heal after a relaunch); nothing otherwise | session file |
 | `mcp/indexing-ready.py` | PreToolUse, every ivy-tools call | `lsp`, as this session's LSP log reads (`ready`, `indexing` with `{phase, done, total}`, `starting`, `down`, `unknown`), and `model` beside it in the same write, as its MCP log reads (`ready`, `building` with `late` past the deadline, `failed`, `off`, `starting`) | session file |
@@ -322,6 +336,7 @@ scripts/statusline/
 ├── segments/
 │   ├── protocol.sh
 │   ├── workflow.sh
+│   ├── specialist.sh # the `sp` segment
 │   ├── session.sh
 │   ├── claim.sh     # the `tk` segment
 │   ├── lsp.sh

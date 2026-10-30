@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """PostToolUse hook: record error events in workflow journal during active workflows.
 
-Records a failure of any of the six ivy-tools whose results the hooks parse
+Records a failure of any of the eight ivy-tools whose results the hooks parse
 (``PARSED_TOOLS``, ``lib/hook_utils/parsed_tools.py``: verify, compile,
-iut_test, coverage, diagnostics, quality) as an ``error`` journal event when a
-workflow is active. Additionally, when `ivy_verify`
+iut_test, coverage, diagnostics, quality, assumptions, manifest) as an
+``error`` journal event when a workflow is active. A key/value tool's FAIL is
+recorded as a finding, in that tool's words and with ``finding: true``: a
+diagnostics, quality or assumptions FAIL, or an ``ivy_manifest`` validate FAIL
+(a requirements manifest that is not valid). Additionally, when `ivy_verify`
 returns a result a critic can judge -- PASS, FAIL or VACUOUS -- emits a G4
 verification-gate dispatch directive so Claude dispatches context-isolated
 critics before accepting the verdict as conclusive.
@@ -33,7 +36,7 @@ from lib.hook_utils import (
     split_tool_name,
     unwrap_tool_response,
 )
-from lib.hook_utils.parsed_tools import FAILURE_PHRASES, PARSED_TOOLS
+from lib.hook_utils.parsed_tools import FAILURE_PHRASES, FINDING_PHRASES, PARSED_TOOLS
 from lib.hook_utils.rendered_result import (
     ACTION_MODE,
     OUTCOME_LABELS,
@@ -51,6 +54,7 @@ from posttooluse.gates.gate_handlers import (
     RECORD_AND_DEFER,
     VERDICT_BLOCK,
     with_methodology,
+    with_preserved_output,
 )
 from lib.workflow_state import (
     WorkflowContext,
@@ -62,20 +66,22 @@ from lib.workflow_state import (
 _TIMEOUT_RE = re.compile(r"timed?\s*out", re.IGNORECASE)
 
 # `format_error` appends this line when the error dict carries `timeout: True`.
-# It is the ONLY timeout signal for ivy-lsp's queue timeout, whose message
-# ("Tool queued too long ...") never says "timed out". Anchored at line start
-# because a `_format_generic` fence escapes newlines inside its string values,
-# so captured logs can occupy one physical line but can never forge this one.
+# It is the only timeout signal in the text of ivy-lsp's queue timeout, whose
+# message ("Tool queued too long ...") never says "timed out"; the reply
+# header's `**Reason**: queue_timeout` names it too. Anchored at line start and
+# consulted only once an error render is established, because a reply's body
+# can quote captured logs line for line, so a log line could otherwise pass
+# for this note.
 _TIMEOUT_NOTE_RE = re.compile(r"^Tool `[^`]*` exceeded its timeout limit\.", re.M)
 
 def _extract_error_summary(
     result: RenderedResult, text: str, base_tool: str
-) -> str | None:
+) -> tuple[str, bool] | None:
     """Classify a rendered tool result as one of the journal's error patterns.
 
     Every check is scoped to the *error render*. Searching the whole unwrapped
     text would read a tool's captured evidence as a diagnosis: an
-    ``ivy_iut_test`` result is a JSON fence embedding ``test_stdout`` /
+    ``ivy_iut_test`` result's body embeds the tails of ``test_stdout`` /
     ``test_stderr`` / ``iut_logs``, so a PASSING BGP run whose log says
     "hold timer expired, connection timed out" would journal a durable
     ``error``, and a compile failure whose Error Summary says "z3 timed out"
@@ -85,11 +91,17 @@ def _extract_error_summary(
     journalled in that tool's own words (``FAILURE_PHRASES``), never as a tool
     that broke: on the outcome contract's FAIL, which always names a
     ``reason``, the pattern is the phrase and the outcome's detail; on a
-    ``## <kind>: FAIL`` heading with no error render, the phrase alone. Every
-    other failure -- the contract's ERROR, a result dict from a server that
-    predates the contract (``success`` false, no ``reason``), any FAIL of a
-    key/value tool -- keeps ``MCP tool returned failure``, and a timeout keeps
-    ``Operation timed out``.
+    ``## <kind>: FAIL`` heading with no error render, the phrase alone.
+
+    A key/value tool's FAIL on the outcome contract is a finding: the tool ran
+    and reported something about the spec, such as a gate check that did not
+    pass or an error diagnostic. It is journalled in that tool's words
+    (``FINDING_PHRASES``) and the outcome's detail, and marked as a finding so
+    knowledge capture skips it. It is classified before the timeout check, so
+    a detail that mentions a timeout is still a finding.
+
+    Every other failure -- the contract's ERROR or INCOMPLETE -- keeps
+    ``MCP tool returned failure``, and a timeout keeps ``Operation timed out``.
 
     Args:
         result: The parsed markdown result.
@@ -99,25 +111,28 @@ def _extract_error_summary(
         base_tool: Bare tool name, which selects the FAIL wording.
 
     Returns:
-        The ``error`` payload's ``pattern`` value, or None when the result
-        reports no failure.
+        The ``error`` payload's ``pattern`` value and whether it is a finding,
+        or None when the result reports no failure.
     """
     phrase = FAILURE_PHRASES.get(base_tool)
     if result.status == "FAIL" and phrase is not None:
         if result.error is None:
-            return phrase
+            return phrase, False
         if result.reason is not None:
-            return f"{phrase}: {result.error}"
+            return f"{phrase}: {result.error}", False
+    finding = FINDING_PHRASES.get(base_tool)
+    if result.status == "FAIL" and result.reason is not None and finding is not None:
+        return (f"{finding}: {result.error}" if result.error else finding), True
     if result.error is not None:
         # Both of ivy-lsp's timeout messages have to be caught here: the call
         # timeout says "Tool timed out after Ns", but the queue timeout says
         # "Tool queued too long ..." and betrays itself only in the note line
         # `format_error` appends for `timeout: True`.
         if _TIMEOUT_RE.search(result.error) or _TIMEOUT_NOTE_RE.search(text):
-            return "Operation timed out"
-        return f"MCP tool returned failure: {result.error}"
+            return "Operation timed out", False
+        return f"MCP tool returned failure: {result.error}", False
     if result.status == "FAIL":
-        return "MCP tool returned failure"
+        return "MCP tool returned failure", False
     return None
 
 
@@ -131,7 +146,9 @@ _OUTCOME_HINTS = OUTCOME_LABELS
 # Outcomes that give a critic something to judge. A gate is a question about
 # an artifact, and only these three leave one: PASS and FAIL are verdicts
 # about the model, and VACUOUS is a completed run over the wrong scope -- a
-# spec sits on disk and a critic can say which isolate was never reached.
+# spec sits on disk and a critic can say which isolate was never reached -- or,
+# with reason `no_obligations`, over an isolate Ivy entered and found nothing
+# to prove in, where a critic can say whether it should have held properties.
 #
 # The rest evaluated nothing. `gate_dispatched` is a durable journal event,
 # so dispatching there would record a question that cannot be answered, on
@@ -257,8 +274,52 @@ def _verified_file(tool_input: dict) -> str | None:
     return os.path.normpath(os.path.join(str(root), relative_path))
 
 
+# Step 5 for a VACUOUS run over the wrong scope -- `empty_scope`, or any
+# VACUOUS reason but `no_obligations` -- and for every other status, whose
+# critics still need to know what a VACUOUS would have meant.
+_VACUOUS_SCOPE_STEP = (
+    "5. A `VACUOUS` status is the second hypothesis to falsify, and the harder one: the run completed, so the spec on disk is real, but the requested isolate was never evaluated. Establish WHICH isolate went unevaluated and why the scope excluded it — an over-constrained generator precondition and a mis-named isolate look identical from the status alone. Before the outcome contract this shape reached the gate as PASS and closed open counterexamples, so lean against SOUND unless the scope is explained.\n"
+)
+
+# The question the critics ask of a unit Ivy found nothing to prove in: an
+# empty isolate is right for some code and a lost model for other code, and
+# the status alone cannot say which.
+_SHOULD_HOLD_PROPERTIES = (
+    "an isolate of native-code serializers legitimately holds none, while a "
+    "protocol isolate whose invariants went missing does not."
+)
+
+
+def _nothing_to_prove_step(named: str | None) -> str:
+    """Step 5 for VACUOUS ``no_obligations``: Ivy entered and found nothing to prove.
+
+    Args:
+        named: The contract's clause naming every empty unit, or None when the
+            witness named none.
+
+    Returns:
+        The newline-terminated step.
+    """
+    names = f" Named: {named}." if named else ""
+    return (
+        "5. A `VACUOUS` status with reason `no_obligations` is no verdict and never "
+        "a pass: the run completed, and Ivy entered the requested isolate (on a "
+        "fan-out, every unit that ran) and found no property, invariant or "
+        f"assertion in it, so there was nothing to prove.{names} Before SOUND, the "
+        f"critics ask whether that isolate SHOULD hold properties: {_SHOULD_HOLD_PROPERTIES} "
+        "Lean against SOUND unless the emptiness is explained.\n"
+    )
+
+
 def _build_g4_directive(
-    status_hint: str, protocol: str, methodology: str | None, *, mode_line: str = ""
+    status_hint: str,
+    protocol: str,
+    methodology: str | None,
+    *,
+    mode_line: str = "",
+    reason: str | None = None,
+    nothing_to_prove: str | None = None,
+    unit: str = "isolate",
 ) -> str:
     """Construct the G4 verification-gate dispatch directive.
 
@@ -268,24 +329,44 @@ def _build_g4_directive(
         methodology: The build state's methodology, or None.
         mode_line: :func:`_mode_line`'s text, placed after the methodology;
             empty for a result with no mode, whose directive is unchanged.
+        reason: The outcome's reason. ``no_obligations`` selects step 5's
+            nothing-to-prove text; any other value, None included, keeps the
+            unevaluated-scope text.
+        nothing_to_prove: The contract's clause naming every unit Ivy found
+            nothing to prove in, or None. Under ``no_obligations`` step 5
+            names them; otherwise -- a PASS over its other units -- a line
+            after the mode names them and asks the critics' question of each.
+        unit: What the clause names, ``"isolate"`` or ``"action"``.
 
     Returns:
         The ``additionalContext`` body.
     """
     methodology_line = f"- Methodology: {methodology}" if methodology else "- Methodology: unknown"
+    if reason == "no_obligations":
+        vacuous_step = _nothing_to_prove_step(nothing_to_prove)
+        nothing_line = ""
+    else:
+        vacuous_step = _VACUOUS_SCOPE_STEP
+        nothing_line = (
+            f"- Nothing to prove: {nothing_to_prove}. Those {unit}s carry no verdict, "
+            "and this PASS is not theirs. Of each, the critics ask whether it SHOULD "
+            f"hold properties: {_SHOULD_HOLD_PROPERTIES}\n"
+            if nothing_to_prove
+            else ""
+        )
     return (
         f"[G4 verification gate] `ivy_verify` has returned ({status_hint}). "
         "G4 is OWED before this result is treated as conclusive.\n\n"
         f"Protocol: {protocol}\n"
         f"{methodology_line}\n"
-        f"{mode_line}\n"
+        f"{mode_line}{nothing_line}\n"
         f"{RECORD_AND_DEFER}"
         "\nWhen the orchestrator fans out at that boundary:\n"
         "1. Read the G4 verbatim critic template at `skills/ivy/references/critic_prompts/g4_verification.md`. Pass that template path as `gate_rubric` and the audited file as `artifact` in each critic's `<dispatch-context>` — both are required fields on g-fidelity-critic. The rubric carries its own catalog slice; the critics need nothing else.\n"
         "2. Apply the Adversarial Quality Gates discipline-layer rules: verbatim spawn prompts, dual context isolation, asymmetric 2-of-3 vote (3 critics: ≥2 UNSOUND halts; ≥2 SOUND with no UNSOUND dissent proceeds; any other distribution is ABSTAIN), calibrated abstention.\n"
         "3. Critics treat a `PASS` status as a hypothesis to falsify, not a conclusion. Check for #401 (unsound `assume`), #402 (trusted-isolate NativeAction leak), #403 (error whitelisted), #404 (solver wall claimed sound — duration_s near timeout), #405 (pre-fix research skipped), #406 (missing four-layer diagnostic cascade), #407 (totality axiom over an uninterpreted sort).\n"
         '4. #407 is the one check that cannot be made by reading the file: run `ivy_assumptions(relative_path=<verified file>, mode="audit")` and treat `trusted: false` as UNSOUND. Verification reasons over a finite abstraction where such axioms are satisfiable, while the generated tester registers the sort with `mk_int` and never converges — so a PASS here is real and still unusable. This shape cost BGP four months of runs that never reached `__init`.\n'
-        "5. A `VACUOUS` status is the second hypothesis to falsify, and the harder one: the run completed, so the spec on disk is real, but the requested isolate was never evaluated. Establish WHICH isolate went unevaluated and why the scope excluded it — an over-constrained generator precondition and a mis-named isolate look identical from the status alone. Before the outcome contract this shape reached the gate as PASS and closed open counterexamples, so lean against SOUND unless the scope is explained.\n"
+        f"{vacuous_step}"
         "6. Aggregate verdicts into VERDICT_SOUND / VERDICT_UNSOUND / VERDICT_ABSTAIN.\n"
         "7. On VERDICT_UNSOUND, write `[GAP: #NN <reason>]` markers at the cited file:line locations per `.claude/rules/gap-markers.md` (orchestrator only).\n"
         '8. Append a `gate_verdict` event to the workflow journal via `ivy_workflow_state(action="append_journal", event_type="gate_verdict", state={...})`.\n'
@@ -332,17 +413,23 @@ def main() -> None:
     tool_result = unwrap_tool_response(hook_input.get("tool_response", ""))
     result = parse_rendered_result(tool_result, tool=base_tool)
 
-    error_summary = _extract_error_summary(result, tool_result, base_tool)
+    classified = _extract_error_summary(result, tool_result, base_tool)
+    error_summary, finding = classified if classified else (None, False)
     error_journalled = False
     if error_summary:
+        error_payload = {
+            "pattern": error_summary,
+            "tool": base_tool,
+            "recoverable": True,
+        }
+        if finding:
+            # Knowledge capture skips a row carrying this marker; the
+            # SessionEnd summary still counts it among the errors.
+            error_payload["finding"] = True
         error_journalled = append_journal_event(
             ctx.protocol_dir,
             event_type="error",
-            payload={
-                "pattern": error_summary,
-                "tool": base_tool,
-                "recoverable": True,
-            },
+            payload=error_payload,
             workflow=ctx.workflow,
             phase=ctx.phase,
             session_id=payload_session_id(hook_input),
@@ -379,25 +466,26 @@ def main() -> None:
             )
             return
 
+        dispatched = with_preserved_output(
+            {
+                "gate": "g4",
+                "trigger": "record/workflow-error.py",
+                # `artifact` is the verified spec file. ivy_verify's
+                # parameter is `relative_path`, relative to the workspace
+                # root -- the engine validates it against that root -- so
+                # it is resolved the same way here. Absent -> None, never
+                # the protocol directory: that fallback (reading
+                # `file_path`, which ivy_verify never sends) was F4, and
+                # all 24 archived G4 rows carry the directory because of
+                # it (journal map ticket 15; hook-review 29 item 1).
+                "artifact": _verified_file(tool_input),
+            },
+            result.header,
+        )
         gate_journalled = append_journal_event(
             ctx.protocol_dir,
             event_type="gate_dispatched",
-            payload=with_methodology(
-                {
-                    "gate": "g4",
-                    "trigger": "record/workflow-error.py",
-                    # `artifact` is the verified spec file. ivy_verify's
-                    # parameter is `relative_path`, relative to the workspace
-                    # root -- the engine validates it against that root -- so
-                    # it is resolved the same way here. Absent -> None, never
-                    # the protocol directory: that fallback (reading
-                    # `file_path`, which ivy_verify never sends) was F4, and
-                    # all 24 archived G4 rows carry the directory because of
-                    # it (journal map ticket 15; hook-review 29 item 1).
-                    "artifact": _verified_file(tool_input),
-                },
-                methodology,
-            ),
+            payload=with_methodology(dispatched, methodology),
             workflow=ctx.workflow,
             phase=ctx.phase,
             session_id=payload_session_id(hook_input),
@@ -408,6 +496,15 @@ def main() -> None:
             if gate_journalled
             else "gate_dispatched append REJECTED (see warning)"
         )
+        # The units Ivy found nothing to prove in, all of them: on a VACUOUS
+        # `no_obligations` they are what the critics judge, and on a PASS they
+        # are the units the PASS is not about. A FAIL's critics judge the
+        # refutation, so its empties are left to the verdict line.
+        nothing_to_prove = (
+            result.no_obligations_clause()
+            if outcome == "passed" or result.reason == "no_obligations"
+            else None
+        )
         emit_hook_output(
             "PostToolUse",
             system_message=(
@@ -415,7 +512,13 @@ def main() -> None:
                 f"({status_hint}{mode_note}) on protocol={protocol}; {gate_clause}"
             ),
             additional_context=_build_g4_directive(
-                status_hint, protocol, methodology, mode_line=mode_line
+                status_hint,
+                protocol,
+                methodology,
+                mode_line=mode_line,
+                reason=result.reason,
+                nothing_to_prove=nothing_to_prove,
+                unit=result.no_obligations_unit,
             ),
         )
     elif error_summary:

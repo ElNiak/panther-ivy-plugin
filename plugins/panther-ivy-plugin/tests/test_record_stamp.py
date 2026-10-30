@@ -9,7 +9,10 @@ timestamp, under the home's record lock, and never one already filled. What is p
 * a value already written, and a null of another act, are left alone;
 * nothing is written when nothing matched, and a rewrite changes only the stamped lines;
 * the record lock is taken, so the journal's lock is never held around it;
-* the holder whose claim a release or a close ended is read from the record.
+* the holder whose claim a release or a close ended is read from the record;
+* the records an act wrote beside its own (a superseded determination, a reopened question
+  ticket) are stamped in the same hold, and one that cannot be read never holds the act's own
+  record back.
 """
 
 from __future__ import annotations
@@ -273,3 +276,110 @@ def test_no_holder_is_named_when_the_act_ended_no_claim(state):
     record = rs.stamp_record(state, TID, AT, SID).record
     assert rs.ended_claim_holder(record, "claim", AT) is None
     assert rs.ended_claim_holder(record, "close", AT) is None
+
+
+# --- the records an act wrote beside its own --------------------------------------------
+
+NEW = "d-ba9876543210"
+KEPT_STAMP = {"models": ["x"], "claude_code_version": "1", "plugin_version": "1",
+              "plugin_commit": "c"}
+
+
+def _determination(did: str, timestamp: str, **extra) -> dict:
+    record = {"id": did, "timestamp": timestamp, "session_id": None, "ai_stamp": None,
+              "citations": [], "history": []}
+    record.update(extra)
+    return record
+
+
+def test_a_superseded_head_is_stamped_beside_the_determination_that_superseded_it(state):
+    _write(state, "determinations", _determination(NEW, AT))
+    head = _write(
+        state,
+        "determinations",
+        _determination(
+            DID,
+            EARLIER,
+            session_id=PEER,
+            ai_stamp=KEPT_STAMP,
+            history=[
+                {"kind": "correction", "at": EARLIER, "by": None, "reason": "r",
+                 "displaced": None},
+                {"kind": "supersession", "at": AT, "by": None, "reason": "r",
+                 "superseded_by": NEW},
+            ],
+        ),
+    )
+
+    result = rs.stamp_record(state, NEW, AT, SID, ai_stamp={"models": ["y"]}, also=(DID,))
+
+    assert result.sites == ("session_id", "ai_stamp")
+    assert [(extra.path, extra.sites) for extra in result.also] == [(head, ("history[1].by",))]
+    record = _read(head)
+    assert [h["by"] for h in record["history"]] == [None, SID]
+    assert record["session_id"] == PEER and record["ai_stamp"] == KEPT_STAMP
+
+
+def test_a_reopened_question_ticket_is_stamped_and_what_it_displaced_is_not(state):
+    _write(state, "determinations", _determination(DID, EARLIER, history=[
+        {"kind": "withdrawal", "at": AT, "by": None, "reason": "r"}]))
+    # The displaced claim carries the act's time and a null holder, so only the walk's
+    # refusal to enter `displaced` keeps it as written.
+    displaced = {"close": {"by": "holder", "at": EARLIER, "word": "done", "citations": []},
+                 "claim": {"session_id": None, "at": AT}}
+    ticket = _write(state, "tickets", _ticket(kind="question", history=[
+        {"kind": "reopen", "at": AT, "by": None, "reason": "r", "displaced": displaced}]))
+
+    result = rs.stamp_record(state, DID, AT, SID, also=(TID,))
+
+    assert result.sites == ("history[0].by",)
+    assert [extra.sites for extra in result.also] == [("history[0].by",)]
+    entry = _read(ticket)["history"][0]
+    assert entry["by"] == SID and entry["displaced"] == displaced
+
+
+def test_a_ticket_the_withdrawal_opened_has_nothing_to_stamp(state):
+    _write(state, "determinations", _determination(DID, EARLIER, history=[
+        {"kind": "withdrawal", "at": AT, "by": None, "reason": "r"}]))
+    ticket = _write(state, "tickets", _ticket(kind="question", opened_at=AT,
+                                              opened_by="withdrawal_writer"))
+    before = ticket.read_bytes()
+
+    result = rs.stamp_record(state, DID, AT, SID, also=(TID,))
+
+    assert [extra.sites for extra in result.also] == [()]
+    assert ticket.read_bytes() == before
+
+
+def test_one_record_lock_hold_covers_every_record(state, monkeypatch):
+    _write(state, "determinations", _determination(NEW, AT))
+    for did in (DID, "d-0000000000aa"):
+        _write(state, "determinations", _determination(did, EARLIER, history=[
+            {"kind": "supersession", "at": AT, "by": None, "reason": "r",
+             "superseded_by": NEW}]))
+    takes = []
+    real = rs.record_lock
+
+    def counting(state_dir):
+        takes.append(state_dir)
+        return real(state_dir)
+
+    monkeypatch.setattr(rs, "record_lock", counting)
+
+    result = rs.stamp_record(state, NEW, AT, SID, also=(DID, "d-0000000000aa"))
+
+    assert takes == [state]
+    assert [extra.sites for extra in result.also] == [("history[0].by",)] * 2
+
+
+def test_an_extra_record_that_cannot_be_read_is_named_and_the_primary_still_stamped(state):
+    primary = _write(state, "determinations", _determination(NEW, AT))
+
+    result = rs.stamp_record(state, NEW, AT, SID, also=(DID, "d-xyz"))
+
+    assert result.sites == ("session_id",)
+    assert _read(primary)["session_id"] == SID
+    assert result.also == ()
+    assert [record_id for record_id, _why in result.skipped] == [DID, "d-xyz"]
+    assert result.skipped[0][1].startswith(f"no determination {DID} at ")
+    assert "not a record id" in result.skipped[1][1]

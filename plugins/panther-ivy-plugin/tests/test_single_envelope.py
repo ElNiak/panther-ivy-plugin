@@ -31,6 +31,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._active_workflow import seed_active_workflow
+
 pytestmark = pytest.mark.unit
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -82,10 +84,9 @@ class TestReturnShape:
 
             monkeypatch.setattr(tempfile, "tempdir", str(tmp_path), raising=False)
             side_state_mod = importlib.import_module("lib.side_state")
-            workflow_state = importlib.import_module("lib.workflow_state")
             protocol_dir = tmp_path / "protocol-testing"
             protocol_dir.mkdir(exist_ok=True)
-            workflow_state.set_active_workflow(str(protocol_dir), "refine", "compile")
+            seed_active_workflow(str(protocol_dir), "refine", "compile")
             # Opening a gate IS the empty-list update on GATE_TALLY -- the same
             # call `record/agent-dispatch.py` makes on a critic dispatch.
             side_state_mod.side_state({"session_id": "s-env"}).update(
@@ -138,10 +139,9 @@ class TestAgentDispatch:
     def test_critic_dispatch_emits_exactly_one_envelope(self, tmp_path):
         sys.path.insert(0, str(_SCRIPTS))
         try:
-            workflow_state = importlib.import_module("lib.workflow_state")
             protocol_dir = tmp_path / "protocol-testing"
             protocol_dir.mkdir(exist_ok=True)
-            workflow_state.set_active_workflow(str(protocol_dir), "refine", "compile")
+            seed_active_workflow(str(protocol_dir), "refine", "compile")
         finally:
             sys.path.remove(str(_SCRIPTS))
             # The package goes with every submodule: a submodule left loaded

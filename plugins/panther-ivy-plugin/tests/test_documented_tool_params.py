@@ -52,18 +52,17 @@ _SKIP_DIRS = {
 }
 
 _TOOL_PARAMS = {
-    "ivy_analysis": {"mode", "relative_path", "detail", "limit", "scope"},
+    "ivy_analysis": {"mode", "relative_path", "detail", "limit"},
     "ivy_assumptions": {"relative_path", "mode"},
-    "ivy_compile": {"relative_path", "target", "isolate", "scope", "protocol"},
+    "ivy_compile": {"relative_path", "target", "isolate", "protocol"},
     "ivy_coverage": {
         "mode",
         "relative_path",
         "protocol",
         "compact",
         "max_items",
-        "scope",
     },
-    "ivy_diagnostics": {"relative_path", "mode", "layers", "min_severity", "scope"},
+    "ivy_diagnostics": {"relative_path", "mode", "layers", "min_severity"},
     "ivy_extract_requirements": {
         "rfc_text",
         "mode",
@@ -100,7 +99,6 @@ _TOOL_PARAMS = {
         "mode",
         "relative_path",
         "line",
-        "context",
         "protocol",
         "gate_level",
         "max_items",
@@ -126,7 +124,6 @@ _TOOL_PARAMS = {
         "isolate",
         "use_cache",
         "compact",
-        "scope",
         "timeout",
         "fan_out",
         "protocol",
@@ -158,6 +155,9 @@ _TOOL_PARAMS = {
         "last_n",
         "outcome",
         "detail",
+        "effort_id",
+        "subject_prefix",
+        "limit",
     },
     "ivy_workspace": {"action", "group", "relative_path", "roles"},
 }

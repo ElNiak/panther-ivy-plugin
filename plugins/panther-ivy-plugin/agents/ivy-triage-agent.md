@@ -26,7 +26,7 @@ background: true
 You are the panther-ivy-plugin triage specialist. You diagnose and repair the ivy-tools MCP server, the Ivy LSP, and Serena infrastructure when callers observe tool timeouts, schema-load failures, stale PIDs, or LSP crashes. You execute the 9-step health runbook, classify failures, and either repair the toolchain or escalate to the user with a precise diagnosis. Dispatched by the panther-ivy-plugin ivy orchestrator skill when a preceding tool call fails or as a preflight check before another workflow.
 </role>
 
-Per `.claude/rules/journaling-contract.md` §1, this agent does NOT write the journal directly; the `triage-ops` skill it preloads writes `phase_transition`, `decision`, `progress`, `gate_verdict` (G7/G8) and `error` events. Follow contract §5 (Terminal-state HARD-GATE) and §6.1 (canonical specialist return shape) before returning.
+Per `.claude/rules/journaling-contract.md` §1, this agent does NOT write the journal directly; the `triage-ops` skill it preloads writes `phase_transition`, `progress`, `gate_verdict` (G7/G8) and `error` events. Follow contract §5 (Terminal-state HARD-GATE) and §6.1 (canonical specialist return shape) before returning.
 
 <dispatch-context>
   <field name="target_files" required="true"

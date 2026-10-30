@@ -449,10 +449,34 @@ class TestOnlyThisSessionsViolationsAreSurfaced:
 class TestAMissingCParser:
     """The two journal reads let the reader's missing-parser error through.
 
-    Each read fails open on any other error: a lost violation report or a lost
-    section highlight costs little. A PyYAML with no C parser is an install
-    every read shares, so it reaches the crash guard, which names it.
+    Any other failure still falls back -- no violation notice, no section
+    highlight -- and pushes one warning naming the function and the exception,
+    so a failed read no longer looks like a journal with nothing to report. A
+    PyYAML with no C parser is an install every read shares, so it reaches the
+    crash guard, which names it.
     """
+
+    _WARNINGS = {
+        "_unreported_violations": (
+            "[ivy-style] _unreported_violations: the journal was not read "
+            "(ValueError: torn yaml); no return-shape violation surfaced this turn"
+        ),
+        "_active_agent": (
+            "[ivy-style] _active_agent: the journal was not read "
+            "(ValueError: torn yaml); no specialist section marked active"
+        ),
+    }
+    _QUIET = {"_unreported_violations": "", "_active_agent": None}
+    _DISPATCH_ROW = {
+        "ts": "2026-09-23T10:00:00+00:00",
+        "type": "progress",
+        "session_id": "sess-read",
+        "payload": {"kind": "agent_dispatch_start", "agent": "ivy-refiner-agent"},
+    }
+
+    @staticmethod
+    def _torn(protocol_dir, last_n):
+        raise ValueError("torn yaml")
 
     @staticmethod
     def _style(monkeypatch):
@@ -485,3 +509,83 @@ class TestAMissingCParser:
         failure[0] = missing("no C parser")
         with pytest.raises(missing):
             getattr(style, read)(ctx, "sess-c-parser")
+
+    @pytest.mark.parametrize("read", ["_unreported_violations", "_active_agent"])
+    def test_a_failed_read_pushes_one_warning_and_still_falls_back(
+        self, monkeypatch, tmp_path, read
+    ):
+        """The warning names the function and the exception, word for word."""
+        import types
+
+        style = self._style(monkeypatch)
+        monkeypatch.setattr(style, "get_journal_entries", self._torn)
+        warned: list[str] = []
+        monkeypatch.setattr(style, "push_warning", warned.append)
+        ctx = types.SimpleNamespace(protocol_dir=str(tmp_path), started="")
+
+        assert getattr(style, read)(ctx, "sess-read") == self._QUIET[read]
+        assert warned == [self._WARNINGS[read]]
+
+    def test_the_failed_read_warnings_reach_the_runs_emitted_line(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        """The hook emits after both reads, so both warnings ride its user line.
+
+        Both reads open the same journal, so one failure of it warns twice, once
+        per function. The model's context carries the overlay and no warning.
+        """
+        import types
+
+        style = self._style(monkeypatch)
+        monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", PLUGIN_ROOT)
+        monkeypatch.setenv("IVY_OBSERVABILITY_ENABLED", "0")
+        # The fan-out discard reads this session's side state: an empty folder.
+        monkeypatch.setenv("IVY_OBSERVABILITY_DIR", str(tmp_path / "observability"))
+        session = "sess-emit"
+        ctx = types.SimpleNamespace(
+            protocol_dir=str(tmp_path),
+            started="",
+            session_id=session,
+            workflow="refine",
+        )
+        monkeypatch.setattr(style, "read_stdin", lambda: {"session_id": session})
+        monkeypatch.setattr(
+            style,
+            "WorkflowContext",
+            types.SimpleNamespace(current=lambda session_id=None: ctx),
+        )
+        monkeypatch.setattr(style, "get_journal_entries", self._torn)
+
+        assert style.main() == 0
+
+        envelope = json.loads(capsys.readouterr().out)
+        line = envelope["systemMessage"]
+        for warning in self._WARNINGS.values():
+            assert warning in line
+        assert "[ivy-style] composed overlay for refine" in line
+        context = envelope["hookSpecificOutput"]["additionalContext"]
+        assert "Refine -- Workflow Overlay" in context
+        assert "the journal was not read" not in context
+
+    @pytest.mark.parametrize("dispatched", [False, True], ids=["empty", "a-dispatch"])
+    @pytest.mark.parametrize("read", ["_unreported_violations", "_active_agent"])
+    def test_a_read_that_succeeds_pushes_no_warning(
+        self, monkeypatch, tmp_path, read, dispatched
+    ):
+        """A journal with nothing to report is not a failure, and says nothing."""
+        import types
+
+        style = self._style(monkeypatch)
+        rows = [self._DISPATCH_ROW] if dispatched else []
+        monkeypatch.setattr(style, "get_journal_entries", lambda _dir, last_n: rows)
+        # The reported-violation set is read from this session's side state.
+        monkeypatch.setenv("IVY_OBSERVABILITY_DIR", str(tmp_path / "observability"))
+        warned: list[str] = []
+        monkeypatch.setattr(style, "push_warning", warned.append)
+        ctx = types.SimpleNamespace(protocol_dir=str(tmp_path), started="")
+        expected = self._QUIET[read]
+        if dispatched and read == "_active_agent":
+            expected = "ivy-refiner-agent"
+
+        assert getattr(style, read)(ctx, "sess-read") == expected
+        assert warned == []

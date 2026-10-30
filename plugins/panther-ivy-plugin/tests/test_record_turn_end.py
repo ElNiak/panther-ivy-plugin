@@ -393,14 +393,14 @@ class TestG6Record:
         return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
 
     @classmethod
-    def _decision(cls, seconds_ago: int, summary: str = "chose the tcp framing") -> dict:
+    def _learning(cls, seconds_ago: int, summary: str = "chose the tcp framing") -> dict:
         return {
             "ts": cls._ago(seconds_ago),
-            "type": "decision",
+            "type": "progress",
             "workflow": "refine",
             "phase": "compile",
-            "payload": {"summary": summary, "context": "probe"},
-            "event_id": f"dec{seconds_ago:09d}",
+            "payload": {"kind": "candidate_learning", "summary": summary, "context": "probe"},
+            "event_id": f"lrn{seconds_ago:09d}",
             "session_id": cls.SID,
         }
 
@@ -439,7 +439,7 @@ class TestG6Record:
         )
 
     def test_a_fresh_candidate_writes_one_g6_record_with_its_bounds(self, tmp_path):
-        out = self._turn(tmp_path, seed=[self._decision(60)])
+        out = self._turn(tmp_path, seed=[self._learning(60)])
 
         events = self._events(tmp_path)
         (turn_end,) = [e for e in events if e.get("type") == "turn_end"]
@@ -460,7 +460,7 @@ class TestG6Record:
 
     def test_the_record_is_refreshed_at_every_turn_end(self, tmp_path):
         """Ruling 2: a second turn end writes a second record; none is deduped."""
-        self._turn(tmp_path, seed=[self._decision(60)])
+        self._turn(tmp_path, seed=[self._learning(60)])
         self._turn(tmp_path)
 
         events = self._events(tmp_path)
@@ -482,7 +482,7 @@ class TestG6Record:
     def test_the_window_starts_at_the_newest_g6_verdict(self, tmp_path):
         """A candidate older than the verdict was already offered to G6."""
         out = self._turn(
-            tmp_path, seed=[self._decision(120), self._g6_verdict(60)]
+            tmp_path, seed=[self._learning(120), self._g6_verdict(60)]
         )
 
         assert self._g6_records(self._events(tmp_path)) == []
@@ -491,7 +491,7 @@ class TestG6Record:
 
     def test_a_candidate_after_the_verdict_is_counted_from_it(self, tmp_path):
         verdict = self._g6_verdict(120)
-        self._turn(tmp_path, seed=[self._decision(180), verdict, self._decision(60, "b")])
+        self._turn(tmp_path, seed=[self._learning(180), verdict, self._learning(60, "b")])
 
         (record,) = self._g6_records(self._events(tmp_path))
         assert record["payload"]["since_ts"] == verdict["ts"]
@@ -514,7 +514,7 @@ class TestG6Record:
 
     def test_a_classification_row_arms_nothing(self, tmp_path):
         """A turn whose only fresh row records how a prose turn was routed owes no G6."""
-        row = self._decision(60, summary="prose → /ivy refine bgp")
+        row = self._learning(60, summary="prose → /ivy refine bgp")
         row["payload"].update(
             {"kind": "classification", "twin": "/ivy refine bgp", "route": "refine"}
         )
@@ -566,7 +566,7 @@ class TestKnowledgeCaptureSwitch:
 
     def test_the_option_off_records_nothing_and_the_line_names_the_option(self, tmp_path):
         out = self._turn(
-            tmp_path, env={_CAPTURE_OPTION_ENV: "false"}, seed=[TestG6Record._decision(60)]
+            tmp_path, env={_CAPTURE_OPTION_ENV: "false"}, seed=[TestG6Record._learning(60)]
         )
 
         assert self._records(tmp_path) == []
@@ -579,7 +579,7 @@ class TestKnowledgeCaptureSwitch:
     @pytest.mark.parametrize("spelling", ["0", "false", "no", "off", " OFF "])
     def test_the_variable_off_records_nothing_at_every_off_spelling(self, tmp_path, spelling):
         out = self._turn(
-            tmp_path, env={_CAPTURE_VARIABLE: spelling}, seed=[TestG6Record._decision(60)]
+            tmp_path, env={_CAPTURE_VARIABLE: spelling}, seed=[TestG6Record._learning(60)]
         )
 
         assert self._records(tmp_path) == []
@@ -595,7 +595,7 @@ class TestKnowledgeCaptureSwitch:
     )
     def test_an_off_from_one_name_wins_over_an_on_from_the_other(self, tmp_path, env, clause):
         """The clause names only the name that said off, never the one that said on."""
-        out = self._turn(tmp_path, env=env, seed=[TestG6Record._decision(60)])
+        out = self._turn(tmp_path, env=env, seed=[TestG6Record._learning(60)])
 
         assert self._records(tmp_path) == []
         msg = out["systemMessage"]
@@ -605,7 +605,7 @@ class TestKnowledgeCaptureSwitch:
         out = self._turn(
             tmp_path,
             env={_CAPTURE_OPTION_ENV: "false", _CAPTURE_VARIABLE: "off"},
-            seed=[TestG6Record._decision(60)],
+            seed=[TestG6Record._learning(60)],
         )
 
         assert self._records(tmp_path) == []
@@ -620,7 +620,7 @@ class TestKnowledgeCaptureSwitch:
         ],
     )
     def test_the_gate_is_on_unless_a_name_says_off(self, tmp_path, env):
-        out = self._turn(tmp_path, env=env, seed=[TestG6Record._decision(60)])
+        out = self._turn(tmp_path, env=env, seed=[TestG6Record._learning(60)])
 
         (record,) = self._records(tmp_path)
         assert record["payload"]["candidate_count"] == 1
@@ -636,7 +636,7 @@ class TestKnowledgeCaptureSwitch:
     )
     def test_a_value_outside_the_spelling_set_is_no_opinion(self, tmp_path, env):
         """Empty or unrecognised text leaves the default, on, to decide."""
-        out = self._turn(tmp_path, env=env, seed=[TestG6Record._decision(60)])
+        out = self._turn(tmp_path, env=env, seed=[TestG6Record._learning(60)])
 
         assert len(self._records(tmp_path)) == 1
         assert "off by" not in out["systemMessage"], out["systemMessage"]
@@ -652,7 +652,7 @@ class TestKnowledgeCaptureSwitch:
 
     def test_a_candidate_seen_while_off_is_offered_once_the_gate_is_back_on(self, tmp_path):
         """Off consumes nothing: no marker row is written for what was skipped."""
-        self._turn(tmp_path, env={_CAPTURE_OPTION_ENV: "false"}, seed=[TestG6Record._decision(60)])
+        self._turn(tmp_path, env={_CAPTURE_OPTION_ENV: "false"}, seed=[TestG6Record._learning(60)])
         assert self._records(tmp_path) == []
 
         out = self._turn(tmp_path)
@@ -664,7 +664,7 @@ class TestKnowledgeCaptureSwitch:
 
     def test_a_record_already_written_is_left_alone_by_an_off_turn(self, tmp_path):
         """Off stops new records only: the one this session already owes stays owed."""
-        self._turn(tmp_path, seed=[TestG6Record._decision(60)])
+        self._turn(tmp_path, seed=[TestG6Record._learning(60)])
         (before,) = self._records(tmp_path)
 
         out = self._turn(tmp_path, env={_CAPTURE_VARIABLE: "0"})

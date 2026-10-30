@@ -283,7 +283,7 @@ fi
 
 # The force_reinstall plugin option or IVY_LSP_FORCE_REINSTALL, on if either
 # says on (Statusline Repair ticket 16, rulings 1 and 3). Only the local-source
-# uvx branch below uses it: a tree with its own .venv, and the remote git URL,
+# uvx branch below uses it: a tree with its own .venv-3.11, and the remote git URL,
 # never reinstall (ruling 5).
 REINSTALL_FLAG=""
 if plugin_flag force_reinstall IVY_LSP_FORCE_REINSTALL 0; then
@@ -397,6 +397,12 @@ export_tool_timeout_scale
 # tool context each build an RFC service.
 export_rfc_offline
 
+# --- Pre-warm stages ---
+# The enable_prewarm_model and enable_prewarm_graph plugin options, or their
+# variables, off if either says off. Both modes export them: the language
+# server's sidecar reads the model stage, and the MCP server reads both.
+export_prewarm_stages
+
 # --- Starting workspace ---
 # One line saying which starting workspace this launch was handed and which
 # name said so. Nothing is exported: both names reach the server as they are.
@@ -411,15 +417,17 @@ fi
 # Use exec to replace this process with uvx, preserving stdin/stdout pipes.
 # Background (&) would redirect stdin from /dev/null in non-interactive shells,
 # breaking MCP/LSP stdio transport.
-# Prefer the ivy-lsp .venv when it exists — this picks up editable installs
-# of panther_ms_ivy (and any other local patches).  uvx creates an isolated
-# cache venv that pins its own panther_ms_ivy copy, so local fixes like the
-# trusted-isolate patch in ivy_isolate.py are invisible to it.
+# Prefer the engine tree's Python 3.11 environment, .venv-3.11, when it
+# exists — this picks up editable installs of panther_ms_ivy (and any other
+# local patches).  uvx creates an isolated cache venv that pins its own
+# panther_ms_ivy copy, so local fixes like the trusted-isolate patch in
+# ivy_isolate.py are invisible to it. A tree without .venv-3.11 goes to uvx
+# even when it still holds an older .venv, which no branch here starts.
 # With a local engine tree, either of the two local branches imports ivy_lsp
 # itself from the first PYTHONPATH entry, which pin_engine_snapshot set above
 # (the engine snapshot, or the live tree), not from its environment's install.
 # The remote branch has no local tree: it runs a published release, unpinned.
-_IVY_LSP_VENV_BIN="${IVY_LSP_SRC:+${IVY_LSP_SRC}/.venv/bin/ivy_lsp}"
+_IVY_LSP_VENV_BIN="${IVY_LSP_SRC:+${IVY_LSP_SRC}/.venv-3.11/bin/ivy_lsp}"
 
 if [ "$MODE" = "lsp" ]; then
     if [ -n "$_IVY_LSP_VENV_BIN" ] && [ -x "$_IVY_LSP_VENV_BIN" ]; then
@@ -428,10 +436,10 @@ if [ "$MODE" = "lsp" ]; then
     elif [ -n "$IVY_LSP_SRC" ]; then
         log "Using LOCAL ivy-lsp via uvx: $IVY_LSP_SRC"
         # shellcheck disable=SC2086
-        exec uvx $REINSTALL_FLAG --from "${IVY_LSP_SRC}[mcp]" --with z3-solver --with pyyaml ivy_lsp 2>>"$LOG_FILE"
+        exec uvx $REINSTALL_FLAG --from "${IVY_LSP_SRC}[mcp]" --with z3-solver==5.1.0.0 --with pyyaml ivy_lsp 2>>"$LOG_FILE"
     else
         log "Using REMOTE ivy-lsp: git+https://github.com/ElNiak/ivy-lsp"
-        exec uvx --from "git+https://github.com/ElNiak/ivy-lsp[mcp]" --with z3-solver --with pyyaml ivy_lsp 2>>"$LOG_FILE"
+        exec uvx --from "git+https://github.com/ElNiak/ivy-lsp[mcp]" --with z3-solver==5.1.0.0 --with pyyaml ivy_lsp 2>>"$LOG_FILE"
     fi
 else
     if [ -n "$_IVY_LSP_VENV_BIN" ] && [ -x "$_IVY_LSP_VENV_BIN" ]; then

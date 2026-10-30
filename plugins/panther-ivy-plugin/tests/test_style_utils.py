@@ -26,30 +26,6 @@ def _import():
     return importlib.import_module("lib.style_utils")
 
 
-class TestFindSection:
-    def test_finds_h2_section(self):
-        mod = _import()
-        content = "# Title\n\n## Foo\nfoo content\n\n## Bar\nbar content\n"
-        assert mod.find_section(content, "Foo") == "foo content"
-
-    def test_finds_h3_section(self):
-        mod = _import()
-        content = "## Parent\n\n### Child\nchild content\n\n### Other\nother\n"
-        assert mod.find_section(content, "Child", level=3) == "child content"
-
-    def test_returns_none_for_missing(self):
-        mod = _import()
-        assert mod.find_section("# Title\n## Foo\ncontent\n", "Missing") is None
-
-    def test_includes_nested_headings(self):
-        mod = _import()
-        content = "## Outer\nouter text\n### Inner\ninner text\n\n## Next\n"
-        result = mod.find_section(content, "Outer")
-        assert "outer text" in result
-        assert "### Inner" in result
-        assert "inner text" in result
-
-
 class TestLoadStyleFile:
     def test_loads_existing_file(self, tmp_path):
         mod = _import()
@@ -112,5 +88,32 @@ class TestComposeStyle:
         (styles_dir / "base.md").write_text("# Base\nbase rules\n")
         result = mod.compose_style(str(tmp_path), workflow="nonexistent")
         assert result == ""
+
+
+_PLUGIN_DIR = Path(__file__).resolve().parents[1]
+
+
+class TestResolvePluginRoot:
+    """Where the hooks find the plugin's styles, summaries and agent files."""
+
+    def test_an_unset_variable_falls_back_to_the_plugin_directory(self, monkeypatch):
+        """With no ``CLAUDE_PLUGIN_ROOT`` the root is the plugin, not ``hooks/``.
+
+        The plugin directory is the one holding ``.claude-plugin/plugin.json``.
+        """
+        monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+        root = _import().resolve_plugin_root()
+        assert root == str(_PLUGIN_DIR)
+        assert (Path(root) / ".claude-plugin" / "plugin.json").is_file()
+
+    def test_a_blank_variable_is_read_as_unset(self, monkeypatch):
+        """A variable holding only spaces names no root."""
+        monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", "  ")
+        assert _import().resolve_plugin_root() == str(_PLUGIN_DIR)
+
+    def test_a_set_variable_is_returned_as_given(self, monkeypatch, tmp_path):
+        """A root the runtime names wins over the walk."""
+        monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(tmp_path))
+        assert _import().resolve_plugin_root() == str(tmp_path)
 
 

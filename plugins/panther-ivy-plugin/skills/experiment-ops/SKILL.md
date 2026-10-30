@@ -202,7 +202,7 @@ ivy_workflow_state(action="append_journal", protocol="<protocol>",
 
 #### Knowledge Gate: post-experiment
 
-**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: non-obvious IUT findings, IUT-bug-vs-spec-bug distinguishers, and any new patterns for the verification-failures or apt-attack-patterns catalogs. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
+**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="progress", state='{"kind": "candidate_learning", "summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: non-obvious IUT findings, IUT-bug-vs-spec-bug distinguishers, and any new patterns for the verification-failures or apt-attack-patterns catalogs. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 ## Process Flow
 
@@ -231,8 +231,11 @@ digraph experiment_ops {
 
 Throughout this workflow, record state changes to the workflow journal:
 
-- **Decisions**: When making or confirming a design / implementation choice (e.g., choosing one IUT over another, accepting an ABSTAIN G5 verdict provisionally), call:
-  `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<what was decided>", "context": "<why>"}')`
+- **Decisions**: A choice about how the protocol is specified or verified is recorded by whoever settles it.
+  When you settle it yourself, record it as a determination, which writes its own `decision` pointer row (append none yourself):
+  `ivy_workflow_state(action="record", act="determine", protocol="<protocol>", state='{"decider": "model", "question": "<the question>", "answer": "<what you chose>", "summary": "<one-line gist>", "rationale": "<why>"}')`
+  When the user must settle it, you cannot ask: stop at the choice and return it, with the question, its alternatives (the one you recommend first) and its subject in `claim`, and `"ask the user: <the question>"` in `next_dispatch_hint`. The loop asks it as a framed question, and the answer is recorded as the user's determination.
+  A routing choice (which tool, which phase next, whether to dispatch) records nothing.
 
 - **Progress**: After completing a meaningful sub-step (e.g., panther run completed, G5 verdict, classification), call:
   `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="progress", state='{"detail": "<what completed>"}')`

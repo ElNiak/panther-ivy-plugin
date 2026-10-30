@@ -121,13 +121,17 @@ ivy_compile(relative_path=<test_file>, target="test")
 
 Move to Phase 4. Update phase to `"3"` via `ivy_workflow_state(action="set", workflow="refine", phase="3", protocol="<protocol>")`.
 
-#### On a lone missing-Linux-header error
+#### On a staging failure
 
-A result whose `diagnostics` hold exactly one error with `source: cpp_compiler` naming `linux/if_packet.h` means Ivy's front-end check and C++ generation passed, and this host cannot build the test binary: the generated C++ includes a Linux-only header, which every test on the standard library's `udp_impl` meets on a host without it. Nothing in the model is wrong. Say so in your reply, naming the test, then update phase to `"3"` via `ivy_workflow_state(action="set", workflow="refine", phase="3", protocol="<protocol>")` as on success, and move to Phase 4.
+A result whose `outcome` reads ERROR `staging_failed` means the compile folder could not be prepared, and nothing was compiled: the test's workspace puts it in a layer this server has no layer folder linking it for yet (the server is still starting, or a new file is not linked yet), or linking failed. Nothing in the model is wrong, so this result does not take the diagnose branch. Say so in your reply, naming the test and quoting the cause, and recompile once the server has finished starting; if the same cause repeats, ask the user to rebuild the index. That recompile does not count against the Phase 7 attempt counter.
 
-Any other result takes the compile-error branch below: a second error, an error with `source: ivy_check`, or a `cpp_compiler` error naming another file.
+#### On a missing host header
 
-#### On compile ERROR
+A result whose `outcome` reads an ERROR `environment_missing` whose every error diagnostic is a `cpp_compiler` error saying an included file was not found means Ivy's front-end check and C++ generation passed, and this host cannot build the test binary: the generated C++ includes a header this host lacks, as every test on the standard library's `udp_impl` meets `linux/if_packet.h` on a host without it. Nothing in the model is wrong. Say so in your reply, naming the test and the missing header, then update phase to `"3"` via `ivy_workflow_state(action="set", workflow="refine", phase="3", protocol="<protocol>")` as on success, and move to Phase 4. The same reason with no such diagnostic, Ivy's `ivyc` not importable by the server, is not this result: nothing was generated.
+
+Any other result takes the diagnose branch below: an error with `source: ivy_check`, a `cpp_compiler` error that is not a missing include, or a missing header beside any other error. An ERROR `staging_failed` never takes it: it takes the staging-failure branch above.
+
+#### On compile FAIL
 
 1. Load `Skill(skill="panther-ivy-plugin:verification-failures")` for the compile-error catalog and counterexample-pattern index.
 2. Diagnose the error inline against the catalog (the refiner agent owns this — no separate dispatch is needed because `verification-failures` is preloaded).
@@ -139,13 +143,14 @@ Any other result takes the compile-error branch below: a second error, an error 
 
 <HARD-GATE>
 Do NOT proceed to `ivy_verify` if Phase 3 (Compile) did not return success
-on the target file. The one exception is a result whose diagnostics hold
-exactly one error with `source: cpp_compiler` naming `linux/if_packet.h`
-(Phase 3, "On a lone missing-Linux-header error"): it proceeds to `ivy_verify`.
+on the target file. The one exception is an ERROR `environment_missing`
+whose every error diagnostic is a `cpp_compiler` error saying an included
+file was not found (Phase 3, "On a missing host header"): it proceeds to
+`ivy_verify`.
 Do NOT skip the inline G4 verification-gate dispatch
 after `ivy_verify` returns — the gate dispatch is what catches false SOUND.
 Do NOT claim verification complete until G4 emits SOUND (or UNSOUND has
-been resolved via `[GAP: #NN]` fix-or-DEFERRED-promotion).
+been resolved: each `[GAP: #NN]` fixed, or deferred by the user).
 </HARD-GATE>
 
 Run the compiled test:
@@ -156,7 +161,7 @@ ivy_verify(relative_path=<test_file>, protocol=<protocol>)
 
 #### Verify result is journalled by the tool
 
-`ivy_verify` journals one `verify_result{status, isolate}` per isolate it checked, itself, whenever a workflow is active for the file's protocol: PASS when at least one of the isolate's checks was evaluated and none failed, FAIL (with `reason: check_failed`) when any failed, the run's own status when the run reached no per-isolate verdict (INCOMPLETE when it timed out or died, FAIL with `reason: diagnostic_error` when the model failed to load) — under the requested isolate, or under the sentinel isolate `*` when the run was un-narrowed — VACUOUS for a requested isolate the run enumerated but never evaluated, and no event for any other isolate it merely enumerated. Do not append `verify_result` by hand. If the result carries a `warnings` entry beginning `verify_result not journalled:`, read it: it names the reason (no active workflow, no protocol resolved, nothing verified, isolates with no evaluated check) and the fix is to set the workflow or the workspace, never to write the event manually.
+`ivy_verify` journals one `verify_result{status, isolate}` per isolate it checked, itself, whenever a workflow is active for the file's protocol: PASS when at least one of the isolate's checks was evaluated and none failed, FAIL (with `reason: check_failed`) when any failed, the run's own status when the run reached no per-isolate verdict (INCOMPLETE when it timed out or died, FAIL with `reason: diagnostic_error` when the model failed to load) — under the requested isolate, or under the sentinel isolate `*` when the run was un-narrowed — for the requested isolate of a single run, VACUOUS with `reason: empty_scope` when Ivy never entered it and VACUOUS with `reason: no_obligations` when Ivy entered it and found nothing to prove, and no event for any other isolate it merely enumerated. A fan-out's sub-run on an isolate (or an action) with nothing to prove journals no event; its `warnings` say `verify_result not journalled: isolate 'X' holds nothing to prove` (or `… action A of isolate I holds nothing to prove`). Do not append `verify_result` by hand. If the result carries a `warnings` entry beginning `verify_result not journalled:`, read it: it names the reason (no active workflow, no protocol resolved, nothing verified, isolates with no evaluated check, a unit with nothing to prove) and the fix is to set the workflow or the workspace, never to write the event manually.
 
 Still read `check_results.isolate_summary` before reporting a run as clean: one `ivy_verify` run covers many isolates, and this project has already paid once for treating library isolates passing, with the protocol isolate itself unchecked, as a protocol-level result. The journal records what was checked, not what you meant to check.
 
@@ -172,7 +177,7 @@ for asymmetric vote, using verbatim G4 prompts
 (`skills/ivy/references/critic_prompts/g4_verification.md`), catalog slices
 `#200-249` + `#250-299` + `#400-499`. Verdict actions: SOUND advances;
 UNSOUND writes `[GAP: #NN]` markers and blocks until fix-and-re-verify
-or promotion to `// DEFERRED YYYY-MM-DD`; ABSTAIN proceeds to Phase 6
+or the user's deferral (the marker becomes `# DEFERRED t-<ticket id>`); ABSTAIN proceeds to Phase 6
 with `abstain_reason` as the starting hypothesis.
 The PostToolUse hook on `ivy_verify` is a backstop — the refiner is responsible
 for inline dispatch and must not defer to the hook for the primary G4
@@ -180,9 +185,9 @@ invocation. Dispatch shape: `Skill(skill="panther-ivy-plugin:ivy")`
 `references/parallel-dispatch.md`.
 </HARD-GATE>
 
-The load-bearing purpose of inline G4 is to catch **false `SOUND`** — `ivy_verify` returning `status: OK` when the proof obligation collapsed via unsound `assume`, trusted-isolate leakage, or solver wall-timeout masqueraded as pass (catalog `#401`, `#402`, `#403`, `#404`). Full discipline contract, verbatim critic prompts, and catalog details: `references/failure-diagnosis.md` § "G4 Verification Gate".
+The load-bearing purpose of inline G4 is to catch **false `SOUND`** — an `ivy_verify` reply reading `**Outcome**: PASS` when the proof obligation collapsed via unsound `assume`, trusted-isolate leakage, or solver wall-timeout masqueraded as pass (catalog `#401`, `#402`, `#403`, `#404`). Full discipline contract, verbatim critic prompts, and catalog details: `references/failure-diagnosis.md` § "G4 Verification Gate".
 
-For an end-to-end walkthrough of one verify cycle (compile → FAIL with counterexample → inline counterexample interpretation → fix → re-verify → SOUND → completion-gate) showing the verbatim `ivy_verify` JSON, the catalog-`#410` application, and the unified diff, Read `references/worked-example-quic-handshake.md`.
+For an end-to-end walkthrough of one verify cycle (compile → FAIL with counterexample → inline counterexample interpretation → fix → re-verify → SOUND → completion-gate) showing the verbatim `ivy_verify` reply, the catalog-`#410` application, and the unified diff, Read `references/worked-example-quic-handshake.md`.
 
 #### On PASS
 
@@ -210,7 +215,7 @@ After Phase 4 completes (pass or fail), apply the **Reflection Gate** pattern (p
 
 #### Knowledge Gate: Post-Execution
 
-**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: verification pass/fail patterns and what drove the outcome. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
+**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="progress", state='{"kind": "candidate_learning", "summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: verification pass/fail patterns and what drove the outcome. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 #### On FAIL
 
@@ -282,8 +287,8 @@ Apply the **Situation Briefing** pattern (a structured pre-action context dump):
 1. Compute the attempt key as the test file path relative to the protocol directory.
 2. Read the journal (`ivy_workflow_state(action="get_journal", last_n=200)`), walk backward to the most recent `progress{kind: "override_attempt_cap", key: <same>}` entry (`override_idx`), then count `progress{kind: "fix_attempt", key: <same>}` entries after `override_idx`.
 3. If `count >= 3`, DO NOT apply the fix. Present the 3-option escalation menu via `AskUserQuestion`:
-   - **Continue anyway** — append `progress{kind: "override_attempt_cap", key: "<test_file>"}` and reset the cap. (Not a `decision` entry: the closed `decision` schema only allows `summary`/`context`, and this event's whole point is the `key` field the attempt-counter gate reads back.)
-   - **Abandon this file** — record a decision and exit to On Completion.
+   - **Continue anyway** — append `progress{kind: "override_attempt_cap", key: "<test_file>"}` and reset the cap. (A `progress` row: its whole point is the `key` field the attempt-counter gate reads back.)
+   - **Abandon this file** — append `progress{kind: "escalation", summary: "Abandon <test_file> after the attempt cap", context: "<why>"}` and exit to On Completion.
    - **Switch workflow** — end this run and name `build` in `next_dispatch_hint` for a structural rethink.
 4. Otherwise, append the fix-attempt marker and proceed:
    ```
@@ -317,7 +322,7 @@ Loop back to Phase 3 (recompile). The cycle is: Phase 3 → Phase 4 → Phase 6 
 
 #### Knowledge Gate: post-fix
 
-**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: the bug that was diagnosed and fixed (what was non-obvious) and the error-to-fix pattern for future sessions. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
+**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="progress", state='{"kind": "candidate_learning", "summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: the bug that was diagnosed and fixed (what was non-obvious) and the error-to-fix pattern for future sessions. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 ## Process Flow
 
@@ -351,8 +356,11 @@ digraph refine_ops {
 
 Throughout this workflow, record state changes to the workflow journal:
 
-- **Decisions**: When making or confirming a design / implementation choice (e.g., deferring a requirement, accepting an ABSTAIN verdict provisionally, overriding the attempt cap), call:
-  `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<what was decided>", "context": "<why>"}')`
+- **Decisions**: A choice about how the protocol is specified or verified is recorded by whoever settles it.
+  When you settle it yourself, record it as a determination, which writes its own `decision` pointer row (append none yourself):
+  `ivy_workflow_state(action="record", act="determine", protocol="<protocol>", state='{"decider": "model", "question": "<the question>", "answer": "<what you chose>", "summary": "<one-line gist>", "rationale": "<why>"}')`
+  When the user must settle it, you cannot ask: stop at the choice and return it, with the question, its alternatives (the one you recommend first) and its subject in `claim`, and `"ask the user: <the question>"` in `next_dispatch_hint`. The loop asks it as a framed question, and the answer is recorded as the user's determination.
+  A routing choice (which tool, which phase next, whether to dispatch) records nothing.
 
 - **Progress**: After completing a meaningful sub-step (e.g., compile success, G4 verdict, fix attempt N), call:
   `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="progress", state='{"detail": "<what completed>"}')`
@@ -439,4 +447,4 @@ For MCP tools (`ivy_compile`, `ivy_verify`, `ivy_workspace`, `ivy_workflow_state
 | "I'll inline-Edit the .ivy file from inside the refiner agent" | The refiner agent has `disallowedTools: ["Edit","Write"]`. Put the rewrite request in the reply, and name `build` in `next_dispatch_hint` only when the dispatch carries the fix the user chose; otherwise the hint is `null` (Phase 6, "When you cannot ask"). The loop dispatches the builder. |
 | "Coverage looks good, skip the citation" | `NO_QUALITY_WITHOUT_COVERAGE`: every coverage / quality verdict that follows a refine cycle MUST cite a fresh `ivy_coverage` / `ivy_quality` tool output. Personal heuristic is not a substitute. |
 | "Findings are obvious, skip the MPE roles" | The three MPE roles (Conservative Architect / Pragmatic Engineer / Adversarial Auditor) are the calibrated source. Skipping bypasses the asymmetric-vote discipline and context-isolation invariants. Refine consumes MPE on G4 diagnosis paths and on coverage follow-ups. |
-| "WARNING/INFO findings can be ignored" | They surface in the resolution lifecycle. Mark `// DEFERRED YYYY-MM-DD: <reason>` in the model, do not silently skip. |
+| "WARNING/INFO findings can be ignored" | They surface in the resolution lifecycle. Fix each, or ask the user whether to defer it: only the user defers, and the site then carries one `# DEFERRED t-<ticket id>` line naming the work ticket. Do not silently skip. |

@@ -673,8 +673,16 @@ class TestScriptPathsAreParsedAsArgv:
         # the Write|Edit matcher. +1 for record/caller-check.py on PreToolUse
         # for the ivy_workflow_state matcher, the record action's caller check.
         # +1 for record/clear-held-claims.py on the ivy_workflow_state matcher
-        # (the clear names held ticket claims).
-        assert len(legacy) == 65
+        # (the clear names held ticket claims). +2 for record/prompt-capture.py
+        # on UserPromptSubmit and on PreToolUse:Agent (the prompt a model was
+        # given, kept as a preserved output). +2 for record/askuserquestion.py on
+        # UserPromptSubmit and SessionEnd (a dismissed question is reconstructed
+        # from the transcript). +1 for record/agent-dispatch.py on SubagentStart
+        # (the status bar's running specialists). +1 for record/skill-invocation.py
+        # on UserPromptExpansion (a name of the plugin's the user typed). +1 for
+        # record/askuserquestion.py on PreToolUse:AskUserQuestion (each question
+        # call's input kept as issued).
+        assert len(legacy) == 73
 
 
 # ------------------------------------------------- one budget, and a skip the model is told

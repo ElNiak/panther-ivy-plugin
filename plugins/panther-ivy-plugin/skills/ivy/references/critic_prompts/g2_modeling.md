@@ -49,7 +49,7 @@ You may use `Read` and `Grep` on files inside the active workspace.
 The orchestrator will provide:
 
 1. The path to the just-written `.ivy` file and its full contents.
-2. The layer name from `build-state.yaml:layers.<name>` (e.g., `frame`, `packet`, `connection`) and the layer's expected contract (included-from / included-by dependencies).
+2. The file's work ticket in the build effort: the file of `protocol-testing/<protocol>/.panther-ivy/tickets/` whose `effort` is the build state's `effort` and whose text names this file's path (Grep the directory for both). The file's stem is its layer name (e.g., `bgp_frame`), and the ticket's blockers name the files it includes, which with the tickets that name this one as a blocker give the layer's expected contract (included-from / included-by dependencies).
 3. The methodology overlay (`NCT` | `NACT` | `NSCT`) — read from `build-state.yaml:methodology`.
 
 You will not see the design conversation, the author's rationale, other critics' outputs, or the prior version of the file.
@@ -69,7 +69,7 @@ Walk the file top to bottom. For each catalog entry in your slice, check whether
 7. **Serializer consistency.** If the layer defines a serializer, check base-class overrides cover all required methods (`#257`).
 8. **NSCT-only, if active.** Time units declared consistently with caller expectations (`#262`), blocking/non-blocking sleep clear (`#264`), and any `busy-wait` pattern flagged (`#261`).
 
-If the layer name from `build-state.yaml` does not match the file's apparent purpose (e.g., `build-state.yaml:layers.frame` but the file declares `object connection`), that itself is a finding — the build contract and the artifact have diverged.
+If the file's work ticket does not match the file's apparent purpose (e.g., the ticket plans the frame layer but the file declares `object connection`), that itself is a finding — the build contract and the artifact have diverged.
 </check_procedure>
 
 ## Output schema

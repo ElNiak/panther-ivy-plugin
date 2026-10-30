@@ -52,7 +52,7 @@ from lib.hook_utils import (  # noqa: E402
     run_hook_main,
     unwrap_tool_response,
 )
-from lib.hook_utils.rendered_result import structured_object  # noqa: E402
+from lib.hook_utils.rendered_result import reply_header  # noqa: E402
 from lib.hook_utils.session import payload_session_id  # noqa: E402
 from lib.workflow_state import (  # noqa: E402
     append_journal_event,
@@ -124,16 +124,14 @@ def main() -> int:
         )
         return 0
 
-    response = structured_object(
-        unwrap_tool_response(hook_input.get("tool_response", ""))
-    )
+    response = reply_header(unwrap_tool_response(hook_input.get("tool_response", "")))
     if not isinstance(response, dict):
-        # Fail closed: without the engine's result dict nothing shows the set
+        # Fail closed: without the engine's reply header nothing shows the set
         # was accepted, and a record for a refused set would owe a gate on a
         # blueprint the engine never recorded as finished.
         emit_noop(
             "PostToolUse",
-            "the set's response is not the engine's result dict; "
+            "the set's response opens with no reply header; "
             "no accepted set to record G1 for",
         )
         return 0

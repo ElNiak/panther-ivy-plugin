@@ -45,14 +45,16 @@ source "$SCRIPT_DIR/cache.sh"
 # python a render ran, so the user dropped it (23's plan-time ruling P1).
 # `model` (statusline-renderer map, ticket 52) follows `mcp`: it is that
 # server's semantic model. `claim` follows `session`, so a window's badge and
-# the ticket it holds read together.
+# the ticket it holds read together. `specialist` follows `workflow`, so the
+# workflow and the specialist working on it read together.
 #
 # This list is the bar's order, and both loops read it: the one below sources
 # each segment's file, and the render loop calls each `render_<segment>`.
-STATUSLINE_SEGMENTS=(protocol workflow session claim lsp mcp model testfile)
+STATUSLINE_SEGMENTS=(protocol workflow specialist session claim lsp mcp model testfile)
 for seg in "${STATUSLINE_SEGMENTS[@]}"; do
     # shellcheck source=segments/protocol.sh
     # shellcheck source=segments/workflow.sh
+    # shellcheck source=segments/specialist.sh
     # shellcheck source=segments/session.sh
     # shellcheck source=segments/claim.sh
     # shellcheck source=segments/lsp.sh
@@ -318,8 +320,9 @@ elif [ -z "$IVY_SEGMENTS" ]; then
     # ticket 06 Q1/Q4, and 10 Q11 for the session file): the token stands where
     # that file's first segment would be — `wf` for the group file, `lsp` for
     # this session's — and the file's other segments (`test`; `mcp`, `model`) are
-    # left out. `tk` is this session's too and needs no arm below: the loader
-    # leaves its values empty when the file is unreadable, so it prints nothing.
+    # left out. `tk` and `sp` are this session's too and need no arm below: the
+    # loader leaves their values empty when the file is unreadable, so they
+    # print nothing.
     parts=()
     for seg in "${STATUSLINE_SEGMENTS[@]}"; do
         render_fn="render_$seg"

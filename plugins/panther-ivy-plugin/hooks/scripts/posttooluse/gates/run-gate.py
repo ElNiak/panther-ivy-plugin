@@ -169,7 +169,7 @@ def _dispatch_one(gate, hook_input: dict) -> "str | None":
     if not gate.predicate(ctx):
         # A parse that already knows why the gate cannot fire says so via
         # `skip_reason`; "predicate returned False" alone hides, for instance,
-        # a result the server truncated before its JSON fence closed.
+        # a G0b plan_approved that another session appended.
         return ctx.get("skip_reason") or f"{gate.id} skipped: predicate returned False"
 
     # Workflow gate (G2/G3 fire under the workflows that edit model code; G5

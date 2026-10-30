@@ -1,5 +1,5 @@
 {
-  "session_id": "135acf24-0000-0000-0000-000000000000",
+  "session_id": "00000000-0000-4000-8000-000000000003",
   "hook_event_name": "PostToolUse",
   "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_compile",
   "tool_input": {
@@ -8,9 +8,46 @@
   "tool_response": [
     {
       "type": "text",
-      "text": "## Compilation: FAIL\n**Duration**: 2.25s\n**Target**: `test`\n\n### Error Summary\nbgp_open_message.ivy: line 42: error: unresolved symbol: hold_time"
+      "text": "**Outcome**: FAIL\n**Reason**: diagnostic_error\n**Detail**: bgp_open_message.ivy: line 42: error: unresolved symbol: hold_time\n**Evidence**: diagnostics, 1 evaluated, 0 discharged, 1 refuted, 0 skipped\n**Subjects**: `bgp_open_message.ivy`\n**Contract**: 1.0.0\n**Success**: false\n**Duration**: 2.25s\n**Target**: test\n\n## Compilation: FAIL\n**Duration**: 2.25s\n**Target**: `test`\n\n### Diagnostics (1)\n- [X] `bgp_open_message.ivy:42` unresolved symbol: hold_time\n\n### Error Summary\nbgp_open_message.ivy: line 42: error: unresolved symbol: hold_time"
     }
   ],
-  "_provenance": "ivy-lsp _format_ivy_compile, 2026-09-04",
-  "_provenance_note": "Produced by running ivy-lsp's real _format_ivy_compile on a FAIL dict. It is the formatter's output, NOT an observed wire capture: ivy_lsp/mcp/tools/__init__.py:378 routes any result whose 'success' is falsy to format_error before the per-tool formatter runs, and the ivy_compile handler always sets that key -- so a real failing compile arrives as '**Error** -- Unknown error' instead. This fixture pins the ## Compilation: FAIL branch of the parser; test_rendered_result_roundtrip.py pins the format_error reality."
+  "_provenance": "ivy-lsp _format_result, 2026-10-29",
+  "_provenance_note": "tool_response is the reply the engine renders for _result, a text-block list as Claude Code delivers it to a hook since the engine sends no structuredContent on stdio. _result is a result dict reconstructed field by field from the rendered markdown this fixture held before (ivy-lsp _format_ivy_compile, 2026-09-04); an outcome it lacked was computed by the engine's own function for this tool. Regenerate it by rendering _result with ivy-lsp's _format_result; never edit the reply by hand.",
+  "_result": {
+    "success": false,
+    "diagnostics": [
+      {
+        "file": "bgp_open_message.ivy",
+        "line": 42,
+        "severity": "error",
+        "message": "unresolved symbol: hold_time",
+        "source": "ivyc"
+      }
+    ],
+    "diagnostic_count": 1,
+    "error_summary": "bgp_open_message.ivy: line 42: error: unresolved symbol: hold_time",
+    "raw_output": "bgp_open_message.ivy: line 42: error: unresolved symbol: hold_time",
+    "target": "test",
+    "duration_seconds": 2.25,
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_compile",
+      "status": "FAIL",
+      "reason": "diagnostic_error",
+      "detail": "bgp_open_message.ivy: line 42: error: unresolved symbol: hold_time",
+      "evidence": {
+        "kind": "diagnostics",
+        "evaluated": 1,
+        "discharged": 0,
+        "refuted": 1,
+        "skipped": 0,
+        "subjects": [
+          "bgp_open_message.ivy"
+        ],
+        "unevaluated": [],
+        "witness": {}
+      },
+      "partial": false
+    }
+  }
 }

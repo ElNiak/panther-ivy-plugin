@@ -17,7 +17,7 @@ Extract from the error output:
 
 ### Step 2: Diagnostic interpretation protocol
 
-If the error came from `ivy_verify`, `ivy_diagnostics`, or LSP diagnostics, read the **full `diagnostics` array**, not just `error_summary`.
+If the error came from `ivy_verify`, `ivy_diagnostics`, or LSP diagnostics, read **every diagnostic** in the reply's `### Diagnostics (N)` section, not just its `### Error Summary`.
 
 Classify each diagnostic by its `source` field:
 
@@ -27,7 +27,7 @@ Classify each diagnostic by its `source` field:
 | `"ivy-lint"` | Structural | Fast structural check (braces, headers, includes) |
 | `"ivy-lsp"` | LSP analysis | In-process semantic check (collisions, missing init) |
 | `"ivy-lsp-reqs"` | Requirements | Requirement coverage gap |
-| `"ivy-lsp-semantic"` | RFC tags | Orphaned or missing bracket tags |
+| `"ivy-lsp-semantic"` | RFC tags | Orphaned RFC tags |
 | `"ivy-lsp-coverage"` | Coverage | Unmonitored actions or unguarded state |
 | `"ivy_check"` | Verification | Full formal verification result |
 

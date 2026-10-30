@@ -48,7 +48,7 @@ MCP_STAMP = "2026-10-05T18:00:00+00:00"
 MCP_RECORDED_AT = datetime.fromisoformat(MCP_STAMP).timestamp()
 LATER_MCP_STAMP = "2026-10-05T18:00:30+00:00"
 SERVER_PID = 4242
-_DOWN = {"status": "down", "last_error": "pid-check-failed"}
+_DOWN = {"status": "down", "last_error": "died"}
 
 #: What the line says of ``model`` when no MCP log of this session's was seeded.
 _MODEL_NOT_READ = "model not read (no readable MCP log of this session's); nothing recorded"
@@ -93,7 +93,9 @@ def _lsp_quiet(ws: Path) -> str:
 @pytest.fixture(autouse=True)
 def _owner_alive(monkeypatch: pytest.MonkeyPatch) -> None:
     """A seeded log's owner (this test process) reads alive, whatever ``ps`` the sandbox allows."""
-    monkeypatch.setattr(server_evidence._session(), "pid_state", lambda pid: "alive")
+    monkeypatch.setattr(
+        importlib.import_module("lib.hook_utils.session"), "pid_state", lambda pid: "alive"
+    )
 
 
 def _run(monkeypatch: pytest.MonkeyPatch, capsys, payload: dict, *, heal=None) -> dict:
@@ -162,7 +164,7 @@ class _Ps:
 def ps(monkeypatch: pytest.MonkeyPatch) -> _Ps:
     """A table in place of ``ps``: a sandbox refuses the real one, and a run must be shown to spend none."""
     table = _Ps()
-    monkeypatch.setattr(server_evidence._session(), "pid_state", table)
+    monkeypatch.setattr(importlib.import_module("lib.hook_utils.session"), "pid_state", table)
     return table
 
 
@@ -691,6 +693,173 @@ def test_a_payload_naming_no_session_reads_no_ticket(ws, tmp_path, monkeypatch, 
         "[ivy-noop] the hook input names no session — model+lsp+claim+mcp not refreshed"
     ), out
     assert _session_file(ws).read_bytes() == before
+
+
+# --- The hand-run maps, on a typed `/ivy status` -------------------------------------------------
+#
+# With the ticket-claim option on, the status view adds one row per hand-run map. Only a hook can read the option, so the rows are read
+# from the headers at the prompt that typed the command and handed to the model as context; the
+# status view copies them. A request for the same view in prose gets no rows.
+
+_MAPS_LEAD = "[ivy-maps] The /ivy status view ends with these lines, copied verbatim:\n"
+_MAPS_OFF = "maps not listed (the plugin option enable_ticket_claim is off)"
+
+
+def _typed(prompt: str, checkout: Path, event: str = "UserPromptSubmit") -> dict:
+    return {**_at(event, checkout), "prompt": prompt}
+
+
+def _context(out: dict) -> str | None:
+    return out.get("hookSpecificOutput", {}).get("additionalContext")
+
+
+def _message(out: dict) -> str:
+    """The line without the size of what it handed the model, which ``emit_hook_output`` appends."""
+    return out["systemMessage"].split(" -> model ", 1)[0]
+
+
+# A run that hands the model context goes through a real process: the injection ledger keys its row
+# on the session of the stdin the process read, which an in-process run patches around.
+
+
+@pytest.mark.parametrize(
+    "prompt", ["/ivy status", "/panther-ivy-plugin:ivy status", "  /ivy status \n"]
+)
+def test_a_typed_ivy_status_hands_the_model_one_row_per_map(
+    ws, tmp_path, monkeypatch, run_hook, prompt
+):
+    monkeypatch.setenv("PANTHER_IVY_TICKET_CLAIM", "1")
+    checkout = tmp_path / "checkout"
+    _held_ticket(checkout)
+
+    out = run_hook(SYNC, payload=_typed(prompt, checkout))
+
+    assert _context(out) == (
+        _MAPS_LEAD + "Hand-run maps (enable_ticket_claim):\n  a-map · 1 open · frontier 0 · yours: 01"
+    ), out
+    assert _message(out) == (
+        f"[ivy-statusline] claim: a-map/01 (was: <none>) recorded to {_session_file(ws)}; "
+        f"maps: 1 listed for /ivy status; {_MODEL_NOT_READ}; {_lsp_quiet(ws)}; {_NO_CACHED_MCP}"
+    ), out
+    assert out["systemMessage"].startswith(_message(out) + " -> model "), out
+    assert _claim(ws) == _HELD
+
+
+def test_with_the_option_off_a_typed_ivy_status_hands_the_model_nothing(
+    ws, tmp_path, monkeypatch, capsys
+):
+    checkout = tmp_path / "checkout"
+    _held_ticket(checkout)
+
+    out = _run(monkeypatch, capsys, _typed("/ivy status", checkout))
+
+    assert _context(out) is None, out
+    assert out["systemMessage"] == (
+        f"[ivy-noop] {_MODEL_NOT_READ}; {_lsp_quiet(ws)}; {_CLAIM_OFF}; {_MAPS_OFF}; "
+        f"{_NO_CACHED_MCP}"
+    ), out
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "what's the status?",
+        "/ivy review bgp",
+        "/ivy status bgp",
+        "please run /ivy status",
+        "/ivystatus",
+        "/ivy stop",
+        "",
+    ],
+)
+def test_any_other_prompt_hands_the_model_nothing(ws, tmp_path, monkeypatch, capsys, prompt):
+    monkeypatch.setenv("PANTHER_IVY_TICKET_CLAIM", "1")
+    checkout = tmp_path / "checkout"
+    _held_ticket(checkout)
+
+    out = _run(monkeypatch, capsys, _typed(prompt, checkout))
+
+    assert _context(out) is None, out
+    assert "maps" not in out["systemMessage"], out
+    assert _claim(ws) == _HELD
+
+
+def test_a_turn_end_never_lists_the_maps(ws, tmp_path, monkeypatch, capsys):
+    """Stop is outside the ``additionalContext`` allowlist: context there re-opens the turn."""
+    monkeypatch.setenv("PANTHER_IVY_TICKET_CLAIM", "1")
+    checkout = tmp_path / "checkout"
+    _held_ticket(checkout)
+
+    out = _run(monkeypatch, capsys, _typed("/ivy status", checkout, event="Stop"))
+
+    assert _context(out) is None, out
+    assert "maps" not in out["systemMessage"], out
+
+
+def test_with_no_tracker_the_model_is_told_the_maps_were_not_listed(
+    ws, tmp_path, monkeypatch, run_hook
+):
+    monkeypatch.setenv("PANTHER_IVY_TICKET_CLAIM", "1")
+    outside = tmp_path / "no-tracker"
+    outside.mkdir()
+    why = f"no .scratch/<map>/map.md above {outside}"
+
+    out = run_hook(SYNC, payload=_typed("/ivy status", outside))
+
+    assert _context(out) == (
+        _MAPS_LEAD + f"Hand-run maps (enable_ticket_claim): not listed ({why})"
+    ), out
+    assert _message(out) == (
+        f"[ivy-statusline] maps not listed for /ivy status ({why}); {_MODEL_NOT_READ}; "
+        f"{_lsp_quiet(ws)}; claim not read ({why}); nothing recorded; {_NO_CACHED_MCP}"
+    ), out
+
+
+def test_a_scan_that_did_not_finish_lists_nothing_and_records_nothing(
+    ws, tmp_path, monkeypatch, run_hook
+):
+    monkeypatch.setenv("PANTHER_IVY_TICKET_CLAIM", "1")
+    checkout = tmp_path / "checkout"
+    _held_ticket(checkout)
+    (checkout / ".scratch" / "a-map" / "issues" / "02-broken.md").mkdir()
+    why = ".scratch/a-map/issues/02-broken.md could not be opened"
+
+    out = run_hook(SYNC, payload=_typed("/ivy status", checkout))
+
+    assert _context(out) == (
+        _MAPS_LEAD + f"Hand-run maps (enable_ticket_claim): not listed ({why})"
+    ), out
+    assert _message(out) == (
+        f"[ivy-statusline] maps not listed for /ivy status ({why}); {_MODEL_NOT_READ}; "
+        f"{_lsp_quiet(ws)}; claim not read ({why}); nothing recorded; {_NO_CACHED_MCP}"
+    ), out
+    assert _claim(ws) is None
+
+
+def test_a_typed_ivy_status_reads_the_headers_once(ws, tmp_path, monkeypatch, capsys):
+    """The claim and the rows come from one scan: two would each spend the scan's budget."""
+    import lib.ticket_claim as ticket_claim
+
+    monkeypatch.setenv("PANTHER_IVY_TICKET_CLAIM", "1")
+    checkout = tmp_path / "checkout"
+    _held_ticket(checkout)
+    calls: list[Path] = []
+    real = ticket_claim.scan_tracker
+
+    def _counted(root, **kwargs):
+        calls.append(root)
+        return real(root, **kwargs)
+
+    monkeypatch.setattr(ticket_claim, "scan_tracker", _counted)
+    monkeypatch.setattr(
+        ticket_claim, "held_tickets", lambda *a, **k: pytest.fail("a second scan")
+    )
+
+    out = _run(monkeypatch, capsys, _typed("/ivy status", checkout))
+
+    assert len(calls) == 1, calls
+    assert _claim(ws) == _HELD
+    assert "yours: 01" in (_context(out) or ""), out
 
 
 # --- Registration and budget ------------------------------------------------------------------

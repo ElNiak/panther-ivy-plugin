@@ -390,8 +390,8 @@ class TestEmittedEventLiteralsMatchRegistration:
     declared valid-event set instead of an AST literal scan; for each, every
     event it is registered under must be one of its choices:
 
-      - record/agent-dispatch.py: ``--event`` is argparse-restricted to
-        ``_KIND_FOR_EVENT``'s keys.
+      - record/agent-dispatch.py: ``--event`` is argparse-restricted to its
+        ``_EVENTS``.
       - observability/observe.py: ``--event`` is checked against its own
         ``_KNOWN_EVENTS`` module constant.
       - record/return-shape.py: ``--event`` is argparse-restricted to its
@@ -442,8 +442,8 @@ class TestEmittedEventLiteralsMatchRegistration:
         agent_dispatch_choices = self._load_module_attr(
             HOOKS_SCRIPTS / "record" / "agent-dispatch.py",
             "b4_agent_dispatch",
-            "_KIND_FOR_EVENT",
-        ).keys()
+            "_EVENTS",
+        )
         observe_choices = self._load_module_attr(
             HOOKS_SCRIPTS / "observability" / "observe.py",
             "b4_observe",

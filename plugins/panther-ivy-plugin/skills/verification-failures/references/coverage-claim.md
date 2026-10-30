@@ -66,5 +66,5 @@ Mark any that should be excluded from coverage targets.
 |------------|--------|
 | Prioritized list | Create skeleton monitors in priority order |
 | Mark N/A | Update manifest with `testable: false` |
-| Create monitors | Write before/after clauses with bracket tags |
+| Create monitors | Write before/after clauses with RFC tags |
 | Defer | Record as known gap with rationale |

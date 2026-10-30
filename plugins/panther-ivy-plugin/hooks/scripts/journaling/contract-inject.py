@@ -10,6 +10,14 @@ spellings inject identically. Before this fix the hook read only
 ``subagent_type`` and matched only prefixed names, so it never fired on a
 real dispatch since the file was written on 2026-04-30.
 
+The ``[ivy-journal]`` line names plugin agents only. A specialist, a critic or
+the read-back auditor gets its directive or stub and a line naming it. A start
+the hook cannot identify as one of them gets an ``[ivy-journal] ERROR`` line
+and nothing injected: a prefixed name off the roster, a value with no
+dispatch-registry entry, or a payload with no agent identity. A non-plugin
+agent gets no contract and no ``[ivy-journal]`` line, only an ``[ivy-noop]``
+line naming its type.
+
 This hook never exits non-zero by design: a missing or malformed contract
 degrades gracefully here and relies on the dispatched specialist's mandatory
 first-action Read of the contract file for full delivery. Fail-loud on a

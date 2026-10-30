@@ -1,5 +1,5 @@
 {
-  "description": "A stored number option reaches a hook as CLAUDE_PLUGIN_OPTION_<KEY>, and the startup wait reads it. startup_wait_seconds is set to 0 through --settings pluginConfigs and nothing else -- no IVY_LSP_INDEX_TIMEOUT is set -- so the wait can be off only if Claude Code exported the number to the SessionStart hook process and mcp/indexing-wait.py read it. At 0 every model-facing line of that hook says 'The startup wait is off by the plugin option startup_wait_seconds=0' (or, on the deadline line, '(the startup wait is off by ...=0)'), whichever branch the one look takes, and its user line starts '[ivy-indexing] wait off by the plugin option startup_wait_seconds=0: one look'. The first wire use of a number option: it measures that a stored number is exported, not how a ${user_config.*} placeholder renders one. Scratch holds protocol-testing/, so it is a Workspace root and the hook reaches its budget read. The probe's own ivy-tools server is kept in scratch (logs, PID files, runtime directory, statusline cache), as blind-ps-owner-undetermined does, and IVY_SESSION_ID is blanked so the launcher does not take the launching session's id. One prompt, no tool call.",
+  "description": "A stored number option reaches a hook as CLAUDE_PLUGIN_OPTION_<KEY>, and the startup wait reads it. startup_wait_seconds is set to 0 through --settings pluginConfigs and nothing else -- no IVY_LSP_INDEX_TIMEOUT is set -- so the wait can be off only if Claude Code exported the number to the SessionStart hook process and mcp/indexing-wait.py read it. At 0 every model-facing line of that hook says 'The startup wait is off by the plugin option startup_wait_seconds=0' (or, on the deadline line, '(the startup wait is off by ...=0)'), whichever branch the one look takes, and its user line starts '[ivy-indexing] wait off by the plugin option startup_wait_seconds=0: one look'. The first wire use of a number option: it measures that a stored number is exported, not how a ${user_config.*} placeholder renders one. Scratch holds protocol-testing/, so it is a Workspace root and the hook reaches its budget read. The probe's own ivy-tools server keeps its logs and PID files in the run's own Session folders and its runtime directory and statusline cache in scratch, as blind-ps-owner-undetermined does, and the harness passes on no inherited IVY_SESSION_ID, so the launcher does not take the launching session's id. One prompt, no tool call.",
   "messages": [
     "Without calling any tool at all, reply with the single word READY."
   ],
@@ -8,16 +8,11 @@
   ],
   "cwd": "{scratch}",
   "env": {
-    "IVY_LSP_LOG_DIR": "{scratch}",
-    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
-    "IVY_WORKSPACE_ROOT": "{scratch}",
-    "PANTHER_IVY_STATUSLINE_CACHE_ROOT": "{scratch}/statusline-cache",
-    "IVY_SESSION_ID": ""
+    "IVY_LSP_LOG_DIR": "{scratch}"
   },
   "setup": {
     "scratch_files": {
-      "protocol-testing/.keep": "",
-      "run/.keep": ""
+      "protocol-testing/.keep": ""
     }
   },
   "settings": {

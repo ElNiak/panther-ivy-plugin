@@ -578,7 +578,7 @@ class TestEveryRowNamesItsAgent:
 
 
 class TestCaps:
-    def test_every_row_stays_under_the_append_log_row_bound(self, tmp_path):
+    def test_every_row_stays_under_1_kb(self, tmp_path):
         body = (
             "def main():\n"
             "    for _ in range(10):\n"
@@ -595,8 +595,8 @@ class TestCaps:
         assert len(end["detail"].encode("utf-8")) <= 200
         assert end["warnings"] == 10
 
-    def test_a_subagents_crash_row_stays_under_the_append_log_row_bound(self, tmp_path):
-        """The longest agent shapes still leave a crash row under the bound.
+    def test_a_subagents_crash_row_stays_under_1_kb(self, tmp_path):
+        """The longest agent shapes still leave a crash row under 1 KB.
 
         A named agent's type is its label, up to 64 characters, and its id is
         ``a``, the label, a hyphen and 16 hex digits.
@@ -774,3 +774,130 @@ class TestSigterm:
                 proc.wait(timeout=10)
         rows = _rows(tmp_path)
         assert [r["phase"] for r in rows] == ["start"], rows
+
+
+# The recorder imports ``side_state`` when it is built, so a hook script can
+# replace it before ``run_hook_main`` runs: one that raises makes the record's
+# setup fail, and a store whose start-row write raises makes ``start`` fail.
+_SETUP_FAILS = (
+    "import lib.side_state\n"
+    "\n"
+    "def refuse(payload):\n"
+    "    raise RuntimeError('side-state unavailable')\n"
+    "\n"
+    "lib.side_state.side_state = refuse\n"
+)
+_START_ROW_FAILS = (
+    "import lib.side_state\n"
+    "\n"
+    "real_side_state = lib.side_state.side_state\n"
+    "\n"
+    "class StartRowFails:\n"
+    "    def __init__(self, store):\n"
+    "        self.store = store\n"
+    "\n"
+    "    def __getattr__(self, name):\n"
+    "        return getattr(self.store, name)\n"
+    "\n"
+    "    def append_record(self, slot, row):\n"
+    "        if row.get('phase') == 'start':\n"
+    "            raise OSError('disk full')\n"
+    "        return self.store.append_record(slot, row)\n"
+    "\n"
+    "lib.side_state.side_state = lambda payload: StartRowFails(real_side_state(payload))\n"
+)
+_SETUP_WARNING = (
+    "[ivy-hook] outcome record failed while being set up "
+    "(RuntimeError: side-state unavailable); this run is not recorded"
+)
+_START_WARNING = (
+    "[ivy-hook] outcome record failed at its start row "
+    "(OSError: disk full); a timeout of this run would leave no trace"
+)
+
+
+class TestARecorderThatFails:
+    """A failure of the recorder before ``main`` leaves the hook running.
+
+    The outcome record is bookkeeping inside the crash guard, so building it or
+    writing its start row must never stop the hook: the run goes on, its line is
+    emitted, and the failure is noted on stderr. Both happen before ``main``,
+    so the failure is also pushed as a warning, which the run's first emit
+    carries on its user line.
+    """
+
+    def test_a_setup_failure_leaves_the_run_unrecorded(self, tmp_path):
+        """Nothing is written for the run, and its own line still goes out."""
+        proc = _run(_SETUP_FAILS + "\n" + _EMIT_MSG, tmp_path)
+        assert proc.returncode == 0, proc.stderr
+        assert "[ivy-x] ran" in json.loads(proc.stdout)["systemMessage"]
+        assert (
+            "[ivy-hook] outcome record failed: RuntimeError: side-state unavailable"
+            in proc.stderr
+        )
+        assert _rows(tmp_path) == []
+
+    def test_a_start_row_failure_still_writes_the_end_row(self, tmp_path):
+        """The start row is lost; the end row, written later, is not."""
+        proc = _run(_START_ROW_FAILS + "\n" + _EMIT_MSG, tmp_path)
+        assert proc.returncode == 0, proc.stderr
+        assert "[ivy-x] ran" in json.loads(proc.stdout)["systemMessage"]
+        assert "[ivy-hook] outcome record failed: OSError: disk full" in proc.stderr
+        rows = _rows(tmp_path)
+        assert [r["phase"] for r in rows] == ["end"], rows
+        assert rows[0]["outcome"] == "message"
+
+    def test_a_setup_failure_is_said_on_the_runs_line(self, tmp_path):
+        """The warning names the step and the exception, ahead of main's line."""
+        proc = _run(_SETUP_FAILS + "\n" + _EMIT_MSG, tmp_path)
+        assert proc.returncode == 0, proc.stderr
+        message = json.loads(proc.stdout)["systemMessage"]
+        assert message == f"WARN: {_SETUP_WARNING} | [ivy-x] ran"
+
+    def test_a_start_row_failure_is_said_on_the_runs_line(self, tmp_path):
+        """A lost start row is the trace a timeout would have left, so it is said."""
+        proc = _run(_START_ROW_FAILS + "\n" + _EMIT_MSG, tmp_path)
+        assert proc.returncode == 0, proc.stderr
+        message = json.loads(proc.stdout)["systemMessage"]
+        assert message == f"WARN: {_START_WARNING} | [ivy-x] ran"
+
+    def test_a_start_row_failure_is_counted_on_the_end_row(self, tmp_path):
+        """The end row counts the pushed warning like any other."""
+        _run(_START_ROW_FAILS + "\n" + _EMIT_MSG, tmp_path)
+        rows = _rows(tmp_path)
+        assert [r["phase"] for r in rows] == ["end"], rows
+        assert rows[0]["warnings"] == 1
+
+    def test_the_warning_reaches_the_user_and_not_the_model(self, tmp_path):
+        """The warning rides systemMessage; additionalContext stays the hook's own."""
+        proc = _run(_START_ROW_FAILS + "\n" + _EMIT_CTX, tmp_path)
+        assert proc.returncode == 0, proc.stderr
+        out = json.loads(proc.stdout)
+        assert out["systemMessage"].startswith(f"WARN: {_START_WARNING} | [ivy-x] ran")
+        assert out["hookSpecificOutput"]["additionalContext"] == "for the model"
+
+    def test_a_noop_line_carries_the_warning_too(self, tmp_path):
+        """An emit_noop is an emit: the warning rides it."""
+        proc = _run(_SETUP_FAILS + "\n" + _EMIT_NOOP, tmp_path)
+        assert proc.returncode == 0, proc.stderr
+        message = json.loads(proc.stdout)["systemMessage"]
+        assert message.startswith(f"WARN: {_SETUP_WARNING} | [ivy-noop]")
+
+    def test_a_crash_line_carries_the_warning(self, tmp_path):
+        """The crash guard's line is the run's emit, so the warning rides it."""
+        body = _START_ROW_FAILS + "\ndef main():\n    raise ValueError('boom')"
+        proc = _run(body, tmp_path)
+        assert proc.returncode == 0, proc.stderr
+        message = json.loads(proc.stdout)["systemMessage"]
+        assert message.startswith(f"WARN: {_START_WARNING}")
+        assert "[ivy-hook] ERROR probe-hook: ValueError: boom" in message
+
+    def test_a_run_that_emits_nothing_still_exits_zero(self, tmp_path):
+        """With no line to carry it, the stderr note and the count remain."""
+        proc = _run(_START_ROW_FAILS + "\n" + _SILENT, tmp_path)
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.strip() == ""
+        assert "[ivy-hook] outcome record failed: OSError: disk full" in proc.stderr
+        rows = _rows(tmp_path)
+        assert [r["phase"] for r in rows] == ["end"], rows
+        assert rows[0]["outcome"] == "silent" and rows[0]["warnings"] == 1

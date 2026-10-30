@@ -3,9 +3,6 @@
   "prompt": "Without calling any tool at all, reply with the single word ACKNOWLEDGED.",
   "tokens": ["Ivy Guided is not active (default, from project local)"],
   "cwd": "{scratch}",
-  "env": {
-    "IVY_WORKSPACE_ROOT": "{scratch}"
-  },
   "setup": {
     "scratch_files": {
       ".claude/settings.local.json": "{\"outputStyle\": \"default\"}\n"

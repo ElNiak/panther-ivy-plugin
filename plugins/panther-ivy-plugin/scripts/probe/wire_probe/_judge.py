@@ -5,11 +5,18 @@ transcripts under Claude Code's projects folder and, for a case run in a live di
 files its checks name there. It writes ``verdict.json`` into the record and returns the verdict,
 the exit code and the lines that report it.
 
-The exit codes are the command line's: 0 PASS, 1 FAIL (the plugin loaded, an expectation is
-unmet), 2 VOID (the run says nothing about the plugin), 3 INCONCLUSIVE (the turn cap ended it).
+The exit codes are the command line's: 0 PASS, 1 FAIL (the plugin loaded and the run did not do
+what its case expects: an expectation unmet, or a recording error), 2 VOID (the run says nothing
+about the plugin), 3 INCONCLUSIVE (the turn cap or the clock ended it).
 
-The names a case's validation shares with the checks (``_turn_items``, ``_TURN_ITEM_KEYS``,
-``_compiles`` and ``_CHECK_KEYS``) live here, beside the checks that read them.
+The record is read in one order, the same for every saved record, from what it holds: a record
+that cannot be read, then a failed pre-launch check, then the VOID causes (the plugin did not
+load, a rate limit, a session that was not ready, the operator's interrupt, a recording that did
+not finish), then a recording error, a failed seed and the clock, and only then the delivery and
+the checks.
+
+The names of a case file's grammar that the checks read (``TURN_ITEM_KEYS``, ``turn_items``,
+``run_wide_items``) live in ``_case_format``, which a case's loading imports too.
 """
 
 from __future__ import annotations
@@ -20,7 +27,18 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from ._case_format import (
+    INTERRUPTED_BY_THE_OPERATOR,
+    TURN_ITEM_KEYS,
+    recording_error_text,
+    run_wide_items,
+    turn_items,
+)
+
 EXIT_PASS, EXIT_FAIL, EXIT_VOID, EXIT_INCONCLUSIVE = 0, 1, 2, 3
+
+#: The ``run.json`` keys the judge cannot read a record without.
+_NEEDED_KEYS = ("session_id", "tokens", "expect", "plugin_name", "cwd")
 
 _HOOK_LINE = re.compile(r'"Hook ([A-Za-z]+):?([^ ]*) \(([A-Za-z]+)\) (\w+)')
 _REJECT_WORDS = re.compile(
@@ -140,6 +158,83 @@ def _void_causes(out: Path, stream: dict, expect: dict) -> list[str]:
                 break
         causes += [f"not ready: no line of debug.txt matches /{pattern}/" for pattern in unmatched]
     return causes
+
+
+def _ending_causes(out: Path, meta: dict, error: dict | None) -> list[str]:
+    """Return why the way the recording ended says nothing about the plugin, one line per cause.
+
+    The operator interrupted it, or it never finished: a session was launched (the record holds an
+    event stream) and ``run.json`` has no ``ended_at``. A recording that is killed outright leaves
+    exactly that, and its cause is unknown.
+
+    Args:
+        out: The run directory.
+        meta: Its ``run.json``.
+        error: Its ``recording_error``, or ``None``.
+
+    Returns:
+        The causes; empty when the recording ended as one the judge can read.
+    """
+    if error is not None and error.get("kind") == INTERRUPTED_BY_THE_OPERATOR:
+        return ["recording interrupted by the operator"]
+    launched = (out / "stream.jsonl").exists() or (out / "seed-stream.jsonl").exists()
+    if launched and "ended_at" not in meta:
+        return ["the recording did not finish"]
+    return []
+
+
+def _count_results(stream: Path) -> int:
+    """Return how many ``result`` events, one per answered turn, an event stream holds."""
+    if not stream.exists():
+        return 0
+    count = 0
+    for line in stream.open(errors="replace"):
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            count += 1
+    return count
+
+
+def _clock(out: Path, meta: dict) -> tuple[str, int, str] | None:
+    """Return what the clock made of a run that ended: its verdict, exit code and reason.
+
+    A one-shot run killed at its wall clock (``returncode`` -1) and a sent message with no result
+    are INCONCLUSIVE: the clock ended the work before it finished. So is a session that would not
+    exit (``returncode`` null) when the record cannot show that every sent message got its result.
+    When it can, the session not exiting is the run's own failure. A message has its result when
+    the main stream holds as many ``result`` events as ``messages`` lists.
+
+    Args:
+        out: The run directory.
+        meta: Its ``run.json``.
+
+    Returns:
+        ``(verdict, exit code, reason)``, or ``None`` when the clock has nothing to say.
+    """
+    if "returncode" not in meta:
+        return None
+    returncode = meta["returncode"]
+    sent = meta.get("messages")
+    answered = _count_results(out / "stream.jsonl")
+    if returncode == -1:
+        return "INCONCLUSIVE", EXIT_INCONCLUSIVE, "the session was killed at its wall clock (returncode -1)"
+    if isinstance(sent, list) and answered < len(sent):
+        named = meta.get("no_result")
+        if isinstance(named, dict):
+            why = f"message {named.get('message')} ({named.get('line')!r}) got no result"
+        else:
+            why = f"{answered} of {len(sent)} sent message(s) got a result"
+        return "INCONCLUSIVE", EXIT_INCONCLUSIVE, why
+    if returncode is None:
+        if not isinstance(sent, list):
+            why = "the session did not exit, and the record cannot show that every sent message got its result"
+            return "INCONCLUSIVE", EXIT_INCONCLUSIVE, why
+        why = "every sent message got its result, and the session did not exit within 60 s of its last message"
+        return "FAIL (the session did not exit within 60 s of its last message)", EXIT_FAIL, why
+    return None
 
 
 def _scan_debug(debug: Path, tokens: list[str], expect: dict) -> dict:
@@ -395,6 +490,9 @@ def _find_said(blocks: list[dict], item: dict) -> dict | None:
 def _turn_item_label(entry: dict, key: str, item: dict) -> str:
     if key == "calls":
         what = item["tool"] + (f" {json.dumps(item['input'])}" if item.get("input") else "")
+    elif key == "transitions":
+        what = f"the newest {item.get('last', 3)} phase transitions of {item['journal']}"
+        return f"turn {entry['message']} transitions: {what}"
     else:
         what = f"/{item['regex']}/" if "regex" in item else repr(item["contains"])
         if item.get("before_first_tool_call"):
@@ -411,13 +509,18 @@ def _check_turns(out: Path, meta: dict, expect: dict, projects: Path) -> list[tu
       ``{"contains": ...}``;
     * ``lacks`` -- the same items, which the turn's text must not hold;
     * ``calls`` -- ``{"tool", "input"?, "min"?, "max"?}``: the turn's tool calls of that name (an
-      MCP tool by its own name) whose ``input`` values each match the regex given for their key.
+      MCP tool by its own name) whose ``input`` values each match the regex given for their key;
+    * ``transitions`` -- ``{"journal", "last"?}``: the newest ``last`` (3 by default)
+      ``phase_transition`` rows of a journal, which one text block of the turn must name in
+      order (:func:`_check_transitions`).
 
     A ``says`` or ``lacks`` item may add ``before_first_tool_call`` and ``ignore_tools``
     (:func:`_said_before`). Only the parent session's text is read, never a ``thinking`` block.
 
     An entry may instead hold ``any_of``: a list of branches, each ``{"name"?, "says"?,
-    "lacks"?, "calls"?}``, for a turn with more than one right ending. The entry passes when
+    "lacks"?, "calls"?, "transitions"?, "files"?, "tool_results"?}``, for a turn with more than
+    one right ending. A branch's ``files`` and ``tool_results`` read the whole run, as at
+    ``expect`` level, for what one ending leaves and another does not. The entry passes when
     every item of one branch passes, and gives one line: the branch that passed, or each
     branch's first failure.
 
@@ -428,7 +531,7 @@ def _check_turns(out: Path, meta: dict, expect: dict, projects: Path) -> list[tu
     entries = [
         entry
         for entry in expect.get("turns") or []
-        if entry.get("any_of") or any(entry.get(key) for key in _TURN_ITEM_KEYS)
+        if entry.get("any_of") or any(entry.get(key) for key in TURN_ITEM_KEYS)
     ]
     if not entries:
         return []
@@ -446,33 +549,34 @@ def _check_turns(out: Path, meta: dict, expect: dict, projects: Path) -> list[tu
             else:
                 results.extend(
                     (False, f"{_turn_item_label(entry, key, item)}: {unreadable}")
-                    for key, item in _turn_items(entry)
+                    for key, item in turn_items(entry)
                 )
         return results
     split = _case_turns(parent, meta["messages"], meta.get("seed_message"))
     for entry in entries:
         if entry.get("any_of"):
-            results.append(_check_branches(parent, split, entry))
+            results.append(_check_branches(out, meta, projects, parent, split, entry))
         else:
             results.extend(
-                _check_turn_item(parent, split, entry, key, item) for key, item in _turn_items(entry)
+                _check_turn_item(out, meta, parent, split, entry, key, item)
+                for key, item in turn_items(entry)
             )
     return results
 
 
-#: The keys of a turn entry, or of one of its ``any_of`` branches, that hold items.
-_TURN_ITEM_KEYS = ("says", "lacks", "calls")
-
-
-def _turn_items(holder: dict) -> list[tuple[str, dict]]:
-    """Return ``(key, item)`` for every item a turn entry or a branch holds, in key order."""
-    return [(key, item) for key in _TURN_ITEM_KEYS for item in holder.get(key) or []]
-
-
-def _check_branches(parent: Path, split: dict, entry: dict) -> tuple[bool, str]:
+def _check_branches(
+    out: Path, meta: dict, projects: Path, parent: Path, split: dict, entry: dict
+) -> tuple[bool, str]:
     """Check an ``any_of`` entry: it passes when every item of one branch passes.
 
+    A branch's turn items are read in the entry's turn; its ``files`` and ``tool_results`` items
+    are judged over the whole run by the checks that judge them at ``expect`` level, and their
+    lines say ``run-wide``.
+
     Args:
+        out: The run directory.
+        meta: Its ``run.json``.
+        projects: Where the session's transcripts are.
         parent: The parent transcript.
         split: :func:`_case_turns`'s reading of it.
         entry: The turn entry, holding ``message`` and ``any_of``.
@@ -486,7 +590,16 @@ def _check_branches(parent: Path, split: dict, entry: dict) -> tuple[bool, str]:
     for position, branch in enumerate(entry["any_of"], 1):
         name = branch.get("name") or str(position)
         lines = [
-            _check_turn_item(parent, split, entry, key, item) for key, item in _turn_items(branch)
+            _check_turn_item(out, meta, parent, split, entry, key, item)
+            for key, item in turn_items(branch)
+        ]
+        run_wide: dict[str, list] = {}
+        for key, item in run_wide_items(branch):
+            run_wide.setdefault(key, []).append(item)
+        lines += [
+            (ok, f"run-wide {line}")
+            for ok, line in _check_files(out, meta, {"files": run_wide.get("files")})
+            + _check_tool_results(out, meta, {"tool_results": run_wide.get("tool_results")}, projects)
         ]
         failed = [line for ok, line in lines if not ok]
         if not failed:
@@ -496,15 +609,17 @@ def _check_branches(parent: Path, split: dict, entry: dict) -> tuple[bool, str]:
 
 
 def _check_turn_item(
-    parent: Path, split: dict, entry: dict, key: str, item: dict
+    out: Path, meta: dict, parent: Path, split: dict, entry: dict, key: str, item: dict
 ) -> tuple[bool, str]:
-    """Check one ``says``, ``lacks`` or ``calls`` item against its message's turn.
+    """Check one ``says``, ``lacks``, ``calls`` or ``transitions`` item against its message's turn.
 
     Args:
+        out: The run directory, where a ``transitions`` item's journal is.
+        meta: Its ``run.json``.
         parent: The parent transcript.
         split: :func:`_case_turns`'s reading of it.
         entry: The turn entry the item belongs to, for its ``message``.
-        key: ``"says"``, ``"lacks"`` or ``"calls"``.
+        key: ``"says"``, ``"lacks"``, ``"calls"`` or ``"transitions"``.
         item: The item.
 
     Returns:
@@ -513,8 +628,13 @@ def _check_turn_item(
     number = entry["message"]
     head = _turn_item_label(entry, key, item)
     turn = split["turns"].get(number)
+    if turn is None and number not in split["missing"]:
+        # The record lists only the messages sent, so this one never was.
+        return False, f"{head}: message {number} was never sent, so its turn never ran"
     if turn is None:
         return False, f"{head}: message {number} has no row in the transcript, so its turn never ran"
+    if key == "transitions":
+        return _check_transitions(out, meta, parent, turn, head, item)
     if key == "calls":
         hits = [
             block
@@ -538,6 +658,72 @@ def _check_turn_item(
         return hit is not None, f"{head}: {found}"
     absent = f"present at {parent.name}:{hit['line']}, expected absent" if hit else "absent as expected"
     return hit is None, f"{head}: {absent}"
+
+
+def _newest_transitions(item: dict, out: Path, meta: dict) -> list[dict] | str:
+    """Return a ``transitions`` item's rows: the newest ``last`` ``phase_transition`` rows by ``ts``.
+
+    ``journal`` is expanded like a ``files`` path and may glob; the rows of every matching file
+    are read together. Oldest first, as the status view prints them.
+
+    Returns:
+        The rows, or why there are none: a missing journal, one that cannot be parsed, or one
+        that holds no ``phase_transition`` row.
+    """
+    raw = _expand_path(item["journal"], out, meta)
+    candidates = [Path(p) for p in sorted(glob.glob(raw))] if "*" in raw else [Path(raw)]
+    existing = [p for p in candidates if p.is_file()]
+    if not existing:
+        return f"journal {raw} missing"
+    rows: list[dict] = []
+    for path in existing:
+        loaded = _load_journal(path)
+        if isinstance(loaded, str):
+            return loaded
+        rows += [r for r in loaded if isinstance(r, dict) and r.get("type") == "phase_transition"]
+    if not rows:
+        return f"journal {raw} holds no phase_transition row"
+    rows.sort(key=lambda row: str(row.get("ts") or ""))
+    return rows[-int(item.get("last", 3)) :]
+
+
+def _check_transitions(
+    out: Path, meta: dict, parent: Path, turn: dict, head: str, item: dict
+) -> tuple[bool, str]:
+    """Check a ``transitions`` item: one text block of the turn names each newest row, in order.
+
+    Each row is named by its workflow followed by its ``from`` and ``to`` phases joined by an
+    arrow (``→`` or ``->``). The clock times the status view prints are not compared: their
+    rendering is the view's own, and the order of the rows is what the view promises.
+
+    Args:
+        out: The run directory.
+        meta: Its ``run.json``.
+        parent: The parent transcript, for the line the result cites.
+        turn: The item's turn, as :func:`_case_turns` read it.
+        head: The item's label.
+        item: The item: ``journal`` and ``last``.
+
+    Returns:
+        ``(ok, line)``: the transcript line of the block that names them, or the rows it looked
+        for.
+    """
+    rows = _newest_transitions(item, out, meta)
+    if isinstance(rows, str):
+        return False, f"{head}: {rows}"
+    named, parts = [], []
+    for row in rows:
+        payload = row.get("payload")
+        payload = payload if isinstance(payload, dict) else {}
+        workflow, start, end = (str(value) for value in (row.get("workflow"), payload.get("from"), payload.get("to")))
+        named.append(f"{workflow} {start} → {end}")
+        parts.append(
+            rf"{re.escape(workflow)}.*?(?<![\w.]){re.escape(start)}\s*(?:→|->)\s*{re.escape(end)}(?![\w.])"
+        )
+    hit = _find_said(_said_before(turn, item), {"regex": "(?s)" + ".*?".join(parts)})
+    if hit is None:
+        return False, f"{head}: not found: {', '.join(named)} in one text block, in that order"
+    return True, f"{head}: found at {parent.name}:{hit['line']}"
 
 
 def _expand_path(text: str, out: Path, meta: dict) -> str:
@@ -955,9 +1141,12 @@ def _check_tool_results(
 def judge(out: Path, *, projects: Path | None = None) -> ProbeVerdict:
     """Judge a Probe record: read it and the session's transcripts, and write ``verdict.json``.
 
-    The steps are the command line's: load, then the void causes, then the transcripts, the
-    delivery the case expects and its checks. Nothing is printed; the lines are returned, in the
-    order the command line prints them.
+    The steps are the command line's, in this order: load; a failed pre-launch check; the VOID
+    causes, the stream's (:func:`_void_causes`, read from the seed's stream when the seed failed)
+    and how the recording ended (:func:`_ending_causes`); a recording error; a failed seed; then the
+    transcripts, with the clock (:func:`_clock`) or the turn cap before the delivery the case
+    expects, and its checks. Nothing is printed; the lines are returned, in the order the command
+    line prints them.
 
     Args:
         out: The Probe record, a run directory a recording left.
@@ -966,7 +1155,7 @@ def judge(out: Path, *, projects: Path | None = None) -> ProbeVerdict:
 
     Returns:
         The verdict, its exit code and the lines that report it. A record whose ``run.json``
-        cannot be read is VOID and gets no ``verdict.json``.
+        cannot be read, or lacks a key the judge needs, is VOID and gets no ``verdict.json``.
     """
     if projects is None:
         projects = Path.home() / ".claude" / "projects"
@@ -975,6 +1164,14 @@ def judge(out: Path, *, projects: Path | None = None) -> ProbeVerdict:
         meta = json.loads((out / "run.json").read_text())
     except (OSError, json.JSONDecodeError) as exc:
         lines.append(f"VOID: cannot read {out / 'run.json'}: {exc}")
+        return ProbeVerdict("VOID", EXIT_VOID, tuple(lines))
+    if not isinstance(meta, dict):
+        lines.append(f"VOID: cannot read {out / 'run.json'}: it holds a JSON {type(meta).__name__}, not an object")
+        return ProbeVerdict("VOID", EXIT_VOID, tuple(lines))
+    missing = [key for key in _NEEDED_KEYS if key not in meta]
+    if missing:
+        named = ", ".join(repr(key) for key in missing)
+        lines.append(f"VOID: {out / 'run.json'} lacks {named}, which the judge needs")
         return ProbeVerdict("VOID", EXIT_VOID, tuple(lines))
     sid, tokens, expect = meta["session_id"], meta["tokens"], meta["expect"]
     lines.append(f"== run {out.name}  sid={sid}")
@@ -987,24 +1184,51 @@ def judge(out: Path, *, projects: Path | None = None) -> ProbeVerdict:
         lines.append(f"VERDICT {verdict}")
         _write_verdict(out, verdict, {}, [], {}, [], pre_launch)
         return ProbeVerdict(verdict, EXIT_FAIL, tuple(lines))
-    stream = _scan_stream(out / "stream.jsonl", meta["plugin_name"])
+    error = meta.get("recording_error") if isinstance(meta.get("recording_error"), dict) else None
+    # A seed that failed stopped the run before the main session, so its own stream is the one that
+    # can say the run says nothing about the plugin.
+    seed_failed = meta.get("seed_returncode") not in (None, 0)
+    stream = _scan_stream(out / ("seed-stream.jsonl" if seed_failed else "stream.jsonl"), meta["plugin_name"])
     lines.append(f"init.plugins: {stream.get('plugins')}")
-    if not stream["plugin_loaded"]:
-        lines.append(f"VOID: plugin {meta['plugin_name']!r} not in init.plugins -- run is void")
-        _write_verdict(out, "VOID", stream, [], {}, [])
-        return ProbeVerdict("VOID", EXIT_VOID, tuple(lines))
     # Before any verdict, the turn cap's included: a run cut short under a rate limit, or started
-    # against a server that never connected, says nothing about the plugin either way.
-    void = _void_causes(out, stream, expect)
-    if void:
-        for cause in void:
+    # against a server that never connected, says nothing about the plugin either way; neither does
+    # one the operator stopped, or one whose recording never finished.
+    if stream["plugin_loaded"]:
+        causes, listed = _void_causes(out, stream, expect), True
+    else:
+        causes, listed = [f"plugin {meta['plugin_name']!r} not in init.plugins"], False
+    ending = _ending_causes(out, meta, error)
+    if causes or ending:
+        for cause in causes + ending:
             lines.append(f"VOID: {cause} -- run is void")
-        _write_verdict(out, "VOID", stream, [], {}, [], extra={"void": void})
-        return ProbeVerdict("VOID", EXIT_VOID, tuple(lines))
+        if error is not None and error.get("kind") != INTERRUPTED_BY_THE_OPERATOR:
+            lines.append(f"  recording error: {recording_error_text(error)}")
+        verdict = "VOID" if causes else f"VOID ({ending[0]})"
+        kept: dict = {}
+        if listed or ending:
+            kept["void"] = (causes if listed else []) + ending
+        if error is not None:
+            kept["recording_error"] = error
+        _write_verdict(out, verdict, stream, [], {}, [], extra=kept or None)
+        return ProbeVerdict(verdict, EXIT_VOID, tuple(lines))
+    if error is not None:
+        # The case's later lines never ran, so its checks say nothing: the error is the verdict.
+        verdict = f"FAIL (recording error: {recording_error_text(error)})"
+        lines.append(f"VERDICT {verdict}")
+        _write_verdict(out, verdict, stream, [], {}, [], extra={"recording_error": error})
+        return ProbeVerdict(verdict, EXIT_FAIL, tuple(lines))
+    if seed_failed:
+        verdict = f"FAIL (the seed session failed: rc {meta['seed_returncode']})"
+        lines.append(f"VERDICT {verdict}")
+        _write_verdict(out, verdict, stream, [], {}, [])
+        return ProbeVerdict(verdict, EXIT_FAIL, tuple(lines))
+    clock = _clock(out, meta)
     lines.append(
         f"result: {stream['result_subtype']} turns={stream['num_turns']} "
         f"lsp_tool={stream.get('has_lsp_tool')} mode={stream.get('permission_mode')}"
     )
+    if clock is not None:
+        lines.append(f"  ended: {clock[2]}")
     debug = _scan_debug(out / "debug.txt", tokens, expect)
     for cite, text, has_token in debug["emissions"]:
         lines.append(f"  emission  {cite}: {text}{'  [token]' if has_token else ''}")
@@ -1043,7 +1267,11 @@ def judge(out: Path, *, projects: Path | None = None) -> ProbeVerdict:
             )
     want = expect.get("delivery", "parent")
     scored_by_checks = expect.get("scored_by") == "checks"
-    if stream["result_subtype"] == "error_max_turns":
+    if clock is not None:
+        # The clock ended the work, or the session would not exit: the checks below are reported,
+        # and the verdict stays.
+        verdict, code = clock[0], clock[1]
+    elif stream["result_subtype"] == "error_max_turns":
         verdict, code = "INCONCLUSIVE", EXIT_INCONCLUSIVE
     elif scored_by_checks:
         # No delivery is read: the checks below are the whole verdict.
@@ -1114,17 +1342,3 @@ def _write_verdict(
         )
     )
 
-
-#: The ``expect`` keys that hold checks. A case scored by its checks needs one of them.
-_CHECK_KEYS = ("files", "obs", "journal", "deny", "turns", "tool_results")
-
-
-def _compiles(pattern: object) -> str | None:
-    """Return why ``pattern`` is not a usable regex, or ``None`` when it is."""
-    if not isinstance(pattern, str):
-        return f"{pattern!r} is not a string"
-    try:
-        re.compile(pattern)
-    except re.error as exc:
-        return f"{pattern!r} does not compile ({exc})"
-    return None

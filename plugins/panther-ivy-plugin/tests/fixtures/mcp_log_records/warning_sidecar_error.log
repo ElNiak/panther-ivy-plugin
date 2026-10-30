@@ -1,0 +1,1 @@
+2026-10-05 13:58:09,576 ivy_lsp.mcp.client WARNING: [SIDECAR-ERROR] ivy_verify: the call was not sent (ExceptionGroup of [ConnectError: All connection attempts failed]); running it locally

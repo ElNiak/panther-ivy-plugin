@@ -1,13 +1,19 @@
 """Tests for the consolidated observe.py observability script."""
 
+import io
 import json
 import re
 import subprocess
 import os
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+from tests._reply import reply_blocks, reply_text  # puts hooks/scripts on sys.path
+
+from lib.outcome_contract import INCOMPLETE, make  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -60,18 +66,6 @@ class TestObserveParametric:
         assert len(lines) >= 1
         event = json.loads(lines[-1])
         assert event["event_type"] == event_type
-
-    def test_pre_tool_use_skips_read_tools(self, tmp_path):
-        """PreToolUse should skip Read/Grep/Glob unless IVY_OBSERVABILITY_ALL_TOOLS."""
-        session_dir = tmp_path / "sessions" / "test-sess"
-        result = _run_observe(
-            "PreToolUse",
-            {"session_id": "test-sess", "tool_name": "Read"},
-            env={"IVY_OBSERVABILITY_DIR": str(tmp_path)},
-        )
-        assert result.returncode == 0
-        events_file = session_dir / "hook-events.jsonl"
-        assert not events_file.exists()
 
     def test_session_end_includes_tool_summary(self, tmp_path):
         """SessionEnd should read back events and produce a tool summary."""
@@ -193,7 +187,7 @@ class TestObserveParametric:
                     "relative_path": "protocol-testing/bgp/x.ivy",
                     "timeout": 900,
                     "fan_out": False,
-                    "scope": "y" * 500,
+                    "isolate": "y" * 500,
                     "extra": ["a", "b"],
                 },
             },
@@ -209,7 +203,7 @@ class TestObserveParametric:
         assert recorded["relative_path"] == "protocol-testing/bgp/x.ivy"
         assert recorded["timeout"] == 900
         assert recorded["fan_out"] is False
-        assert len(recorded["scope"]) == 200
+        assert len(recorded["isolate"]) == 200
         assert recorded["extra"] == '["a", "b"]'
 
     def test_pre_tool_use_does_not_record_other_servers_parameters(self, tmp_path):
@@ -229,28 +223,29 @@ class TestObserveParametric:
         )
         assert "tool_input" not in event["payload"]["tool_summary"]
 
-    def test_post_tool_use_keeps_outcome_and_context_past_the_cap(self, tmp_path):
-        """The engine appends ``outcome`` LAST, so the 4096 cap on the verbatim
-        response kept it in 29 of 285 captured responses. The two contract
-        blocks are recorded whole and apart, from the shape the runtime
-        delivers: the structuredContent dict as JSON text.
+    def test_post_tool_use_keeps_outcome_and_banner_past_the_cap(self, tmp_path):
+        """The verbatim response is capped at 4096; the two contract blocks are
+        recorded whole and apart, read from the reply header the runtime
+        delivers as text blocks, whatever the body's size.
         """
         session_dir = tmp_path / "sessions" / "test-sess"
-        outcome = {"contract_version": "1.0.0", "tool": "ivy_verify", "status": "INCOMPLETE"}
-        context = {"workspace": "bgp", "closure_size": 42}
-        structured = {
-            "success": False,
-            "raw_output": "z" * 9000,
-            "_context": context,
-            "outcome": outcome,
-        }
+        response = reply_blocks(
+            {
+                "success": False,
+                "outcome": make(
+                    "ivy_verify", INCOMPLETE, reason="timeout", detail="run timed out"
+                ),
+            },
+            "z" * 9000,
+            banner="> **Workspace**: bgp | **Files**: 3/40",
+        )
         result = _run_observe(
             "PostToolUse",
             {
                 "session_id": "test-sess",
                 "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify",
                 "tool_input": {"relative_path": "x.ivy"},
-                "tool_response": json.dumps(structured),
+                "tool_response": response,
             },
             env={"IVY_OBSERVABILITY_DIR": str(tmp_path)},
         )
@@ -259,18 +254,17 @@ class TestObserveParametric:
             (session_dir / "hook-events.jsonl").read_text().strip().split("\n")[-1]
         )["payload"]
         assert payload["tool_response_truncated"] is True
-        assert "outcome" not in payload["tool_response"]
-        assert payload["outcome"] == outcome
-        assert payload["_context"] == context
+        assert payload["outcome"]["status"] == "INCOMPLETE"
+        assert payload["outcome"]["reason"] == "timeout"
+        assert payload["outcome"]["detail"] == "run timed out"
+        assert payload["banner"] == {"Workspace": "bgp", "Files": "3/40"}
+        assert "_context" not in payload
         assert payload["tool_input"] == {"relative_path": "x.ivy"}
 
-    def test_post_tool_use_reads_the_contract_from_a_dict_and_from_blocks(self, tmp_path):
+    def test_post_tool_use_reads_the_contract_from_text_and_from_blocks(self, tmp_path):
         session_dir = tmp_path / "sessions" / "test-sess"
-        outcome = {"status": "PASS"}
-        for raw in (
-            {"success": True, "outcome": outcome},
-            [{"type": "text", "text": json.dumps({"success": True, "outcome": outcome})}],
-        ):
+        result_dict = {"success": True}
+        for raw in (reply_text(result_dict), reply_blocks(result_dict)):
             result = _run_observe(
                 "PostToolUse",
                 {
@@ -284,8 +278,8 @@ class TestObserveParametric:
             payload = json.loads(
                 (session_dir / "hook-events.jsonl").read_text().strip().split("\n")[-1]
             )["payload"]
-            assert payload["outcome"] == outcome
-            assert "_context" not in payload
+            assert payload["outcome"]["status"] == "PASS"
+            assert "banner" not in payload
 
     def test_post_tool_use_records_no_contract_for_a_plain_error_string(self, tmp_path):
         session_dir = tmp_path / "sessions" / "test-sess"
@@ -525,6 +519,116 @@ class TestTheHookIsRegisteredOnSkillCalls:
         assert re.fullmatch(self._matchers(event)[0], tool)
 
 
+def _typed(command_name, **fields) -> dict:
+    """A UserPromptExpansion input in the shape recorded for a typed name.
+
+    The key set is the one a headless run recorded when ``/<plugin>:<name>``
+    was typed: ``command_name`` namespaced, ``command_args``,
+    ``command_source``, ``expansion_type``, the raw ``prompt``, ``prompt_id``
+    and ``permission_mode``. Every value is neutral.
+    """
+    return {
+        "session_id": "test-sess",
+        "hook_event_name": "UserPromptExpansion",
+        "command_name": command_name,
+        "command_args": "",
+        "command_source": "plugin",
+        "expansion_type": "slash_command",
+        "prompt": f"/{command_name}",
+        "prompt_id": "typed-name-row",
+        "permission_mode": "default",
+        **fields,
+    }
+
+
+class TestATypedNameRowKeepsTheName:
+    """A typed skill or command leaves a row naming it, whatever its source.
+
+    The arguments and the prompt are the user's own words and never reach
+    the row.
+    """
+
+    @staticmethod
+    def _run(tmp_path, payload: dict) -> "tuple[subprocess.CompletedProcess, str]":
+        result = _run_observe(
+            "UserPromptExpansion", payload, env={"IVY_OBSERVABILITY_DIR": str(tmp_path)}
+        )
+        assert result.returncode == 0, result.stderr
+        log = tmp_path / "sessions" / "test-sess" / "hook-events.jsonl"
+        return result, log.read_text().strip().split("\n")[-1]
+
+    def test_a_typed_command_keeps_its_name_source_and_type(self, tmp_path):
+        _, line = self._run(tmp_path, _typed("some-plugin:some-command"))
+        row = json.loads(line)
+        assert row["event_type"] == "UserPromptExpansion"
+        payload = row["payload"]
+        assert payload["command_name"] == "some-plugin:some-command"
+        assert payload["command_source"] == "plugin"
+        assert payload["expansion_type"] == "slash_command"
+
+    def test_the_arguments_and_the_prompt_never_reach_the_row(self, tmp_path):
+        payload = _typed(
+            "some-plugin:some-command",
+            command_args="ARGS-SENTINEL the user's own words",
+            prompt="/some-plugin:some-command ARGS-SENTINEL PROMPT-SENTINEL",
+        )
+        _, line = self._run(tmp_path, payload)
+        assert "ARGS-SENTINEL" not in line
+        assert "PROMPT-SENTINEL" not in line
+        row = json.loads(line)["payload"]
+        assert "command_args" not in row
+        assert "prompt" not in row
+
+    @pytest.mark.parametrize(
+        "command_name", ["panther-ivy-plugin:ivy", "another-plugin:a-skill", "a-bare-name"]
+    )
+    def test_every_typed_name_gets_a_row(self, tmp_path, command_name):
+        _, line = self._run(tmp_path, _typed(command_name))
+        assert json.loads(line)["payload"]["command_name"] == command_name
+
+    def test_the_source_is_kept_as_carried(self, tmp_path):
+        _, line = self._run(tmp_path, _typed("a-bare-name", command_source="some-source"))
+        assert json.loads(line)["payload"]["command_source"] == "some-source"
+
+    def test_a_long_name_is_cut_at_200_characters(self, tmp_path):
+        _, line = self._run(tmp_path, _typed("n" * 300))
+        assert json.loads(line)["payload"]["command_name"] == "n" * 200
+
+    def test_a_value_that_is_not_a_string_is_left_out(self, tmp_path):
+        _, line = self._run(tmp_path, _typed(None, expansion_type=7))
+        payload = json.loads(line)["payload"]
+        assert "command_name" not in payload
+        assert "expansion_type" not in payload
+        assert payload["command_source"] == "plugin"
+
+    def test_the_event_is_one_the_hook_knows(self, tmp_path):
+        result, _ = self._run(tmp_path, _typed("some-plugin:some-command"))
+        message = json.loads(result.stdout)["systemMessage"]
+        assert "unknown event type" not in message
+        assert "[ivy-obs] UserPromptExpansion logged" in message
+
+
+class TestTheHookIsRegisteredOnTypedNames:
+    """A typed name of any source reaches the hook: its group has no matcher.
+
+    Another registration on the same event carries this plugin's matcher; a
+    row in that group would hide every other source's names.
+    """
+
+    MANIFEST = OBSERVE_SCRIPT.parents[2] / "hooks.json"
+
+    def test_one_registration_with_no_matcher(self):
+        groups = json.loads(self.MANIFEST.read_text())["hooks"]["UserPromptExpansion"]
+        ours = [
+            group
+            for group in groups
+            for hook in group["hooks"]
+            if hook["command"].endswith("observability/observe.py --event UserPromptExpansion")
+        ]
+        assert len(ours) == 1
+        assert ours[0].get("matcher", "") == ""
+
+
 # The inputs below carry the key sets recorded on Claude Code 2.1.292. Inside a
 # subagent, these six events' inputs carry ``agent_id`` and ``agent_type``; a
 # ``Notification`` carries neither, even when a subagent's permission prompt
@@ -541,6 +645,10 @@ _EVENT_FIELDS = {
     "SubagentStop": {"last_assistant_message": "done", "stop_hook_active": False},
     "SessionStart": {"source": "startup", "model": "m"},
     "UserPromptSubmit": {"prompt": "hi"},
+    "UserPromptExpansion": {
+        k: v for k, v in _typed("some-plugin:some-command").items()
+        if k not in ("session_id", "hook_event_name")
+    },
     "Notification": {"notification_type": "permission_prompt", "message": "m"},
     "Stop": {"last_assistant_message": "done", "stop_hook_active": False},
     "SessionEnd": {"reason": "other"},
@@ -551,7 +659,8 @@ _EVENTS_CARRYING_THE_AGENT = (
 )
 _EVENTS_IN_THE_MAIN_THREAD = (
     "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
-    "SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd",
+    "SessionStart", "UserPromptSubmit", "UserPromptExpansion", "Notification",
+    "Stop", "SessionEnd",
 )
 
 
@@ -900,10 +1009,11 @@ class TestContractBlocksAreCappedLikeEverySiblingCapture:
     Every sibling capture in this file has a ceiling -- ``_TOOL_RESPONSE_CAP``
     on the verbatim response, ``_TOOL_INPUT_VALUE_CAP`` per parameter value --
     because a JSONL row that no reader will load is a row that was not really
-    recorded. These two blocks were exempt, so one oversized ``_context``
-    could make a session's whole ledger unwieldy. The replacement keeps the
-    fact that the block was there and how big it was, which is what a reader
-    investigating the gap actually needs.
+    recorded. These two blocks were exempt, so one oversized block could make
+    a session's whole ledger unwieldy. The replacement keeps the fact that the
+    block was there and how big it was, which is what a reader investigating
+    the gap actually needs. The blocks are read from the reply header;
+    ``banner`` is the context banner's pairs.
     """
 
     def _capture(self, monkeypatch):
@@ -914,24 +1024,26 @@ class TestContractBlocksAreCappedLikeEverySiblingCapture:
 
     def test_a_small_block_is_recorded_whole(self, monkeypatch):
         capture = self._capture(monkeypatch)
-        payload = {"outcome": {"status": "PASS"}, "_context": {"protocol": "bgp"}}
-        assert capture(payload) == payload
+        captured = capture(reply_text({"success": True}, banner="> **Protocol**: bgp"))
+        assert captured["outcome"]["status"] == "PASS"
+        assert captured["banner"] == {"Protocol": "bgp"}
 
     def test_an_oversize_block_is_replaced_by_its_size(self, monkeypatch):
         capture = self._capture(monkeypatch)
-        big = {"blob": "x" * 9000}
-        captured = capture({"outcome": {"status": "PASS"}, "_context": big})
-        assert captured["outcome"] == {"status": "PASS"}
-        assert captured["_context"]["_truncated"] is True
-        assert captured["_context"]["bytes"] > 9000
+        text = reply_text({"success": True}, banner="> **Blob**: " + "x" * 9000)
+        captured = capture(text)
+        assert captured["outcome"]["status"] == "PASS"
+        assert captured["banner"]["_truncated"] is True
+        assert captured["banner"]["bytes"] > 9000
 
     def test_each_block_is_capped_independently(self, monkeypatch):
         capture = self._capture(monkeypatch)
+        long_detail = make("ivy_verify", INCOMPLETE, reason="timeout", detail="y" * 9000)
         captured = capture(
-            {"outcome": {"blob": "y" * 9000}, "_context": {"protocol": "bgp"}}
+            reply_text({"outcome": long_detail}, banner="> **Protocol**: bgp")
         )
         assert captured["outcome"]["_truncated"] is True
-        assert captured["_context"] == {"protocol": "bgp"}
+        assert captured["banner"] == {"Protocol": "bgp"}
 
     def test_a_non_result_payload_still_captures_nothing(self, monkeypatch):
         capture = self._capture(monkeypatch)
@@ -1149,26 +1261,6 @@ class TestUnfinishedRunReconcile:
         assert rows[0]["by"] == "observability/observe.py"
         assert rows[0]["budget_s"] == 60
 
-    def test_a_filtered_event_still_reconciles(self, tmp_path):
-        """``Read`` is skipped for logging; the killed hook is not this run's news to skip."""
-        record = _seed_unfinished(tmp_path, "obs-unf-2")
-        result = _run_observe(
-            "PreToolUse",
-            {"session_id": "obs-unf-2", "tool_name": "Read"},
-            env={"IVY_OBSERVABILITY_DIR": str(tmp_path)},
-        )
-        assert result.returncode == 0, result.stderr
-
-        assert len(_overdue(record)) == 1
-        message = json.loads(result.stdout.strip())["systemMessage"]
-        assert "[ivy-hook] UNFINISHED" in message, message
-        assert message.index("[ivy-hook]") < message.index("[ivy-noop]"), (
-            "the unfilterable line must lead; users filter [ivy-noop]"
-        )
-        assert not (events := tmp_path / "sessions" / "obs-unf-2" / "hook-events.jsonl").exists(), (
-            f"the filtered event is still not logged: {events}"
-        )
-
     def test_stop_carries_the_line_and_no_context(self, tmp_path):
         """Stop has no ``additionalContext`` slot in this plugin's allowlist."""
         record = _seed_unfinished(tmp_path, "obs-unf-3")
@@ -1286,3 +1378,101 @@ class TestARunFoundAtStopIsToldAtTheNextEligibleEvent:
         again_envelope = json.loads(again.stdout.strip())
         again_context = again_envelope.get("hookSpecificOutput", {}).get("additionalContext", "")
         assert "did not finish" not in again_context, "told once per session per (hook, argv)"
+
+
+class TestAFailureInsideTheBreakerOrTheEventLogWrite:
+    """What a raise inside the MCP circuit breaker or ``log_event`` does to the run.
+
+    Each run goes through ``run_hook_main`` in this process, as the script's
+    ``__main__`` runs it, so the envelope read here is the one the runtime would
+    read. ``bump_mcp_failures`` and ``log_event`` are replaced by callables that
+    raise: neither raises on its own, so nothing else reaches these two paths.
+    The breaker's failure is warned about on the run's own line; ``log_event``
+    promises never to raise, so a raise there is a crash and the guard says so.
+    """
+
+    TOOL = "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify"
+
+    @pytest.fixture
+    def observe(self, monkeypatch):
+        """The hook's module, imported from the hooks tree."""
+        monkeypatch.syspath_prepend(str(OBSERVE_SCRIPT.parent.parent))
+        from observability import observe
+
+        return observe
+
+    def _run(self, monkeypatch, capsys) -> tuple[int, list[dict]]:
+        """Run the hook on one failed ivy-tools call; return its code and envelopes."""
+        from lib.hook_utils import drain_warnings, run_hook_main
+        from lib.hook_utils import io as hook_io
+        from observability import observe
+
+        hook_io._reset_emit_state()
+        drain_warnings()
+        monkeypatch.setenv("IVY_OBSERVABILITY_ENABLED", "1")
+        monkeypatch.setattr(
+            sys, "argv", ["observe.py", "--event", "PostToolUseFailure"]
+        )
+        payload = {
+            "session_id": "s-broad-handlers",
+            "tool_name": self.TOOL,
+            "tool_response": {"error": "connection closed"},
+        }
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        with pytest.raises(SystemExit) as exited:
+            run_hook_main("PostToolUseFailure", observe.main)
+        out = capsys.readouterr().out
+        return exited.value.code, [
+            json.loads(line) for line in out.splitlines() if line.strip()
+        ]
+
+    @staticmethod
+    def _raise(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    def test_a_raising_failure_count_still_ends_on_the_logged_line(
+        self, observe, monkeypatch, capsys
+    ):
+        """A failure count that raises leaves the run's own line as its one envelope."""
+        monkeypatch.setattr(observe, "bump_mcp_failures", self._raise)
+        code, docs = self._run(monkeypatch, capsys)
+        assert code == 0
+        assert len(docs) == 1, docs
+        assert docs[0]["systemMessage"] == (
+            "WARN: [ivy-obs] _handle_mcp_health_circuit_breaker: the MCP failure "
+            "check did not finish (RuntimeError: boom); this failure may be "
+            "uncounted and a server-may-be-crashed warning lost | "
+            f"[ivy-obs] PostToolUseFailure logged for {self.TOOL}"
+        )
+
+    @pytest.mark.parametrize("count", [1, 3])
+    def test_a_counted_failure_carries_no_warning(
+        self, observe, monkeypatch, capsys, count
+    ):
+        """Below the limit the run's own line follows; at it, the health warning."""
+        monkeypatch.setattr(observe, "bump_mcp_failures", lambda hook_input: count)
+        code, docs = self._run(monkeypatch, capsys)
+        assert code == 0
+        assert len(docs) == 1, docs
+        message = docs[0]["systemMessage"]
+        assert "WARN" not in message, message
+        expected = (
+            "[ivy-health] 3 consecutive MCP tool failures"
+            if count >= observe.MAX_CONSECUTIVE_MCP_FAILURES
+            else f"[ivy-obs] PostToolUseFailure logged for {self.TOOL}"
+        )
+        assert message.startswith(expected), message
+
+    def test_a_raising_event_log_write_reaches_the_crash_guard(
+        self, observe, monkeypatch, capsys
+    ):
+        """``log_event`` never raises, so a raise there is a crash the guard reports."""
+        monkeypatch.setattr("lib.log_event.log_event", self._raise)
+        code, docs = self._run(monkeypatch, capsys)
+        assert code == 0
+        assert len(docs) == 1, docs
+        message = docs[0]["systemMessage"]
+        assert message.startswith(
+            "[ivy-hook] ERROR observe: RuntimeError: boom"
+        ), message
+        assert "[ivy-obs]" not in message, message

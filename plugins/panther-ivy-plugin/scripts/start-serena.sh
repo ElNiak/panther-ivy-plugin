@@ -244,6 +244,11 @@ export_tool_timeout_scale
 # option or IVY_LSP_RFC_OFFLINE says on.
 export_rfc_offline
 
+# --- Pre-warm stages ---
+# The same child gets a pre-warm stage turned off when the enable_prewarm_model
+# or enable_prewarm_graph plugin option, or its variable, says off.
+export_prewarm_stages
+
 # --- Starting workspace ---
 # One line saying which starting workspace this launch was handed and which
 # name said so. Nothing is exported: both names reach Serena, and the ivy_lsp

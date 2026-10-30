@@ -127,7 +127,7 @@ def load_rows(path: Path) -> list[dict]:
     """Read record rows, skipping any line that is not a JSON object.
 
     A torn line is possible in principle: hook processes append here without a
-    lock, kept under the 1 KB row bound that makes ``O_APPEND`` atomic. Skipping
+    lock, and no row size makes an append atomic on every filesystem. Skipping
     beats failing — a partial record still answers the question.
     """
     rows: list[dict] = []

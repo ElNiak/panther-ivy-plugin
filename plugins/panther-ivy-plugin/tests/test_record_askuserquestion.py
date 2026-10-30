@@ -24,7 +24,8 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = PLUGIN_ROOT / "hooks" / "scripts" / "record/askuserquestion.py"
 
 sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
-from lib.workflow_state import set_active_workflow, stamp_workflow_session  # noqa: E402
+from lib.workflow_state import stamp_workflow_session  # noqa: E402
+from tests._active_workflow import seed_active_workflow  # noqa: E402
 
 SESSION = "ask-test-1"
 
@@ -284,7 +285,7 @@ class TestAPayloadNamingNoSession:
     ):
         protocol_dir = tmp_path / "protocol-testing" / "test_proto"
         protocol_dir.mkdir(parents=True)
-        set_active_workflow(str(protocol_dir), "build", "Phase 3")
+        seed_active_workflow(str(protocol_dir), "build", "Phase 3")
         # The stamper refuses "unknown", so this flag is written by hand.
         flag = protocol_dir / ".panther-ivy" / "active-workflow"
         state = yaml.safe_load(flag.read_text())
@@ -371,7 +372,7 @@ class TestActiveWorkflow:
     def active_protocol(self, tmp_path: Path) -> Path:
         protocol_dir = tmp_path / "protocol-testing" / "test_proto"
         protocol_dir.mkdir(parents=True)
-        set_active_workflow(str(protocol_dir), "build", "Phase 3")
+        seed_active_workflow(str(protocol_dir), "build", "Phase 3")
         # The payloads below carry this id: a writer files by the flag its
         # session owns (journal map ticket 16), so the flag must be stamped.
         stamp_workflow_session(str(protocol_dir), "ask-test-1")

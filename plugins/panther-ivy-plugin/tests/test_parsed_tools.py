@@ -1,9 +1,9 @@
-"""The six parsed ivy-tools are one list, and every hook that parses them reads it.
+"""The parsed ivy-tools are one list, and every hook that parses them reads it.
 
 ``render/tool-result.py`` and ``record/workflow-error.py`` ride the same
 PostToolUse matcher and parse the same results. Each used to keep its own copy
-of the six tool names, and nothing compared them, so a seventh tool added to
-one would have been rendered and never journalled, or the reverse.
+of the tool names, and nothing compared them, so a tool added to one would
+have been rendered and never journalled, or the reverse.
 """
 
 from __future__ import annotations
@@ -35,12 +35,14 @@ def parsed_tools(monkeypatch: pytest.MonkeyPatch):
     return parsed_tools
 
 
-def test_the_list_is_the_six_tools_split_as_the_renderer_treats_them(parsed_tools):
+def test_the_list_is_the_eight_tools_split_as_the_renderer_treats_them(parsed_tools):
     assert parsed_tools.VERDICT_TOOLS == {"ivy_verify", "ivy_compile", "ivy_iut_test"}
     assert parsed_tools.KV_SUMMARY_TOOLS == {
         "ivy_coverage",
         "ivy_diagnostics",
         "ivy_quality",
+        "ivy_assumptions",
+        "ivy_manifest",
     }
     assert not parsed_tools.VERDICT_TOOLS & parsed_tools.KV_SUMMARY_TOOLS
     assert parsed_tools.PARSED_TOOLS == (
@@ -85,6 +87,8 @@ def test_the_journal_writer_watches_the_list_and_keeps_no_copy(monkeypatch, pars
         "ivy_coverage",
         "ivy_diagnostics",
         "ivy_quality",
+        "ivy_assumptions",
+        "ivy_manifest",
     ],
 )
 def test_each_parsed_tool_is_watched_by_the_journal_writer(monkeypatch, parsed_tools, tool):

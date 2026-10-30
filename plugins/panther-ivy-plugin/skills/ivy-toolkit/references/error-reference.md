@@ -3,29 +3,38 @@
 Errors that span multiple tools or need non-obvious recovery strategies.
 Tool-specific errors are in tool-catalog.md per-tool entries.
 
+Each **Pattern** below shows the result dict a tool returns. The reply you read is that dict rendered as
+markdown (tool-catalog.md, "The reply header"): the outcome's status, reason and detail are the header's
+`**Outcome**`, `**Reason**` and `**Detail**` lines, a `message` is its `**Message**` line, and the
+diagnostics, the error summary and any counterexample are the body's `### Diagnostics (N)`,
+`### Error Summary` and `### Counterexample` sections.
+
 ---
 
 ## 1. Model Not Ready
 
-**Pattern:**
-```json
-{
-  "success": false,
-  "tool": "<tool_name>",
-  "message": "Model is still building (~30s remaining). Use ivy_diagnostics(mode='structural') for immediate results, or retry this tool in 30 seconds.",
-  "retry_after_seconds": 30
-}
-```
+**Pattern:** there is no single shape. No shared readiness check runs before a tool. Each tool that reads the semantic model or the requirement graph asks for it in its own handler and answers in its own way while it is not ready. The exact text is in each tool's entry in tool-catalog.md.
 
-**Tools:** ivy_diagnostics, ivy_coverage, ivy_visualize, ivy_analysis(mode="scope"), ivy_propagation (all modes), ivy_quality (any tool with `needs_model: true`)
+**Tools:**
+- `ivy_coverage` (every mode): INCOMPLETE `still_computing` with `message` `"Semantic model is currently building"`, `"Semantic model build is queued, waiting for <x>"` (`<x>` names the stored-index load, another build or the build lock) or `"Semantic model unavailable"` (not built yet); ERROR `model_not_ready` with `message` `"Semantic model unavailable"` when the build failed.
+- `ivy_coverage` (every mode, a Language Server only): the analysis window, a second INCOMPLETE `still_computing` answer that is not a refusal. A Language Server's model fills one analysed file at a time, so while some of the scope's workspace files are not analysed the reply has no `success` key, keeps its counts (read over the analysed files only), carries `analysed: {files, of}` with `files < of`, and holds one advice entry in `warnings`. `diff` compares nothing then, and its reply's `summary` reads `"Coverage not compared: N of M files in this scope are analysed"`; `stats` stores no baseline. The refusal above has `success: false`, a `message` and no counts. The stdio MCP process builds its model whole and never answers this way.
+- `ivy_diagnostics` (`mode="full"`, or `layers` including `"semantic"`; a Language Server only): a workspace file the server has not analysed yet adds a `layer_errors` entry `{ "layer": "semantic", "error": "<relative_path> is not analysed yet, so its RFC tags were not checked; retry once the server has analysed it (when the file is opened, in its background analysis, or at its next start)" }`, and the orphaned-tag check is not run for it. That text is for a file an analysis pass will still reach. For a file no pass will reach, the `error` names why instead, and its last clause is the advice: the server's analysis pass is turned off (`IVY_LSP_BULK_ANALYSIS=0`; open the file), the file lies outside the active workspace, which no analysis pass covers (open it, or start a session whose active workspace covers it), or the file failed its analysis (`parse_error` or `unreadable`; the next start fails the same way unless the file changes). The exact texts are in `ivy_diagnostics`' entry in tool-catalog.md.
+- `ivy_diagnostics` (`mode="full"`, or `layers` including `"semantic"`): the semantic layer waits up to 5 s for the model, then adds a `layer_errors` entry `{ "layer": "semantic", "error": "Model <state> (building in background; retry in 30s for full results)" }`; the other layers' diagnostics are still returned. Structural mode never needs the model.
+- `ivy_diagnostics` (`mode="full"`, or `layers` including `"coverage"`): with no requirement graph, the coverage layer adds a `layer_errors` entry `{ "layer": "coverage", "error": "Requirement graph <state>; coverage hints were not computed." }`, with `" Retry shortly."` appended while the graph is not built, queued or building, so `partial` reads true; the other layers' diagnostics are still returned.
+- `ivy_analysis(mode="scope")`: with no requirement graph, INCOMPLETE `still_computing` while the graph builds, its build is queued or it is not built yet, its message beginning `"The requirement graph is still building."`, `"The requirement graph's build is queued, waiting for <x>."` or `"The requirement graph is not built yet; its build was requested."`; ERROR `model_not_ready` when its build failed or no graph is held, its message beginning `"The requirement graph's build failed: <error>."` or `"The requirement graph is unavailable."`. A graph held with no test-scope layer is ERROR `model_not_ready`, its message beginning `"The requirement graph is unavailable (still building"`.
+- `ivy_search`: with no requirement graph, the same answers as `ivy_analysis(mode="scope")`, typed and worded the same way, with its own sentence `"No search was performed: the model corpus could not be read -- this is not an empty result."`.
+- `ivy_visualize`: `dependencies`, `state_machine` and `layers` return empty lists with `reason: "requirement_graph_not_available"`; `requirements` returns an empty `actions` list with `modelReady: false`; `summary` returns empty rows and all-zero totals with no marker at all.
+- `ivy_quality(mode="suggestions")`: an empty `suggestions` list with `context: null` and no marker at all.
 
-**Cause:** The semantic model (LSP index) is still building after server startup or after `ivy_index` is triggered. Tools that depend on the model (`needs_model: true`) short-circuit immediately rather than blocking.
+**Cause:** The semantic model is built in the background after server startup, or when a tool that reads it asks for it; nothing is built after `ivy_index` runs. The requirement graph is built from the indexed files. Until each is ready, the tools that read it answer from their own handler rather than block.
 
 **Recovery:**
-1. Use `ivy_diagnostics(mode="structural")` for immediate syntax/include diagnostics — it does not require the semantic model.
-2. Wait 30 seconds and retry the original tool.
-3. If the model never becomes ready, call `ivy_status(mode="health")` to verify the indexer state and check for errors.
-4. If `ivy_status(mode="health")` shows a stuck indexer, restart the MCP server.
+1. An INCOMPLETE `still_computing` answer means wait and retry: the model builds in the background, and its build has no fixed duration. A protocol without a usable stored index is rebuilt from its source files, which takes seconds for a small protocol and can take more than ten minutes for the largest. For `ivy_coverage`'s analysis window, follow its `warnings` entry: while the server is indexing or analysing, retry once the analysis ends; when its entry says the server analyses a file when it is opened, or at its next start, no pass is running and a retry alone changes nothing, so open the files or start a fresh session. When the server's analysis pass is turned off (`IVY_LSP_BULK_ANALYSIS=0`), the entry says so alone, whatever the server is doing: open the files. Otherwise the entry also names the files no analysis pass will reach, and why: for files outside the active workspace, which no analysis pass covers, open them, or start a session whose active workspace covers them; for files that failed their analysis, the next start fails the same way unless the file changes, so fix them, then open them. A fresh session with the same active workspace reaches neither the outside files nor, unless they change, the failed ones. The exact texts are in `ivy_coverage`'s entry in tool-catalog.md. `ivy_index` does not help there: on a Language Server's route it rebuilds the stored index and reloads none of the server's model.
+2. Use `ivy_diagnostics(mode="structural")` for immediate syntax and include diagnostics; it does not need the semantic model.
+3. An empty answer with no marker (`ivy_visualize`'s summary, `ivy_quality`'s suggestions) does not prove an empty model; retry once the requirement graph is built.
+4. A failed build's `note` says when the build is retried.
+5. If the model never becomes ready, call `ivy_status(mode="health")` to read the indexer and build state, and check for errors.
+6. If `ivy_status(mode="health")` shows a stuck indexer, restart the MCP server.
 
 ---
 
@@ -111,11 +120,14 @@ or (Ivy not importable by the server's interpreter):
 
 **Tools:** ivy_compile
 
-**Cause:** The Ivy source file contains syntax or semantic errors that prevent compilation, or `ivy.ivy_to_cpp` (the module behind `ivyc`) is not importable by the MCP server's own interpreter. `ivy_compile` always compiles in that interpreter.
+**Cause:** The Ivy source file contains syntax or semantic errors that prevent compilation (FAIL `diagnostic_error`); the host's C++ build cannot find a header the generated code includes (ERROR `environment_missing`, with diagnostics); the compile ran out of time or died without an error (INCOMPLETE `timeout` or `aborted`); library staging, copying a test's workspace layer into Ivy's include folder for the run, refused a file of the same name with different bytes or failed copying, so the compiler never ran (ERROR `staging_failed`, with no diagnostics); or `ivy.ivy_to_cpp` (the module behind `ivyc`) is not importable by the MCP server's own interpreter (ERROR `environment_missing`, with no diagnostics). `ivy_compile` always compiles in that interpreter.
 
 **Recovery:**
-1. If `ivy.ivy_to_cpp` is not importable (ERROR `environment_missing`): Ivy is not installed into the interpreter the MCP server runs in. PATH is not consulted, so an `ivyc` that works in your shell proves nothing about the server. Install Ivy into that interpreter, or start the server from the venv that has it. `ivy_verify` and `ivy_model_info` make the same check for `ivy.ivy_check` and `ivy.ivy_show`, and the `cli_tools` booleans of `ivy_status(mode="capabilities")` report all three.
-2. If compilation failed with diagnostics: read the `diagnostics` array. Each entry has `file`, `line`, and `message`. Fix errors starting from the first (errors cascade). Use `ivy_diagnostics(mode="structural")` for a faster structural pre-check before recompiling.
+1. If `ivy.ivy_to_cpp` is not importable (ERROR `environment_missing`, a `message` and no `diagnostics`): Ivy is not installed into the interpreter the MCP server runs in. PATH is not consulted, so an `ivyc` that works in your shell proves nothing about the server. Install Ivy into that interpreter, or start the server from the venv that has it. `ivy_verify` and `ivy_model_info` make the same check for `ivy.ivy_check` and `ivy.ivy_show`, and the `cli_tools` booleans of `ivy_status(mode="capabilities")` report all three.
+2. If compilation failed with diagnostics (FAIL `diagnostic_error`): read the reply's `### Diagnostics (N)` section. Each diagnostic names its `file`, `line`, `message` and `source`. Fix errors starting from the first (errors cascade). Use `ivy_diagnostics(mode="structural")` for a faster structural pre-check before recompiling.
+3. If every error diagnostic is a `cpp_compiler` error saying an included file was not found (ERROR `environment_missing`, with diagnostics): Ivy's front-end check and C++ generation passed, and this host cannot build the test binary, for example a test on the standard library's `udp_impl` on a host without `linux/if_packet.h`. Nothing in the model is wrong.
+4. If the compile timed out (INCOMPLETE `timeout`, `timed_out: true`) or died with no error diagnostic (INCOMPLETE `aborted`, the detail quoting its exit message): nothing was decided about the model. Re-run; a timeout repeats until the budget grows.
+5. If the compile folder could not be prepared (ERROR `staging_failed`: the header's `**Detail**` reads `the compile folder could not be prepared, so nothing was compiled: <cause>`, and the body's `### Error Summary` reads `staging failed: <cause>`): nothing was compiled and nothing in the model is wrong. The cause is that the server's layer folders are not built yet, that its layer folder does not link the file, or that linking failed. Recompile once the server has finished starting; if the same cause repeats, rebuild the index.
 
 ---
 
@@ -172,7 +184,7 @@ or (concurrency slot timeout):
 
 ## 8. MCP Server Unreachable
 
-**Pattern:** No JSON response at all — Claude Code reports a tool call error or connection failure at the MCP transport layer, not inside tool output.
+**Pattern:** No reply at all, so no reply header — Claude Code reports a tool call error or connection failure at the MCP transport layer, not inside tool output.
 
 Internally logged as: `[SIDECAR-ERROR] <tool_name> call failed` (warning level in server logs).
 

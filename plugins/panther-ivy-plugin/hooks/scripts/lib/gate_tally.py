@@ -1,9 +1,10 @@
 """The asymmetric 2-of-3 critic vote, and the gate-id parser.
 
 ``skills/ivy/references/parallel-dispatch.md`` specifies a four-branch
-asymmetric vote. This module holds the arithmetic and the parser; the tally
-itself is side-state (``lib.side_state.GATE_TALLY``, one list per gate,
-locked), opened by ``record/agent-dispatch.py`` on dispatch and appended to by
+asymmetric vote. This module holds the arithmetic and the parsers; the tally
+itself is side-state (``lib.side_state.GATE_TALLY``, one locked value per gate:
+the dispatch row the fan-out answers, or why none was bound, beside the
+entries), opened by ``record/agent-dispatch.py`` on dispatch and appended to by
 ``record/return-shape.py --event PostToolUse`` on each critic's return. That
 event carries the dispatch's ``description``, so each return names its own
 gate (ticket 27, R2); until 2026-09-23 the count ran on SubagentStop, which
@@ -25,6 +26,7 @@ visible instead of silent.
 from __future__ import annotations
 
 import re
+from typing import Any, Mapping, NamedTuple, Sequence
 
 from lib.workflow_state.owed_gates import DEFERRED_GATES
 
@@ -37,6 +39,118 @@ VERDICTS = ("SOUND", "UNSOUND", "ABSTAIN")
 # ``tally`` so the record shows what happened; counted as ABSTAIN by the vote.
 UNREADABLE = "UNREADABLE"
 _EXPECTED_CRITICS = 3
+
+#: The gates whose fan-out settles a specification or verification question,
+#: and so writes a determination. The others settle plan, knowledge and triage
+#: questions, which are routing.
+GATE_NAMES = {
+    "g1": "exploration",
+    "g2": "modeling",
+    "g3": "test-spec",
+    "g4": "verification",
+    "g5": "trace-analysis",
+}
+DETERMINATION_GATES = frozenset(GATE_NAMES)
+
+#: What a determination's rationale says for a majority critic that gave no reason.
+NOT_GIVEN = "not given"
+
+# A verdict line: the token in either accepted form, then optionally
+# ``(#NN, "<reason>", "<scope>")``, the scope absent from the knowledge critic's
+# per-batch verdict. A quoted field may hold an escaped quote.
+_QUOTED = r'"((?:[^"\\]|\\.)*)"'
+_VERDICT_LINE_RE = re.compile(
+    r"\bVERDICT(?:_|:\s*)(SOUND|UNSOUND|ABSTAIN)\b"
+    rf"(?:\(\s*(#[0-9A-Za-z]+)\s*,\s*{_QUOTED}\s*(?:,\s*{_QUOTED}\s*)?\))?"
+)
+_ESCAPE_RE = re.compile(r"\\(.)")
+
+
+class VerdictLine(NamedTuple):
+    """What one critic's verdict line says.
+
+    Attributes:
+        verdict: SOUND, UNSOUND or ABSTAIN.
+        pattern: The catalog pattern, ``#NN``, or None when the line names none.
+        reason: The critic's reason, in its own words, or None.
+        scope: The ``file:line`` (or other scope) it cites, or None.
+    """
+
+    verdict: str
+    pattern: str | None
+    reason: str | None
+    scope: str | None
+
+
+class Finding(NamedTuple):
+    """One distinct finding an UNSOUND reply cites: a pattern at a place."""
+
+    pattern: str
+    scope: str
+    reason: str
+
+
+def _unescape(value: str | None) -> str | None:
+    return None if value is None else _ESCAPE_RE.sub(r"\1", value)
+
+
+def parse_verdict_line(line: str | None) -> VerdictLine | None:
+    """Read the verdict, pattern, reason and scope a critic's verdict line gives.
+
+    Args:
+        line: The line of the reply that carries the ``VERDICT`` token.
+
+    Returns:
+        The fields, each None that the line does not give, or None when the
+        line carries no verdict token.
+    """
+    if not line:
+        return None
+    match = _VERDICT_LINE_RE.search(line)
+    if not match:
+        return None
+    verdict, pattern, reason, scope = match.groups()
+    return VerdictLine(verdict, pattern, _unescape(reason), _unescape(scope))
+
+
+def verdicts_of(entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The tally's verdict values, in return order, as the vote reads them."""
+    return [entry["verdict"] for entry in entries]
+
+
+def majority_reasons(entries: Sequence[Mapping[str, Any]], outcome: str) -> list[str]:
+    """The reasons of the critics who voted *outcome*, in their own words.
+
+    A critic that voted it and gave no reason reads :data:`NOT_GIVEN`. An
+    ``UNREADABLE`` reply voted ABSTAIN, as the vote counts it.
+    """
+    reasons: list[str] = []
+    for entry in entries:
+        if _as_votes([entry["verdict"]])[0] != outcome:
+            continue
+        parsed = parse_verdict_line(entry.get("line"))
+        reasons.append(parsed.reason if parsed and parsed.reason else NOT_GIVEN)
+    return reasons
+
+
+def distinct_findings(entries: Sequence[Mapping[str, Any]]) -> list[Finding]:
+    """Each distinct ``#NN`` at ``file:line`` the UNSOUND replies cite.
+
+    Distinct exactly as parsed, in the order first cited, with the first
+    citing reply's reason. An UNSOUND reply that names no pattern or no scope
+    cites no finding.
+    """
+    seen: dict[tuple[str, str], Finding] = {}
+    for entry in entries:
+        if entry["verdict"] != "UNSOUND":
+            continue
+        parsed = parse_verdict_line(entry.get("line"))
+        if parsed is None or not parsed.pattern or not parsed.scope:
+            continue
+        key = (parsed.pattern, parsed.scope)
+        if key not in seen:
+            seen[key] = Finding(parsed.pattern, parsed.scope, parsed.reason or NOT_GIVEN)
+    return list(seen.values())
 
 
 def _as_votes(verdicts: list[str]) -> list[str]:
@@ -59,6 +173,78 @@ def gate_from_description(description: str) -> str | None:
         return None
     match = _GATE_RE.search(description)
     return f"g{match.group(1).lower()}" if match else None
+
+
+# "G4 critic 2 (dispatch 3f9a1c2b7d4e)": the ``event_id`` of the
+# ``gate_dispatched`` row the fan-out answers. Twelve hex digits hold no
+# ``G<digit>``, so the id is never read as a gate.
+_DISPATCH_ID_RE = re.compile(r"\bdispatch ([0-9a-f]{12})\b")
+
+#: The gates whose fan-out answers a ``gate_dispatched`` row written before it
+#: opens, and so binds its tally to that row: every gate the orchestrator
+#: drains, and G6. The row of G0, G7 and G8 is written by the opener itself,
+#: and those tallies file by the session's flag.
+BINDABLE_GATES = DEFERRED_GATES | {"g6"}
+
+
+def dispatch_id_from_description(description: str) -> str | None:
+    """Extract the dispatch row's ``event_id`` from an Agent dispatch's ``description``.
+
+    Args:
+        description: The ``Agent(description=...)`` value, e.g.
+            ``"G4 critic 2 (dispatch 3f9a1c2b7d4e)"``.
+
+    Returns:
+        The twelve-hex ``event_id``, or None when the description names none.
+    """
+    match = _DISPATCH_ID_RE.search(description or "")
+    return match.group(1) if match else None
+
+
+def opened_tally(dispatch: Mapping[str, Any] | None, unbound: str | None) -> dict[str, Any]:
+    """A gate's tally as it opens: the bound dispatch row, or why none, and no entries.
+
+    Args:
+        dispatch: The dispatch row the fan-out answers, as
+            ``lib.workflow_state.owed_gates.bind_dispatch`` returns it, or None.
+        unbound: Why nothing was bound, or None when a row was bound or the
+            gate binds none.
+
+    Returns:
+        The value the ``GATE_TALLY`` slot keeps for the gate.
+    """
+    return {"dispatch": dict(dispatch) if dispatch else None, "unbound": unbound, "entries": []}
+
+
+def tally_entries(value: Any) -> list[Any]:
+    """A tally's entries, from its object or from a list kept in the old shape."""
+    if isinstance(value, dict):
+        return list(value.get("entries") or [])
+    return list(value) if isinstance(value, list) else []
+
+
+def tally_dispatch(value: Any) -> tuple[dict[str, Any] | None, str | None]:
+    """The dispatch row a tally is bound to, and why none when it is not.
+
+    Args:
+        value: The ``GATE_TALLY`` value for one gate, or None.
+
+    Returns:
+        ``(dispatch, unbound)``. A list kept in the old shape is bound to nothing.
+    """
+    if isinstance(value, dict):
+        dispatch = value.get("dispatch")
+        return (dispatch if isinstance(dispatch, dict) else None), value.get("unbound")
+    if isinstance(value, list):
+        return None, "the tally was opened before tallies kept their dispatch row"
+    return None, None
+
+
+def with_entries(value: Any, entries: list[Any]) -> Any:
+    """The tally *value* with its entries replaced, in the shape it already has."""
+    if isinstance(value, dict):
+        return {**value, "entries": entries}
+    return entries
 
 
 #: The next step after a deferred gate's vote that is not SOUND. Whether the

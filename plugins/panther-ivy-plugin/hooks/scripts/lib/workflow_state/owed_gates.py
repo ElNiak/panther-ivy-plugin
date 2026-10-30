@@ -35,6 +35,16 @@ this session's dispatch can be held for it, and any newer verdict releases it,
 whoever wrote that verdict. It has no freshness window: an unanswered question
 stays unanswered however old it is.
 
+**A gate whose UNSOUND opened GAP tickets cannot run again while one stands**
+(`gap_blocked_gates`). The gate tally writer opens one work ticket per finding
+an UNSOUND vote cites; until each is closed or the user has deferred it, a
+critic dispatched for that gate is refused, so a re-run cannot vote SOUND over
+a finding nobody settled. The specialists are not refused by the tickets: the
+user's "fix" still sends the repairer. Every such ticket in the home counts,
+whichever session's fan-out opened it, and the gate is read from the ticket
+file itself (its copy of the verdict's payload) rather than from the journal,
+because a journal row is rotated into the archive while a ticket stays open.
+
 Deliberately NOT handled here:
 
 - **G0 and G6** — they have their own branches in the orchestrator's Phase 1.5.
@@ -49,7 +59,11 @@ Deliberately NOT handled here:
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from lib.workflow_state.held_claims import load_ticket, ticket_names
 
 # The gates whose dispatch defers to the orchestrator boundary. Each is recorded
 # by a hook: g0b/g2/g3/g5 by `posttooluse/gates/`, g4 by `record/workflow-error.py`,
@@ -57,6 +71,15 @@ from datetime import datetime, timedelta, timezone
 # (hook-review ticket 33; until then the orchestrator was told to write G1's
 # record itself and never once did).
 DEFERRED_GATES = frozenset({"g0b", "g1", "g2", "g3", "g4", "g5"})
+
+#: The gates whose UNSOUND vote opens GAP tickets: the ones whose vote the gate
+#: tally writer records (``lib.gate_tally.DETERMINATION_GATES``, which imports
+#: this module and so cannot be imported here; a test holds the two equal).
+#: G0b judges a plan's first action and writes no record.
+GAP_GATES = DEFERRED_GATES - {"g0b"}
+
+#: The ``opened_by`` of a ticket the gate tally writer opened.
+_GAP_OPENER = "gate_tally_writer"
 
 # Matches `is_workflow_stale` and gate_handlers._G0B_STALE_HOURS. An owed gate
 # older than this describes an artifact the session has almost certainly moved
@@ -110,6 +133,7 @@ def owed_gates(
     now: datetime | None = None,
     window_hours: int | None = OWED_WINDOW_HOURS,
     session_id: str | None = None,
+    gates: frozenset[str] = DEFERRED_GATES,
 ) -> list[dict]:
     """Gates with an unpaired, still-fresh `gate_dispatched` owed to THIS session.
 
@@ -132,6 +156,8 @@ def owed_gates(
             fan-out is recoverable on the next turn while a verdict rendered
             about a peer's artifact is not. Pass None to drain regardless of who
             recorded it; that is for offline inspection, never for dispatch.
+        gates: The gates to read. The drain reads the deferred gates; binding
+            a G6 fan-out to its dispatch row reads G6 alone.
 
     Returns:
         One dict per owed gate — ``{"gate", "ts", "artifact", "event_id"}`` —
@@ -147,7 +173,7 @@ def owed_gates(
     now = now or datetime.now(timezone.utc)
     cutoff = None if window_hours is None else now - timedelta(hours=window_hours)
 
-    newest_dispatch, newest_verdict = _newest_rows(entries, session_id)
+    newest_dispatch, newest_verdict = _newest_rows(entries, session_id, gates)
 
     owed = []
     for gate, record in newest_dispatch.items():
@@ -215,7 +241,182 @@ def held_gates(entries, session_id: str | None = None) -> list[dict]:
     return [{k: v for k, v in r.items() if k != "_ts"} for r in held]
 
 
-def _newest_rows(entries, session_id: str | None) -> tuple[dict, dict]:
+def bind_dispatch(
+    gate: str,
+    session_id: str | None,
+    event_id: str | None = None,
+    *,
+    now: datetime | None = None,
+) -> dict | str:
+    """The ``gate_dispatched`` row a critic fan-out answers, found across every home.
+
+    A gate tally files in the home of the dispatch it answers, not in the home
+    of whatever flag is live when the vote closes: the orchestrator drains a
+    gate when its specialist returns, after that specialist cleared its flag.
+
+    By id first: the row whose ``event_id`` the critics' ``description`` names,
+    in any home. It binds only when this session wrote it and it is a dispatch
+    of *gate*; an id no home holds binds nothing, and never falls back to the
+    search. With no id, every home is searched for this session's unpaired,
+    still-owed dispatch of *gate* (:func:`owed_gates`, with its window), and the
+    row binds only when exactly one home holds one.
+
+    Args:
+        gate: The fan-out's gate, such as ``"g4"``.
+        session_id: The dispatching session, the payload's.
+        event_id: The dispatch row's id the description names, or None.
+        now: Reference time for the search's window; defaults to now.
+
+    Returns:
+        ``{home, event_id, workflow, phase, artifact, preserved_output}``,
+        ``home`` being the home's label (a protocol, or ``plugin``) and
+        ``workflow`` and ``phase`` the row's envelope; or a sentence saying why
+        nothing was bound.
+    """
+    from lib.workflow_state.context import (
+        _find_protocol_testing_root,
+        _homes,
+        home_label,
+    )
+    from lib.workflow_state.schema import JournalUnreadableError, load_entries
+
+    if not session_id:
+        return "the hook input names no session"
+    root = _find_protocol_testing_root()[0]
+    if root is None:
+        return "no protocol-testing/ under the workspace root"
+    journals: list[tuple[str, list]] = []
+    unreadable: list[str] = []
+    for home in _homes(root):
+        path = Path(home) / ".panther-ivy" / "workflow-journal.yaml"
+        if not path.is_file():
+            continue
+        try:
+            journals.append((home, load_entries(path)))
+        except JournalUnreadableError:
+            unreadable.append(home_label(home))
+
+    if event_id:
+        for home, entries in journals:
+            for entry in entries:
+                if not isinstance(entry, dict) or entry.get("event_id") != event_id:
+                    continue
+                if entry.get("type") != "gate_dispatched":
+                    return f"dispatch {event_id} names a {entry.get('type')} row"
+                if entry.get("session_id") != session_id:
+                    return f"dispatch {event_id} is another session's row"
+                named = (entry.get("payload") or {}).get("gate")
+                if named != gate:
+                    return f"dispatch {event_id} is a {named} row, not {gate}"
+                return _binding(home_label(home), entry)
+        unread = f" (unreadable: {', '.join(unreadable)})" if unreadable else ""
+        return f"no home holds dispatch {event_id}{unread}"
+
+    if unreadable:
+        return f"the journal of {', '.join(unreadable)} could not be read"
+    found = []
+    for home, entries in journals:
+        owed = owed_gates(
+            entries, now=now, session_id=session_id, gates=frozenset({gate})
+        )
+        if owed:
+            found.append((home, owed[-1]["event_id"], entries))
+    if not found:
+        return (
+            f"no home holds an unpaired {gate} dispatch of this session from the "
+            f"last {OWED_WINDOW_HOURS} h"
+        )
+    if len(found) > 1:
+        names = ", ".join(home_label(home) for home, _, _ in found)
+        return f"{len(found)} homes hold an unpaired {gate} dispatch of this session ({names})"
+    home, found_id, entries = found[0]
+    row = next(
+        e for e in entries if isinstance(e, dict) and e.get("event_id") == found_id
+    )
+    return _binding(home_label(home), row)
+
+
+def _binding(home: str, row: dict) -> dict:
+    """What a tally keeps of the dispatch row it is bound to."""
+    payload = row.get("payload") or {}
+    return {
+        "home": home,
+        "event_id": row.get("event_id"),
+        "workflow": row.get("workflow"),
+        "phase": row.get("phase"),
+        "artifact": payload.get("artifact"),
+        "preserved_output": payload.get("preserved_output"),
+    }
+
+
+@dataclass
+class GapTickets:
+    """The GAP tickets that stand in one home, by the gate each blocks.
+
+    Attributes:
+        by_gate: Each gate with an open, undeferred GAP ticket, mapped to those
+            tickets' ids, in the order of their file names (an id is its file's
+            stem, so the ids come sorted).
+        unreadable: Ticket file names that did not parse into a mapping; they
+            block nothing, since no gate can be read from them.
+        unattributed: Open, undeferred tickets the gate tally writer opened
+            whose copied verdict names no gate it opens tickets for; they block
+            nothing, since the gate is never guessed from a ticket's text.
+    """
+
+    by_gate: dict[str, list[str]] = field(default_factory=dict)
+    unreadable: list[str] = field(default_factory=list)
+    unattributed: list[str] = field(default_factory=list)
+
+
+def _gap_gate(ticket: dict) -> str | None:
+    """The gate named by the verdict a GAP ticket copied when it was opened."""
+    for cite in ticket.get("opened_citations") or []:
+        if isinstance(cite, dict) and cite.get("kind") == "journal_row":
+            gate = (cite.get("payload_copy") or {}).get("gate")
+            if isinstance(gate, str) and gate in GAP_GATES:
+                return gate
+    return None
+
+
+def gap_blocked_gates(protocol_dir: str | Path) -> GapTickets:
+    """The gates of one home that may not run again until their GAP tickets clear.
+
+    A GAP ticket is a ``work`` ticket the gate tally writer opened for a finding
+    an UNSOUND vote cited. It blocks its gate's next run while it has no
+    ``close`` and no ``deferral``; only the user defers. Every such ticket in
+    the home counts, whichever session's fan-out opened it.
+
+    Args:
+        protocol_dir: The home's directory, as ``WorkflowContext.protocol_dir``
+            gives it.
+
+    Returns:
+        What the home's ticket files say. A home with no tickets directory
+        blocks nothing.
+    """
+    found = GapTickets()
+    for name in ticket_names(protocol_dir):
+        ticket = load_ticket(protocol_dir, name)
+        if ticket is None:
+            found.unreadable.append(name)
+            continue
+        if ticket.get("kind") != "work" or ticket.get("opened_by") != _GAP_OPENER:
+            continue
+        if ticket.get("close") or ticket.get("deferral"):
+            continue
+        tid = str(ticket.get("id") or name[: -len(".yaml")])
+        gate = _gap_gate(ticket)
+        if gate is None:
+            found.unattributed.append(tid)
+        else:
+            found.by_gate.setdefault(gate, []).append(tid)
+    return found
+
+
+def _newest_rows(
+    entries, session_id: str | None, gates: frozenset[str] = DEFERRED_GATES
+) -> tuple[dict, dict]:
     """Each deferred gate's newest dispatch owed to ``session_id``, and its newest verdict.
 
     The one walk of the journal that both :func:`owed_gates` and
@@ -224,12 +425,13 @@ def _newest_rows(entries, session_id: str | None) -> tuple[dict, dict]:
     Args:
         entries: Journal entries, oldest first.
         session_id: The dispatching session to keep, or None for every session.
+        gates: The gates to read; the deferred gates unless a caller names others.
 
     Returns:
         ``(newest_dispatch, newest_verdict)``, each keyed by gate id. A dispatch
         record carries ``gate``, ``ts``, ``artifact``, ``observed_action``,
-        ``event_id`` and the parsed ``_ts``; a verdict record carries ``ts``,
-        ``event_id``, ``payload`` and ``_ts``.
+        ``preserved_output``, ``event_id`` and the parsed ``_ts``; a verdict
+        record carries ``ts``, ``event_id``, ``payload`` and ``_ts``.
     """
     newest_dispatch: dict[str, dict] = {}
     newest_verdict: dict[str, dict] = {}
@@ -241,7 +443,7 @@ def _newest_rows(entries, session_id: str | None) -> tuple[dict, dict]:
         if not isinstance(payload, dict):
             continue
         gate = payload.get("gate")
-        if not isinstance(gate, str) or gate not in DEFERRED_GATES:
+        if not isinstance(gate, str) or gate not in gates:
             continue
         ts = _parse(entry.get("ts"))
         if ts is None:
@@ -267,6 +469,8 @@ def _newest_rows(entries, session_id: str | None) -> tuple[dict, dict]:
                     # file, with the action beside it in `observed_action`.
                     "artifact": payload.get("artifact"),
                     "observed_action": payload.get("observed_action"),
+                    # G4 and G5: the judged run's pointer, or why it was not kept.
+                    "preserved_output": payload.get("preserved_output"),
                     "event_id": entry.get("event_id"),
                     "_ts": ts,
                 }

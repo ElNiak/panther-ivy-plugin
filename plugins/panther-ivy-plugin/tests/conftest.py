@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -94,8 +93,6 @@ def run_hook():
 
 POSTTOOLUSE_FIXTURES = PLUGIN_ROOT / "tests" / "fixtures" / "posttooluse"
 
-_JSON_FENCE_RE = re.compile(r"```json\n(?P<body>.*?)\n```", re.DOTALL)
-
 # Byte-for-byte the trailer `ivy_lsp/mcp/tools/__init__.py::_truncate_if_needed`
 # appends. It is pinned against the real function by
 # `tests/test_rendered_result_roundtrip.py`, which drives the server's own
@@ -107,15 +104,17 @@ _TRUNCATION_TRAILER = (
 
 
 class PostToolUseSeeds:
-    """Build PostToolUse hook stdin out of the frozen ivy-lsp renders.
+    """Build PostToolUse hook stdin out of the frozen ivy-lsp replies.
 
     Every ivy-tools seed in this suite is derived from a file under
     ``tests/fixtures/posttooluse/`` rather than hand-typed, because the
-    markdown a hook receives is the server's output and a typed
-    approximation of it proves nothing (the whole B3 defect was consumers
-    written against an imagined shape). Mutating variants — a FAIL render,
-    a truncated fence, a fence with a key removed — are produced by editing
-    a fixture's own text.
+    reply a hook receives is the server's output and a typed approximation
+    of it proves nothing (the whole B3 defect was consumers written against
+    an imagined shape). Each fixture holds the reply the engine rendered for
+    its ``_result`` dict.
+    Mutating variants -- a key removed, a truncated body -- rebuild the
+    reply header from the edited dict with the vendored writer, the one the
+    engine uses, and keep the fixture's body.
     """
 
     def payload(self, name: str) -> dict:
@@ -126,121 +125,102 @@ class PostToolUseSeeds:
 
         Returns:
             The parsed transcript JSON, including ``tool_name`` (the FULL
-            MCP name) and ``tool_response``, whose shape varies by fixture:
-            a bare JSON string for one cut from a captured wire payload, a
-            content-block list for the older ones frozen from the server's
-            rendered markdown. Pass it to a hook verbatim -- resolving the
-            difference is ``unwrap_tool_response``'s job, not the caller's.
+            MCP name) and ``tool_response``, the reply as one text block.
+            Pass it to a hook verbatim.
         """
         path = POSTTOOLUSE_FIXTURES / f"{name}.transcript.json"
         return json.loads(path.read_text(encoding="utf-8"))
 
     def text(self, name: str) -> str:
-        """Return the server's rendered markdown for a fixture.
+        """Return the server's reply for a fixture: its header, then its body."""
+        return self.payload(name)["tool_response"][0]["text"]
 
-        The older fixtures store that markdown as the content-block list the
-        runtime was believed to deliver, so it is the whole ``tool_response``.
-        A fixture cut from a real capture stores the wire string there instead
-        and keeps the text block the same response carried in
-        ``_rendered_markdown``, so both shapes of one result stay together.
+    def result(self, name: str, **changes) -> dict:
+        """Return the result dict a fixture's reply was rendered from, edited.
+
+        Args:
+            name: Fixture stem.
+            **changes: Keys to set. A value of ``None`` deletes the key
+                instead of setting it to null.
         """
-        payload = self.payload(name)
-        response = payload["tool_response"]
-        if isinstance(response, list):
-            return response[0]["text"]
-        rendered = payload.get("_rendered_markdown")
-        assert rendered is not None, f"fixture {name} carries no rendered markdown"
-        return rendered
-
-    def blocks(self, text: str) -> list:
-        """Wrap rendered markdown the way the MCP runtime delivers it."""
-        return [{"type": "text", "text": text}]
-
-    def _edited_body(self, name: str, changes: dict):
-        """Decode a fixture's JSON fence and apply ``changes`` to the body.
-
-        Returns:
-            ``(text, match, body)`` so a caller can re-encode the body either
-            back into the fence or on its own.
-
-        Raises:
-            AssertionError: If the fixture carries no ```` ```json ```` fence.
-        """
-        text = self.text(name)
-        match = _JSON_FENCE_RE.search(text)
-        assert match is not None, f"fixture {name} carries no json fence"
-        body = json.loads(match.group("body"))
+        result = dict(self.payload(name)["_result"])
         for key, value in changes.items():
             if value is None:
-                body.pop(key, None)
+                result.pop(key, None)
             else:
-                body[key] = value
-        return text, match, body
+                result[key] = value
+        return result
 
-    def fence(self, name: str, **changes) -> str:
-        """Return a fixture's text with its JSON fence body edited.
+    def blocks(self, text: str) -> list:
+        """Wrap a reply the way the MCP runtime delivers it."""
+        return [{"type": "text", "text": text}]
 
-        Args:
-            name: Fixture stem.
-            **changes: Keys to set on the decoded fence body. A value of
-                ``None`` deletes the key instead of setting it to null.
-
-        Returns:
-            The fixture's markdown with the re-encoded fence substituted.
-        """
-        text, match, body = self._edited_body(name, changes)
-        return text.replace(match.group("body"), json.dumps(body, indent=2))
-
-    def wire(self, name: str, **changes) -> str:
-        """Return a fixture's fence body as the bare JSON string the wire carries.
-
-        ivy-lsp attaches every dict result as ``structuredContent``, and
-        Claude Code hands hooks ``JSON.stringify`` of that dict while dropping
-        the text blocks, so an ivy-tools hook receives this string and never
-        the fenced markdown :meth:`fence` builds. Captured 2026-09-07 in
-        session ``f2102acf``; see the provenance note on
-        ``fixtures/posttooluse/ivy_verify_error_structured.transcript.json``.
+    def reply(self, name: str, **changes) -> str:
+        """Return a fixture's reply with its header rebuilt from the edited dict.
 
         Args:
             name: Fixture stem.
-            **changes: Keys to set on the decoded body. ``None`` deletes a key.
+            **changes: Keys to set on the fixture's ``_result``. ``None``
+                deletes a key.
 
         Returns:
-            The edited body as one JSON object, with no fence markers.
+            The header the engine writes for the edited dict, then the
+            fixture's own body.
         """
-        _, _, body = self._edited_body(name, changes)
-        return json.dumps(body)
+        from tests._reply import reply_text
+
+        body = self.text(name).split("\n\n", 1)[1]
+        return reply_text(self.result(name, **changes), body)
 
     def truncate(self, text: str, at: int) -> str:
-        """Cut ``text`` at ``at`` chars and append the server's own trailer."""
-        return text[:at] + _TRUNCATION_TRAILER.format(at=at)
+        """Cut a reply's body at ``at`` chars and append the server's own trailer.
+
+        The server cuts the body only (``_truncate_if_needed`` runs before the
+        reply header is put on), so the header stays whole.
+        """
+        header, body = text.split("\n\n", 1)
+        return header + "\n\n" + body[:at] + _TRUNCATION_TRAILER.format(at=at)
 
     def timeout_render(self, message: str, tool: str) -> str:
-        """Return what ``format_error`` renders for a dict with ``timeout: True``.
+        """Return the reply ``_error_result`` sends for a call that timed out.
 
-        Two lines, because ivy-lsp has two timeout paths and only one of them
-        says so in the message: the call timeout reads "Tool timed out after
-        Ns", while the queue timeout reads "Tool queued too long ..." and is
-        identifiable only by the appended note. Both shapes are pinned against
-        the real ``format_error`` by
+        The header reads INCOMPLETE ``timeout``, and the body is
+        ``format_error``'s two lines, because ivy-lsp has two timeout paths and
+        only one of them says so in the message: the call timeout reads "Tool
+        timed out after Ns", while the queue timeout reads "Tool queued too
+        long ..." and is identifiable only by the appended note. Both shapes
+        are pinned against the real ``format_error`` by
         ``test_both_ivy_lsp_timeout_paths_render_the_note_line`` in
         ``tests/test_rendered_result_roundtrip.py``.
         """
-        return f"**Error** -- {message}\n\nTool `{tool}` exceeded its timeout limit."
+        from tests._reply import reply_text  # puts hooks/scripts on sys.path
 
-    def error_render(self, message: str = "Unknown error") -> str:
-        """Return what ``format_error`` renders — the shape every failure takes.
+        from lib.outcome_contract import INCOMPLETE, make
 
-        No fixture can be cut for this one: ``_format_result`` short-circuits
-        a falsy ``success`` to ``format_error`` *instead of* the per-tool
-        formatter, so the text has no heading to key a fixture on. The exact
-        string is pinned against the real function by two cases in
-        ``tests/test_rendered_result_roundtrip.py`` --
-        ``test_format_error_has_no_heading_and_yields_the_message``, and
-        ``test_a_failing_run_reaches_the_hook_as_format_error_not_as_its_own_formatter``
-        which asserts the default message is literally ``Unknown error``.
+        result = {
+            "success": False,
+            "tool": tool,
+            "message": message,
+            "timeout": True,
+            "outcome": make(tool, INCOMPLETE, reason="timeout", detail=message, partial=True),
+        }
+        body = f"**Error** -- {message}\n\nTool `{tool}` exceeded its timeout limit."
+        return reply_text(result, body)
+
+    def error_render(self, message: str = "Unknown error", tool: str = "ivy_verify") -> str:
+        """Return the reply for an error envelope: a falsy ``success`` with a message.
+
+        ``_format_result`` routes such a result to ``format_error`` instead of
+        the per-tool formatter, and ``safe_tool`` derives its outcome, ERROR
+        ``internal_error`` with the message as the detail. The body is pinned
+        against the real function by
+        ``test_format_error_has_no_heading_and_yields_the_message`` in
+        ``tests/test_rendered_result_roundtrip.py``.
         """
-        return f"**Error** -- {message}"
+        from tests._reply import reply_text
+
+        result = {"success": False, "message": message}
+        return reply_text(result, f"**Error** -- {message}", tool=tool)
 
 
 @pytest.fixture
@@ -374,7 +354,8 @@ def _reset_engine_config():
     -- the redirects above among it -- answering for every later test in the worker. Clear it
     around every test. Only a loaded module holds a cache, so the module is looked up on each
     side and never imported: the first test to load the engine finds it absent at setup and still
-    has its cache cleared at teardown.
+    has its cache cleared at teardown. Being autouse here, this runs before a test's own fixtures,
+    so a configuration one of them builds is cleared by ``pytest_runtest_call`` below instead.
     """
     import sys as _sys
 
@@ -385,6 +366,29 @@ def _reset_engine_config():
     engine_config = _sys.modules.get("ivy_lsp.infra.config")
     if engine_config is not None:
         engine_config.reset_config()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item):
+    """Clear the engine's configuration after every fixture and before each test body.
+
+    A fixture can build the engine's configuration while it is set up: any engine call it
+    makes that reaches ``get_config()`` builds it from the environment of that moment, and
+    ``_reset_engine_config`` has already run. Cleared here, the configuration a test body
+    reads is built from the environment its fixtures left, with whatever the body changed
+    before its first engine call. As in that fixture, the module is looked up and never
+    imported.
+
+    Args:
+        item: The test whose body is about to run.
+
+    Returns:
+        The result of the test's call, unchanged.
+    """
+    engine_config = sys.modules.get("ivy_lsp.infra.config")
+    if engine_config is not None:
+        engine_config.reset_config()
+    return (yield)
 
 
 @pytest.fixture(autouse=True)

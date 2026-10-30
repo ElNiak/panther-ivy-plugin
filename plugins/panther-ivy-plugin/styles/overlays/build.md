@@ -10,7 +10,7 @@ and ordered lists for dependency chains.
 
 ## Mandatory sections
 
-- **Layer progress** -- a table from `.panther-ivy/build-state.yaml`, one row per layer with its status.
+- **Layer progress** -- a table with one row per work ticket of the build effort that `.panther-ivy/build-state.yaml` names: the file it plans, and open, claimed, or closed with its close word.
 - **Current layer** -- what it does, what it depends on, and what depends on it.
 - **Gate verdict** -- when a G1 (blueprint), G2 (layer write) or G3 (test spec) gate reported this
   turn, after Current layer: gate, verdict and vote on one line; each cited pattern as a numbered

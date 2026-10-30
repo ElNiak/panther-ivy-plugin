@@ -25,9 +25,7 @@ from lib.workflow_state.active import (
     clear_active_workflow,
     get_active_workflow,
     is_workflow_stale,
-    set_active_workflow,
     stamp_workflow_session,
-    update_workflow_phase,
     validate_active_workflow,
 )
 from lib.workflow_state.journal import (
@@ -49,7 +47,6 @@ from lib.workflow_state.scaffold import (
     ScaffoldStateParseError,
     get_scaffold_state,
     get_scaffold_state_safe,
-    set_scaffold_state,
 )
 from lib.workflow_state.schema import JournalParserMissingError
 
@@ -73,9 +70,7 @@ __all__ = [
     "clear_active_workflow",
     "get_active_workflow",
     "is_workflow_stale",
-    "set_active_workflow",
     "stamp_workflow_session",
-    "update_workflow_phase",
     "validate_active_workflow",
     # journal
     "append_journal_event",
@@ -96,7 +91,6 @@ __all__ = [
     "ScaffoldStateParseError",
     "get_scaffold_state",
     "get_scaffold_state_safe",
-    "set_scaffold_state",
     # schema
     "JournalParserMissingError",
 ]

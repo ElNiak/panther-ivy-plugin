@@ -10,6 +10,7 @@ can do either -- so these cases pin that the arithmetic is right, that the resul
 is journalled, and above all that an ambiguous attribution produces nothing.
 """
 
+import hashlib
 import importlib
 import json
 import os
@@ -19,6 +20,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+
+from tests._active_workflow import seed_active_workflow
 
 pytestmark = pytest.mark.unit
 
@@ -54,6 +57,7 @@ def sandbox(tmp_path, monkeypatch):
     import tempfile
 
     monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     return tmp_path
 
@@ -66,15 +70,40 @@ def _open(gate: str, payload: dict):
     """Open a gate's tally exactly the way ``record/agent-dispatch.py`` does.
 
     The storage moved to ``lib.side_state.GATE_TALLY``, so there is no
-    ``open_gate`` to call any more: opening IS the empty-list update, and
-    writing it out here rather than wrapping it keeps the test honest about
-    what the hook does.
+    ``open_gate`` to call any more: opening IS the slot's update, and writing
+    it out here rather than wrapping it keeps the test honest about what the
+    hook does. A gate that binds is bound to this session's one unpaired
+    dispatch row, found by the search (the description names no id here).
     """
+    from lib.gate_tally import BINDABLE_GATES, opened_tally
+    from lib.side_state import GATE_TALLY, side_state
+    from lib.workflow_state.owed_gates import bind_dispatch
+
+    opening = opened_tally(None, None)
+    if gate in BINDABLE_GATES:
+        bound = bind_dispatch(gate, payload.get("session_id"))
+        opening = opened_tally(bound, None) if isinstance(bound, dict) else opened_tally(None, bound)
+    return side_state(payload).update(
+        GATE_TALLY, lambda v: opening if v is None else v, key=gate
+    )
+
+
+def _dispatched(protocol_dir, gate, artifact=None, **extra):
+    """This session's ``gate_dispatched`` row for *gate*, which a tally binds to."""
+    ws = importlib.import_module("lib.workflow_state")
+    payload = {"gate": gate, "trigger": "test", "artifact": artifact, **extra}
+    assert ws.append_journal_event(
+        str(protocol_dir), "gate_dispatched", payload, "refine", "1",
+        session_id="s-e2e",
+    )
+
+
+def _tally_entries(gate):
+    """The entries of this session's open tally for *gate*."""
+    from lib.gate_tally import tally_entries
     from lib.side_state import GATE_TALLY, side_state
 
-    return side_state(payload).update(
-        GATE_TALLY, lambda v: [] if v is None else v, key=gate
-    )
+    return tally_entries(side_state({"session_id": "s-e2e"}).read(GATE_TALLY, gate))
 
 
 class TestGateFromDescription:
@@ -202,7 +231,7 @@ def _seed_workflow(tmp_path, session_id="s-e2e"):
     protocol_dir = tmp_path / "protocol-testing"
     protocol_dir.mkdir(exist_ok=True)
     ws = importlib.import_module("lib.workflow_state")
-    ws.set_active_workflow(str(protocol_dir), "refine", "compile")
+    seed_active_workflow(str(protocol_dir), "refine", "compile")
     # The payloads say "s-e2e": a writer files by the flag its session owns
     # (journal map ticket 16), so the flag is stamped with it.
     ws.stamp_workflow_session(str(protocol_dir), session_id)
@@ -309,6 +338,7 @@ class TestEndToEndThroughTheHook:
         the count moved.
         """
         protocol_dir = _seed_workflow(sandbox)
+        _dispatched(protocol_dir, "g6")
         _open("g6", {"session_id": "s-e2e"})
         for text in ('VERDICT_ABSTAIN(#01, "thin", "batch")',) * 2:
             self._run(sandbox, _agent_result(text), description="G6 knowledge critic")
@@ -386,6 +416,7 @@ class TestEndToEndThroughTheHook:
     def test_the_acceptance_shape_sound_unreadable_sound(self, sandbox):
         """Ticket 42's probe case: one critic answers in prose only."""
         protocol_dir = _seed_workflow(sandbox)
+        _dispatched(protocol_dir, "g2")
         _open("g2", {"session_id": "s-e2e"})
         desc = "G2 modeling gate critic {}"
         self._run(sandbox, _agent_result("VERDICT_SOUND"), description=desc.format(1))
@@ -444,23 +475,21 @@ class TestEndToEndThroughTheHook:
         self, sandbox, response, event, extra
     ):
         protocol_dir = _seed_workflow(sandbox)
+        _dispatched(protocol_dir, "g3")
         _open("g3", {"session_id": "s-e2e"})
         out = self._run(
             sandbox, response, description="G3 critic", event=event, extra=extra
         )
         assert "G3 verdict 1 of 3 recorded (UNREADABLE)" in out["systemMessage"]
         assert "conforms" not in out["systemMessage"]
-        from lib.side_state import GATE_TALLY, side_state
-
-        assert side_state({"session_id": "s-e2e"}).read(GATE_TALLY, "g3") == [
-            "UNREADABLE"
-        ]
+        assert [e["verdict"] for e in _tally_entries("g3")] == ["UNREADABLE"]
         errors = [e for e in _journal(protocol_dir) if e.get("type") == "error"]
         assert [e["payload"]["pattern"] for e in errors] == ["return_shape_violation"]
 
     def test_two_unreadable_and_a_sound_close_abstain_with_a_reason(self, sandbox):
         """R8: ``abstain_reason: unreadable_reply``."""
         protocol_dir = _seed_workflow(sandbox)
+        _dispatched(protocol_dir, "g3")
         _open("g3", {"session_id": "s-e2e"})
         self._run(sandbox, _agent_result(""), description="G3 critic")
         self._run(
@@ -500,6 +529,8 @@ class TestEndToEndThroughTheHook:
     def test_two_gates_interleaved_tally_independently(self, sandbox):
         """Two open gates used to silence both (``pending_gate`` returned None)."""
         protocol_dir = _seed_workflow(sandbox)
+        _dispatched(protocol_dir, "g2")
+        _dispatched(protocol_dir, "g6")
         _open("g2", {"session_id": "s-e2e"})
         _open("g6", {"session_id": "s-e2e"})
         order = [
@@ -560,9 +591,7 @@ class TestEndToEndThroughTheHook:
             "hookSpecificOutput" not in out
             or "additionalContext" not in out["hookSpecificOutput"]
         )
-        from lib.side_state import GATE_TALLY, side_state
-
-        assert side_state({"session_id": "s-e2e"}).read(GATE_TALLY, "g2") == []
+        assert _tally_entries("g2") == []
 
     def test_no_workflow_still_closes_the_gate_and_says_so(self, sandbox):
         _open("g0", {"session_id": "s-e2e"})
@@ -623,7 +652,7 @@ class TestG0GateDispatched:
         protocol_dir = tmp_path / "protocol-testing"
         protocol_dir.mkdir(exist_ok=True)
         ws = importlib.import_module("lib.workflow_state")
-        ws.set_active_workflow(str(protocol_dir), "refine", "compile")
+        seed_active_workflow(str(protocol_dir), "refine", "compile")
         # `_dispatch` says "s-g0": the writer files by this session's own flag.
         ws.stamp_workflow_session(str(protocol_dir), "s-g0")
         if with_plan:
@@ -768,3 +797,467 @@ class TestADeferredGatesLineAsksTheUser:
         assert line.startswith("[ivy-gate] G2 ABSTAIN by 0-of-3")
         assert "accept or fix" in line
         assert "reconcile" not in line
+
+
+class TestVerdictLineParser:
+    """A verdict line names a pattern, a reason and a scope; the writer reads all three."""
+
+    @pytest.mark.parametrize(
+        ("line", "parsed"),
+        [
+            (
+                'VERDICT_UNSOUND(#212, "missing guard", "bgp/bgp_fsm.ivy:44")',
+                ("UNSOUND", "#212", "missing guard", "bgp/bgp_fsm.ivy:44"),
+            ),
+            (
+                '  - VERDICT_SOUND(#01, "conforms", "x.ivy:1-9") trailing prose',
+                ("SOUND", "#01", "conforms", "x.ivy:1-9"),
+            ),
+            # The knowledge critic's verdict is per batch: two fields, no scope.
+            (
+                'VERDICT_UNSOUND(#02, "nothing portable")',
+                ("UNSOUND", "#02", "nothing portable", None),
+            ),
+            (
+                r'VERDICT_ABSTAIN(#03, "says \"maybe\"", "y.ivy:3")',
+                ("ABSTAIN", "#03", 'says "maybe"', "y.ivy:3"),
+            ),
+            # The tolerated colon form carries a token and nothing else.
+            ("VERDICT: SOUND", ("SOUND", None, None, None)),
+            ("VERDICT_ABSTAIN", ("ABSTAIN", None, None, None)),
+        ],
+    )
+    def test_fields(self, line, parsed):
+        assert tuple(_mod().parse_verdict_line(line)) == parsed
+
+    @pytest.mark.parametrize("line", ["", "the plan looks fine", None])
+    def test_no_verdict_is_none(self, line):
+        assert _mod().parse_verdict_line(line) is None
+
+
+def _entry(verdict, line=None, **extra):
+    return {"verdict": verdict, "line": line, **extra}
+
+
+def _records(protocol_dir, directory):
+    folder = protocol_dir / ".panther-ivy" / directory
+    if not folder.exists():
+        return []
+    return [yaml.safe_load(p.read_text()) for p in sorted(folder.glob("*.yaml"))]
+
+
+class TestTheCompletingReturnWritesTheGatesRecords:
+    """A G1-G5 fan-out's third return writes what it settled beside ``gate_verdict``."""
+
+    _CRITIC = "panther-ivy-plugin:g-fidelity-critic"
+
+    def _dispatch(self, protocol_dir, gate, artifact, **extra):
+        ws = importlib.import_module("lib.workflow_state")
+        payload = {"gate": gate, "trigger": "test", "artifact": artifact, **extra}
+        assert ws.append_journal_event(
+            str(protocol_dir), "gate_dispatched", payload, "refine", "1",
+            session_id="s-e2e",
+        )
+
+    def _fan_out(self, sandbox, gate, replies, models=None):
+        run = TestEndToEndThroughTheHook()._run
+        models = models or [f"model-{n % 2}" for n in range(len(replies))]
+        out = None
+        for n, (text, model) in enumerate(zip(replies, models), start=1):
+            response = _agent_result(text)
+            response["agentId"] = f"a-{n}"
+            if model is not None:
+                response["resolvedModel"] = model
+            out = run(
+                sandbox, response,
+                description=f"{gate.upper()} critic {n}", subagent_type=self._CRITIC,
+            )
+        return out
+
+    def _seed(self, sandbox, gate="g2"):
+        protocol_dir = _seed_workflow(sandbox)
+        artifact = sandbox / "layer.ivy"
+        artifact.write_text("#lang ivy1.7\n")
+        self._dispatch(protocol_dir, gate, str(artifact))
+        _open(gate, {"session_id": "s-e2e"})
+        return protocol_dir, str(artifact)
+
+    def _verdict_row(self, protocol_dir):
+        (row,) = [e for e in _journal(protocol_dir) if e["type"] == "gate_verdict"]
+        return row
+
+    def test_a_sound_g2_writes_one_gate_determination(self, sandbox):
+        import hashlib
+
+        protocol_dir, artifact = self._seed(sandbox)
+        out = self._fan_out(sandbox, "g2", [
+            'VERDICT_SOUND(#201, "conforms", "layer.ivy:1")',
+            'VERDICT_SOUND(#202, "no gap", "layer.ivy:1")',
+            'VERDICT_ABSTAIN(#203, "thin", "layer.ivy:1")',
+        ])
+
+        (det,) = _records(protocol_dir, "determinations")
+        assert det["decider"] == "gate"
+        assert det["question"] == f"Is {artifact} sound under G2 (modeling)?"
+        assert [a["text"] for a in det["alternatives"]] == ["SOUND", "UNSOUND", "ABSTAIN"]
+        assert [a["argument"] for a in det["alternatives"]] == [
+            "conforms; no gap", "no critic voted it", "thin",
+        ]
+        assert not any("recommended" in a for a in det["alternatives"])
+        assert det["answer"] == "SOUND"
+        assert det["rationale"] == "conforms; no gap"
+        assert det["subject"] == {"kind": "file_symbol", "value": artifact, "file": artifact}
+        assert det["session_id"] == "s-e2e"
+        assert det["ai_stamp"]["models"] == ["model-0", "model-1"]
+
+        verdict = self._verdict_row(protocol_dir)
+        kinds = [c["kind"] for c in det["citations"]]
+        (row_cite,) = [c for c in det["citations"] if c["kind"] == "journal_row"]
+        assert row_cite["pointer"] == {"home": "plugin", "event_id": verdict["event_id"]}
+        assert row_cite["payload_copy"] == verdict["payload"]
+        subs = [c["pointer"].get("sub_kind") for c in det["citations"]
+                if c["kind"] == "preserved_output"]
+        assert subs.count("agent_reply") == 3 and subs.count("prompt") == 4
+        (ai,) = [c for c in det["citations"]
+                 if c["pointer"].get("sub_kind") == "ai_output"]
+        assert ai["pointer"]["digest"] == hashlib.sha256(b"#lang ivy1.7\n").hexdigest()
+        assert "unresolved" not in ai
+        unheld = [c for c in det["citations"] if c["pointer"].get("sub_kind") == "prompt"
+                  and c.get("unresolved", "").startswith(
+                      "not preserved: the gate tally writer does not hold")]
+        assert len(unheld) == 1
+        assert kinds.count("journal_row") == 1
+        # No prompt-capture hook ran, so each critic's prompt file is absent: the
+        # citation is unresolved, and still names the prompt by its digest.
+        critic_prompts = [c for c in det["citations"]
+                          if c.get("note", "").endswith("dispatch prompt")]
+        assert len(critic_prompts) == 3
+        for cite in critic_prompts:
+            assert cite["unresolved"].startswith("not preserved: ")
+            assert cite["pointer"] == {
+                "digest": hashlib.sha256(b"<critic prompt>").hexdigest(),
+                "size": len(b"<critic prompt>"),
+                "sub_kind": "prompt",
+            }
+
+        decisions = [e for e in _journal(protocol_dir) if e["type"] == "decision"]
+        assert [d["payload"]["determination_id"] for d in decisions] == [det["id"]]
+        assert f"recorded determination {det['id']}" in out["systemMessage"]
+        assert "recorded determination" in out["hookSpecificOutput"]["additionalContext"]
+
+    def test_an_unsound_g3_opens_one_gap_ticket_per_distinct_finding(self, sandbox):
+        protocol_dir, _ = self._seed(sandbox, "g3")
+        out = self._fan_out(sandbox, "g3", [
+            'VERDICT_UNSOUND(#212, "no guard", "x.ivy:9")',
+            'VERDICT_UNSOUND(#212, "missing guard", "x.ivy:9")',
+            'VERDICT_UNSOUND(#300, "over-constrained", "y.ivy:4")',
+        ])
+
+        (det,) = _records(protocol_dir, "determinations")
+        assert det["answer"] == "UNSOUND"
+        tickets = _records(protocol_dir, "tickets")
+        verdict = self._verdict_row(protocol_dir)
+        assert sorted(t["text"] for t in tickets) == [
+            "[GAP: #212] no guard at x.ivy:9 (G3 UNSOUND)",
+            "[GAP: #300] over-constrained at y.ivy:4 (G3 UNSOUND)",
+        ]
+        for ticket in tickets:
+            assert ticket["kind"] == "work"
+            assert ticket["opened_by"] == "gate_tally_writer"
+            assert ticket["opener"] == {
+                "kind": "journal_row", "home": "plugin", "event_id": verdict["event_id"],
+            }
+        by_text = {t["text"]: t for t in tickets}
+        assert by_text["[GAP: #212] no guard at x.ivy:9 (G3 UNSOUND)"]["subject"] == {
+            "kind": "file_symbol", "value": "x.ivy:9", "file": "x.ivy",
+        }
+        opened = [e for e in _journal(protocol_dir) if e["type"] == "ticket_opened"]
+        assert [e["payload"]["by"] for e in opened] == ["gate_tally_writer"] * 2
+        ids = ", ".join(e["payload"]["ticket_id"] for e in opened)
+        assert f"2 GAP ticket(s) ({ids})" in out["hookSpecificOutput"]["additionalContext"]
+
+    def test_an_abstain_writes_no_determination_and_one_question_ticket(self, sandbox):
+        protocol_dir, artifact = self._seed(sandbox)
+        out = self._fan_out(sandbox, "g2", [
+            'VERDICT_SOUND(#1, "fine", "a:1")',
+            'VERDICT_SOUND(#2, "fine too", "a:1")',
+            'VERDICT_UNSOUND(#255, "require", "a:9")',
+        ])
+
+        assert _records(protocol_dir, "determinations") == []
+        (ticket,) = _records(protocol_dir, "tickets")
+        assert ticket["kind"] == "question"
+        assert ticket["opened_by"] == "gate_tally_writer"
+        assert ticket["text"].startswith(f"Is {artifact} sound under G2 (modeling)?")
+        assert "SOUND/SOUND/UNSOUND" in ticket["text"]
+        assert ticket["opener"]["event_id"] == self._verdict_row(protocol_dir)["event_id"]
+        assert f"question ticket {ticket['id']}" in out["systemMessage"]
+
+    def test_every_record_written_has_its_schemas_keys(self, sandbox):
+        from lib.workflow_state.record_schema import RECORD_SCHEMA
+
+        def keys_ok(record, shape):
+            spec = RECORD_SCHEMA[shape]
+            assert set(spec["required"]) <= set(record), (shape, record)
+            assert set(record) <= set(spec["required"]) | set(spec["optional"]), (shape, record)
+
+        protocol_dir, _ = self._seed(sandbox, "g3")
+        self._fan_out(sandbox, "g3", ['VERDICT_UNSOUND(#212, "no guard", "x.ivy:9")'] * 3)
+        (det,) = _records(protocol_dir, "determinations")
+        keys_ok(det, "determination")
+        keys_ok(det["ai_stamp"], "ai_stamp")
+        keys_ok(det["source_stamp"], "source_stamp")
+        keys_ok(det["subject"], "subject")
+        for alt in det["alternatives"]:
+            keys_ok(alt, "alternative")
+        for cite in det["citations"]:
+            keys_ok(cite, "citation")
+        (ticket,) = _records(protocol_dir, "tickets")
+        keys_ok(ticket, "ticket")
+        keys_ok(ticket["subject"], "subject")
+
+    def test_a_peers_newer_dispatch_is_not_the_subject(self, sandbox):
+        protocol_dir, artifact = self._seed(sandbox)
+        ws = importlib.import_module("lib.workflow_state")
+        assert ws.append_journal_event(
+            str(protocol_dir), "gate_dispatched",
+            {"gate": "g2", "trigger": "test", "artifact": "/peer/other.ivy"},
+            "refine", "1", session_id="peer",
+        )
+        self._fan_out(sandbox, "g2", ['VERDICT_SOUND(#1, "ok", "a:1")'] * 3)
+        (det,) = _records(protocol_dir, "determinations")
+        assert det["subject"]["value"] == artifact
+
+    def test_a_dispatch_that_names_no_artifact_makes_the_subject_none_recorded(
+        self, sandbox
+    ):
+        protocol_dir = _seed_workflow(sandbox)
+        self._dispatch(protocol_dir, "g1", None)
+        _open("g1", {"session_id": "s-e2e"})
+        self._fan_out(sandbox, "g1", ['VERDICT_SOUND(#1, "ok", "b:1")'] * 3)
+        (det,) = _records(protocol_dir, "determinations")
+        assert det["subject"] is None
+        assert det["question"] == "Is none recorded sound under G1 (exploration)?"
+
+    def test_a_routing_gate_writes_no_record(self, sandbox):
+        protocol_dir = _seed_workflow(sandbox)
+        _open("g0", {"session_id": "s-e2e"})
+        run = TestEndToEndThroughTheHook()._run
+        for _ in range(3):
+            out = run(sandbox, _agent_result('VERDICT_UNSOUND(#01, "gap", "plan:1")'))
+        assert _records(protocol_dir, "determinations") == []
+        assert _records(protocol_dir, "tickets") == []
+        assert "record" not in out["hookSpecificOutput"]["additionalContext"]
+
+    def test_with_no_dispatch_row_bound_nothing_is_written_and_the_line_says_why(
+        self, sandbox
+    ):
+        protocol_dir = _seed_workflow(sandbox)
+        _open("g2", {"session_id": "s-e2e"})
+        out = self._fan_out(sandbox, "g2", ['VERDICT_SOUND(#1, "ok", "a:1")'] * 3)
+        assert "no record written (no dispatch row bound:" in out["systemMessage"]
+        assert not [e for e in _journal(protocol_dir) if e["type"] == "gate_verdict"]
+
+    @pytest.mark.parametrize("preserved", ["kept", "gone", "absent"])
+    def test_a_g4_determination_cites_the_judged_runs_output(self, sandbox, preserved):
+        protocol_dir = _seed_workflow(sandbox)
+        output = b"PASS this"
+        digest = hashlib.sha256(output).hexdigest()
+        if preserved == "kept":
+            stored = protocol_dir / ".panther-ivy" / "preserved" / "tool_output" / digest
+            stored.parent.mkdir(parents=True)
+            stored.write_bytes(output)
+        pointer = {"digest": digest, "size": len(output), "sub_kind": "tool_output",
+                   "protocol": "plugin"}
+        extra = {"preserved_output": pointer} if preserved != "absent" else {}
+        self._dispatch(protocol_dir, "g4", "bgp/t.ivy", **extra)
+        _open("g4", {"session_id": "s-e2e"})
+        out = self._fan_out(sandbox, "g4", ['VERDICT_SOUND(#401, "holds", "t:1")'] * 3)
+
+        (det,) = _records(protocol_dir, "determinations")
+        (tool,) = [c for c in det["citations"]
+                   if c["pointer"].get("sub_kind") == "tool_output"]
+        if preserved != "absent":
+            assert tool["pointer"] == {"digest": digest, "size": len(output),
+                                       "sub_kind": "tool_output"}
+        if preserved == "kept":
+            assert "unresolved" not in tool
+        elif preserved == "gone":
+            # A pointer the store no longer holds is kept, marked, and named on the line.
+            reason = f"no preserved tool_output {digest} in home plugin"
+            assert tool["unresolved"] == reason
+            assert f"is cited unresolved: {reason}" in out["systemMessage"]
+            assert f"is cited unresolved: {reason}" in out["hookSpecificOutput"]["additionalContext"]
+        else:
+            assert tool["unresolved"].startswith("not preserved: ")
+        assert not [c for c in det["citations"]
+                    if c["pointer"].get("sub_kind") == "ai_output"]
+
+    def test_a_g2_determination_carries_the_five_checks_not_run(self, sandbox):
+        protocol_dir, _ = self._seed(sandbox)
+        self._fan_out(sandbox, "g2", ['VERDICT_SOUND(#201, "conforms", "layer.ivy:1")'] * 3)
+        (det,) = _records(protocol_dir, "determinations")
+        checks = [c for c in det["citations"] if c["kind"] == "certification_check"]
+        assert [c["pointer"] for c in checks] == [
+            {"check": name, "result": "not verified: not run at settling"}
+            for name in ("b1", "b2", "b3", "b4", "b5")
+        ]
+        assert {c["attached_by"] for c in checks} == {"s-e2e"}
+        subs = [c["pointer"].get("sub_kind") for c in det["citations"]
+                if c["kind"] == "preserved_output"]
+        assert subs.count("prompt") == 4
+
+    def test_a_g4_determination_carries_no_check(self, sandbox):
+        protocol_dir = _seed_workflow(sandbox)
+        self._dispatch(protocol_dir, "g4", "bgp/t.ivy")
+        _open("g4", {"session_id": "s-e2e"})
+        self._fan_out(sandbox, "g4", ['VERDICT_SOUND(#401, "holds", "t:1")'] * 3)
+        (det,) = _records(protocol_dir, "determinations")
+        assert not [c for c in det["citations"] if c["kind"] == "certification_check"]
+
+    def test_a_critic_with_no_resolved_model_is_left_out_and_named(self, sandbox):
+        protocol_dir, _ = self._seed(sandbox)
+        out = self._fan_out(
+            sandbox, "g2", ['VERDICT_SOUND(#1, "ok", "a:1")'] * 3,
+            models=["m-x", None, "m-x"],
+        )
+        (det,) = _records(protocol_dir, "determinations")
+        assert det["ai_stamp"]["models"] == ["m-x"]
+        assert "critic 2's model was not read" in out["systemMessage"]
+
+
+class TestEachReturnIsKeptWhole:
+    """A G1-G5 return keeps its verdict line, model and reply for the determination."""
+
+    _G2 = "G2 modeling gate critic"
+    _CRITIC = "panther-ivy-plugin:g-fidelity-critic"
+
+    def _return(self, sandbox, text, **response_extra):
+        response = _agent_result(text)
+        response.update(response_extra)
+        return TestEndToEndThroughTheHook()._run(
+            sandbox, response, description=self._G2, subagent_type=self._CRITIC
+        )
+
+    def _entries(self, gate="g2"):
+        return _tally_entries(gate)
+
+    def test_the_entry_carries_line_model_agent_reply_and_prompt(self, sandbox):
+        import hashlib
+
+        protocol_dir = _seed_workflow(sandbox)
+        _dispatched(protocol_dir, "g2")
+        _open("g2", {"session_id": "s-e2e"})
+        reply = 'Checked the layer.\nVERDICT_UNSOUND(#212, "no guard", "x.ivy:9")\n'
+        out = self._return(
+            sandbox, reply, resolvedModel="claude-opus-5-5[1m]", agentId="a-77"
+        )
+
+        (entry,) = self._entries()
+        assert entry["verdict"] == "UNSOUND"
+        assert entry["line"] == 'VERDICT_UNSOUND(#212, "no guard", "x.ivy:9")'
+        assert entry["model"] == "claude-opus-5-5[1m]"
+        assert entry["agent_id"] == "a-77"
+        digest = hashlib.sha256(reply.encode()).hexdigest()
+        assert entry["reply"]["digest"] == digest
+        assert entry["reply"]["sub_kind"] == "agent_reply"
+        kept = protocol_dir / ".panther-ivy" / "preserved" / "agent_reply" / digest
+        assert kept.read_bytes() == reply.encode()
+        assert entry["prompt"] == {
+            "digest": hashlib.sha256(b"<critic prompt>").hexdigest(),
+            "size": len(b"<critic prompt>"),
+            "sub_kind": "prompt",
+        }
+
+        line = out["systemMessage"]
+        assert line.startswith(f"[ivy-gate] recorded 1 critic reply to {kept}")
+        assert "G2 verdict 1 of 3 recorded (UNSOUND)" in line
+
+    def test_a_return_with_no_resolved_model_keeps_none(self, sandbox):
+        _seed_workflow(sandbox)
+        _open("g2", {"session_id": "s-e2e"})
+        self._return(sandbox, "VERDICT_SOUND")
+        assert self._entries()[0]["model"] is None
+
+    def test_with_no_owned_home_the_reply_is_not_preserved_and_says_why(self, sandbox):
+        _open("g2", {"session_id": "s-e2e"})
+        out = self._return(sandbox, 'VERDICT_SOUND(#1, "ok", "x.ivy:1")')
+
+        (entry,) = self._entries()
+        assert entry["verdict"] == "SOUND"
+        assert entry["reply"].startswith("not preserved: ")
+        assert out["systemMessage"].startswith("[ivy-noop]")
+        assert "reply not preserved" in out["systemMessage"]
+
+    def test_an_empty_reply_preserves_nothing(self, sandbox):
+        _seed_workflow(sandbox)
+        _open("g2", {"session_id": "s-e2e"})
+        self._return(sandbox, "")
+        (entry,) = self._entries()
+        assert entry["verdict"] == "UNREADABLE"
+        assert entry["line"] is None
+        assert entry["reply"] == "not preserved: the reply is empty"
+
+    def test_a_routing_gate_keeps_its_entry_and_preserves_nothing(self, sandbox):
+        protocol_dir = _seed_workflow(sandbox)
+        _open("g0", {"session_id": "s-e2e"})
+        out = TestEndToEndThroughTheHook()._run(
+            sandbox, _agent_result('VERDICT_SOUND(#01, "ok", "plan")')
+        )
+        (entry,) = self._entries("g0")
+        assert entry["verdict"] == "SOUND"
+        assert entry["reply"] is None
+        assert not (protocol_dir / ".panther-ivy" / "preserved").exists()
+        assert out["systemMessage"].startswith("[ivy-noop]")
+
+
+class TestFindingsAndReasons:
+    def test_verdicts_of_reads_each_entry(self):
+        entries = [_entry("SOUND"), _entry("UNREADABLE"), _entry("UNSOUND")]
+        assert _mod().verdicts_of(entries) == ["SOUND", "UNREADABLE", "UNSOUND"]
+
+    def test_distinct_findings_dedup_exactly_as_parsed(self):
+        entries = [
+            _entry("UNSOUND", 'VERDICT_UNSOUND(#212, "a", "f.ivy:4")'),
+            _entry("UNSOUND", 'VERDICT_UNSOUND(#212, "b", "f.ivy:4")'),
+            _entry("UNSOUND", 'VERDICT_UNSOUND(#212, "c", "F.ivy:4")'),
+            _entry("SOUND", 'VERDICT_SOUND(#300, "ok", "g.ivy:1")'),
+        ]
+        findings = _mod().distinct_findings(entries)
+        assert [(f.pattern, f.scope, f.reason) for f in findings] == [
+            ("#212", "f.ivy:4", "a"),
+            ("#212", "F.ivy:4", "c"),
+        ]
+
+    def test_an_unsound_reply_without_a_pattern_and_scope_is_no_finding(self):
+        entries = [
+            _entry("UNSOUND", "VERDICT: UNSOUND"),
+            _entry("UNSOUND", 'VERDICT_UNSOUND(#02, "batch only")'),
+            _entry("UNSOUND", None),
+        ]
+        assert _mod().distinct_findings(entries) == []
+
+    def test_majority_reasons_in_return_order_with_not_given(self):
+        entries = [
+            _entry("UNSOUND", 'VERDICT_UNSOUND(#1, "first", "a:1")'),
+            _entry("SOUND", 'VERDICT_SOUND(#2, "dissent", "a:2")'),
+            _entry("UNSOUND", "VERDICT: UNSOUND"),
+        ]
+        assert _mod().majority_reasons(entries, "UNSOUND") == ["first", "not given"]
+        assert _mod().majority_reasons(entries, "ABSTAIN") == []
+
+    def test_an_unreadable_reply_is_an_abstain_with_no_reason(self):
+        entries = [_entry("SOUND", 'VERDICT_SOUND(#1, "ok", "a:1")'), _entry("UNREADABLE")]
+        assert _mod().majority_reasons(entries, "ABSTAIN") == ["not given"]
+        assert _mod().majority_reasons(entries, "UNREADABLE") == []
+
+    def test_the_determination_gates_are_g1_to_g5_and_each_is_named(self):
+        mod = _mod()
+        assert mod.DETERMINATION_GATES == frozenset({"g1", "g2", "g3", "g4", "g5"})
+        assert mod.GATE_NAMES == {
+            "g1": "exploration",
+            "g2": "modeling",
+            "g3": "test-spec",
+            "g4": "verification",
+            "g5": "trace-analysis",
+        }

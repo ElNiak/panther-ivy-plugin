@@ -54,8 +54,9 @@ _IRON_LAW_CARD = """[ivy-laws] Iron laws bind on this .ivy edit:
   evidence: re-run before claiming PASS, transitioning phase, or proposing a patch.
 
 Gate verdicts: SOUND = may proceed (necessary, not sufficient -- STALENESS_RULE and
-NO_FIX_WITHOUT_VERIFY still bind). UNSOUND(#NN) = blocks the gate; resolve the [GAP: #NN] markers
-or DEFERRED-promote them. ABSTAIN = insufficient evidence, NOT a soft pass -- diagnose using the
+NO_FIX_WITHOUT_VERIFY still bind). UNSOUND(#NN) = blocks the gate; fix each [GAP: #NN] finding,
+or ask the user whether to defer it. Only the user defers: on the answer, the record action's
+`defer` act, and the marker becomes one `# DEFERRED t-<ticket id>` line. ABSTAIN = insufficient evidence, NOT a soft pass -- diagnose using the
 abstain_reason and do not treat the upstream tool result as authoritative.
 
 Full text, branch conditions and worked examples: .claude/rules/iron-laws.md,

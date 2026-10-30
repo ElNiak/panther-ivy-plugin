@@ -4,6 +4,7 @@ Tests the detect_ivy_workspace function by sourcing workspace-common.sh
 and invoking the function in various directory structures.
 """
 
+import importlib
 import json
 import os
 import subprocess
@@ -1009,12 +1010,12 @@ class TestMcpStatusDoesNotBelieveADeadServersLog:
         launching -- the launcher writes its PID file before the server writes a log. Read from
         the file's mtime, so no ``ps`` is spent; ``not started`` would seed the statusline ``down``.
         """
+        module = self._module(plugin_root)
         monkeypatch.setattr(
-            self._module(plugin_root).server_evidence._session(),
+            importlib.import_module("lib.hook_utils.session"),
             "pid_state",
             lambda _pid: pytest.fail("no ps for a PID file's existence"),
         )
-        module = self._module(plugin_root)
         server_evidence_seeds.pid(_CARD_SID, 4242)
         assert module._mcp_status(_CARD_SID) == ("starting", "")
 

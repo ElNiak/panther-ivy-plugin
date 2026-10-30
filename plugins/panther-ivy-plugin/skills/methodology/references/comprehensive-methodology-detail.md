@@ -107,7 +107,7 @@ Examine `quic_server_test.ivy` as the canonical test structure example.
 | "I can skip the type layer" | Types are the foundation. Everything depends on them. |
 | "Verification can wait until the end" | Verify after every meaningful change. Errors compound. |
 | "I know this protocol well enough to skip the RFC" | RFC is the source of truth. Your memory is not. |
-| "This monitor doesn't need a bracket tag" | Every assertion needs traceability. No exceptions. |
+| "This assertion checks a requirement, but it can go without its RFC tag" | An assertion that checks a requirement carries its RFC tag; one that only relates to a requirement carries none. |
 | "Role inversion doesn't matter for this test" | It always matters. Testing a server = Ivy acts as client. |
 | "I'll add _finalize later" | Without _finalize, end-state properties are never checked. |
 | "Direct ivy_check is faster" | MCP tools are required. The hook will block you anyway. |
@@ -122,9 +122,9 @@ Examine `quic_server_test.ivy` as the canonical test structure example.
 - **Problem:** File named `quic_client_test_*.ivy` but Ivy plays client role, creating confusion
 - **Fix:** File name indicates WHAT IS TESTED, not what Ivy plays. `quic_server_test_*.ivy` = testing the server.
 
-**Missing bracket tags on assertions**
-- **Problem:** Assertions lack `[rfcNNNN:X.Y]` comments, breaking traceability
-- **Fix:** Tag every `require`/`ensure`/`assert` with its RFC section reference
+**An assertion that checks a requirement but carries no RFC tag**
+- **Problem:** The assertion checks a requirement without its `[rfcNNNN:X.Y]` comment, breaking traceability
+- **Fix:** Tag that assertion with the section it checks; an assertion that only relates to a requirement carries no RFC tag
 
 ---
 
@@ -435,7 +435,7 @@ protocol-testing/{prot}/
 | Type layer complete | All other layers depend on type definitions being in place first. |
 | Verification passes | Verify after every meaningful change — errors compound when deferred. |
 | RFC consulted | RFC is the source of truth for every requirement and assertion. |
-| Bracket tags present | Every assertion has a `# [rfcNNNN:X.Y]` tag for traceability. |
+| RFC tags present | An assertion that checks a requirement carries its `# [rfcNNNN:X.Y]` tag; one that only relates to a requirement carries none. |
 | Role inversion correct | Testing a server = Ivy acts as client; file names reflect what is tested. |
 | `_finalize` exported | End-state properties require `_finalize` to execute. |
 
@@ -445,7 +445,7 @@ See the `verification-failures` skill for the full error-to-fix lookup table. Mo
 
 - Missing `after init` (error pattern #12) — relations start with arbitrary values.
 - Ungrounded variables (error pattern #2) — `invariant sent(P,N)` means "for ALL P, N".
-- Missing bracket tags — tag every assertion with `# [rfcNNNN:X.Y]`.
+- A requirement check without its RFC tag — tag that assertion with the section it checks, `# [rfcNNNN:X.Y]`.
 - Missing `export _finalize` — end-state checks never execute.
 - Wrong role assignment — file name indicates WHAT IS TESTED (server test = Ivy plays client).
 
@@ -507,7 +507,7 @@ See the `verification-failures` skill for the full error-to-fix lookup table. Mo
 | Structural | 25% | `ivy_diagnostics(mode="structural")` | `#lang` header, balanced braces, includes, file structure |
 | Type Safety | 30% | `ivy_verify` | Formal verification, invariants, type correctness |
 | Semantic | 20% | `ivy_model_info` + checklist | Naming, invariant coverage, guards, initialization |
-| Traceability | 25% | `ivy_coverage(mode="matrix")` | Bracket tags, RFC coverage, orphaned / untagged assertions |
+| Traceability | 25% | `ivy_coverage(mode="stats")` and `mode="gaps"`, each with `protocol` and the test file | RFC tags, RFC coverage, orphaned RFC tags |
 
 ### Scoring
 
@@ -523,4 +523,4 @@ See the `verification-failures` skill for the full error-to-fix lookup table. Mo
 | Structural (25%) | `ivy_diagnostics(mode="structural")` | 0 errors; -20 / error, -5 / warning |
 | Type Safety (30%) | `ivy_verify` | Verification succeeds (binary) |
 | Semantic (20%) | `ivy_model_info` + `ivy_quality(mode="suggestions")` | Naming, guards, init blocks, no anti-patterns |
-| Traceability (25%) | `ivy_coverage(mode="matrix")` + `ivy_coverage(mode="stats")` | All MUST assertions tagged `[rfcNNNN:X.Y]` |
+| Traceability (25%) | `ivy_coverage(mode="gaps")` + `ivy_coverage(mode="stats")`, each with `protocol` and the test file | All MUST assertions tagged `[rfcNNNN:X.Y]` |

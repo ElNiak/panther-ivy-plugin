@@ -33,7 +33,6 @@ from lib.workflow_state.context import (
 from lib.workflow_state.locking import journal_lock
 from lib.workflow_state.schema import (
     JournalUnreadableError,
-    alias_legacy_entry,
     build_entry,
     dump_entries,
     load_entries,
@@ -49,6 +48,7 @@ def append_journal_event(
     session_id: str | None = None,
     *,
     skip_if: Callable[[list[dict]], bool] | None = None,
+    event_id: str | None = None,
 ) -> bool | None:
     """Append a single event to the workflow journal.
 
@@ -64,14 +64,18 @@ def append_journal_event(
             hook-review 17). None when the writer has no payload id, or when the
             row is not this session's to claim (the stale sweep's ``expired``).
         skip_if: A precondition for an idempotent writer, called with the
-            journal's entries as the read door returns them (legacy rows
-            aliased) while the journal lock is held; when it returns True
+            journal's entries as the read door returns them while the
+            journal lock is held; when it returns True
             nothing is written. It exists because a writer's "already
             recorded?" check and its append must be ONE critical section:
             ``journal_lock`` is not reentrant, so a caller cannot wrap this
             function in it, and a check made before the call races a parallel
             run of the same writer (``record/g1-blueprint-done.py``, hook-review
             ticket 44). Keep it pure and quick; it runs under the lock.
+        event_id: The row's id, for a writer that cites the row it is writing
+            (the gate tally writer cites its ``gate_verdict``): minted by the
+            caller with ``schema.new_event_id``, because the return value says
+            only whether a row was written. None mints one here.
 
     Returns:
         True if the event was appended, False if the event type is invalid,
@@ -213,9 +217,11 @@ def append_journal_event(
                 entries = []
         # A quarantined journal reaches here as [], so the precondition sees an
         # empty journal and the append goes ahead -- the fresh file holds nothing.
-        if skip_if is not None and skip_if([alias_legacy_entry(e) for e in entries]):
+        if skip_if is not None and skip_if(entries):
             return None
-        entries.append(build_entry(event_type, payload, workflow, phase, session_id))
+        entries.append(
+            build_entry(event_type, payload, workflow, phase, session_id, event_id=event_id)
+        )
         dump_entries(journal_path, entries)
 
     return True
@@ -240,10 +246,6 @@ def get_journal_entries(protocol_dir: str, last_n: int = 20) -> list[dict]:
         # so a session would cold-start and never learn why.
         push_warning(f"[ivy-journal] journal unreadable, treating as empty: {exc}")
         return []
-    # The read door: rows written under retired names come back under the
-    # current ones here, and only here -- never in load_entries, which
-    # rotate_journal dumps back to disk.
-    entries = [alias_legacy_entry(e) for e in entries]
     return entries[-last_n:] if last_n < len(entries) else entries
 
 

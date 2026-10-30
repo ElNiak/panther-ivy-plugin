@@ -574,6 +574,43 @@ def _model_msg(mcp: server_evidence.McpLogEvidence) -> str:
     return " Model builds lazily on first tool call."
 
 
+def _engine_words(mcp: server_evidence.McpLogEvidence) -> str | None:
+    """Which engine code this session's MCP server runs, in words, or None when its log was not read.
+
+    Read from that server's own ``[ENGINE]`` start-up line, and worded by
+    ``server_evidence.engine_phrase``, the rule the SessionStart card's ``Engine:`` clause reads
+    too. A log that was not read -- none, a dead owner's, an unreadable one -- says nothing.
+
+    Args:
+        mcp: This session's MCP log evidence.
+    """
+    if not mcp.readable:
+        return None
+    if mcp.engine is None:
+        return "unknown (no engine line in this session's MCP log)"
+    return server_evidence.engine_phrase(mcp.engine)
+
+
+def _engine_msg(mcp: server_evidence.McpLogEvidence) -> str:
+    """The `` Engine: …`` phrase, said right after the Model phrase: which engine code runs.
+
+    Args:
+        mcp: This session's MCP log evidence.
+    """
+    words = _engine_words(mcp)
+    return "" if words is None else f" Engine: {words}."
+
+
+def _engine_clause(mcp: server_evidence.McpLogEvidence) -> str:
+    """The user's ``; engine: …`` clause, on the lines whose model text carries the Engine phrase.
+
+    Args:
+        mcp: This session's MCP log evidence.
+    """
+    words = _engine_words(mcp)
+    return "" if words is None else f"; engine: {words}"
+
+
 def _lsp_clause(lsp: server_evidence.LspLogEvidence, section: dict | None) -> str:
     """The `` LSP: …`` clause for the ``lsp`` section this run records, or "" when it records none.
 
@@ -617,16 +654,16 @@ def _timeout_context(
     """What the deadline tells the model: the ``mcp`` verdict this run records, in words.
 
     Statusline Repair ticket 28, plan-time ruling P2. Until 28 every deadline said "MCP server did
-    not start within Ns", while ``_final_mcp_status`` recorded ``up`` whenever the tools had
+    not start within Ns", while the final verdict recorded ``up`` whenever the tools had
     registered -- since ticket 15's R14 the wait times out on readiness, not on start -- so the model
     was told the opposite of what the bar showed. Composed from the value the write records, so the
     two cannot disagree again.
 
     Args:
-        mcp_status: The ``mcp`` section :func:`_final_mcp_status` returned.
+        mcp_status: The ``mcp`` section the final verdict records (``server_evidence.mcp_section``).
         owner_note: `` (log owner undetermined)`` when the MCP log's owner is undetermined, else "".
-        ready_parts: The ready line's Model phrase, LSP clause, workspace suffix and retry note,
-            which the ``up`` case reuses whole.
+        ready_parts: The ready line's Model phrase, Engine phrase, LSP clause, workspace suffix
+            and retry note, which the ``up`` case reuses whole.
         budget: The wait's budget, which says how long the wait ran, or that it was off.
     """
     status = mcp_status["status"]
@@ -765,58 +802,6 @@ def _failure_cause(error_msg: str) -> str:
     the statusline alike.
     """
     return "crashed" if "CRASHED" in error_msg else "died"
-
-
-def _final_mcp_status(
-    session_id: str,
-    mcp_ready: bool,
-    error_msg: str,
-    mcp: server_evidence.McpLogEvidence,
-    *,
-    inherited: server_evidence.McpFiles,
-) -> dict:
-    """The ``mcp`` value SessionStart's final verdict records (Statusline Repair ticket 19).
-
-    It names what the evidence shows (ticket 10 Q3, plan-time ruling P2). Until 19
-    every outcome that was not ready was ``down`` with ``last_error:
-    startup-timeout``, so a crash, a death and a server merely slow to warm all
-    read the same, and a live server whose model was still building read ``down``.
-
-    - ready -> ``up``;
-    - ``[MCP-FATAL]`` -> ``down``, ``crashed``; a dead PID file -> ``down``, ``died``;
-    - at the deadline, tools registered -> ``up`` (liveness; readiness is the
-      ``lsp`` segment's); this session's PID alive -> ``starting``; its liveness
-      unreadable -> ``unknown``; dead by then -> ``down``, ``died``; nothing of
-      this session's -> ``down``, ``startup-timeout``.
-
-    The PID files are this launch's (``_this_launch_pids``, Statusline Repair ticket 35): a dead
-    file the first look listed is a resumed id's leftover and never makes the deadline read
-    ``died``.
-
-    Args:
-        session_id: The payload's session id.
-        mcp_ready: ``_wait_for_mcp_ready``'s verdict.
-        error_msg: Its message; empty at the deadline.
-        mcp: This session's MCP log evidence, read once by the caller.
-        inherited: The first look, taken before the grace (ticket 35).
-
-    Returns:
-        The section's whole value.
-    """
-    if mcp_ready:
-        return {"status": "up"}
-    if error_msg:
-        return {"status": "down", "last_error": _failure_cause(error_msg)}
-    if mcp.tools_registered:
-        return {"status": "up"}
-    state = _this_launch_pids(server_evidence.mcp_pids(session_id), inherited).state
-    if state == "alive":
-        return {"status": "starting"}
-    if state == "unknown":
-        return {"status": "unknown"}
-    if state == "dead":
-        return {"status": "down", "last_error": "died"}
-    return {"status": "down", "last_error": "startup-timeout"}
 
 
 def main() -> None:
@@ -996,9 +981,19 @@ def main() -> None:
     # is SessionStart's **final** verdict and carries no ``provisional`` marker,
     # so it replaces ``workspace/detect.py``'s provisional ``starting`` whichever
     # hook writes first, and a late provisional write cannot replace it (Q2/Q7).
-    mcp_status = _final_mcp_status(
-        session_id, mcp_ready, error_msg, mcp, inherited=inherited
+    #
+    # Its value is the one rule every writer of ``mcp`` reads, handed what this
+    # wait saw. That outcome decides before any PID check, so the PID files are
+    # read only when the wait reached none, at its deadline -- and then this
+    # launch's alone: a dead file the first look listed is a resumed id's
+    # leftover and never makes the deadline read ``died``.
+    wait_saw = "ready" if mcp_ready else (_failure_cause(error_msg) if error_msg else None)
+    pids = (
+        None
+        if wait_saw
+        else _this_launch_pids(server_evidence.mcp_pids(session_id), inherited)
     )
+    mcp_status = server_evidence.mcp_section(pids, log=mcp, wait_saw=wait_saw, waited=True)
     sections: dict[str, dict] = {"mcp": mcp_status}
     # ``lsp`` is what this session's LSP log says (ticket 21's R1, as `mcp/indexing-ready.py`
     # records it), whole since a write replaces the section, whatever the MCP wait's verdict
@@ -1042,6 +1037,7 @@ def main() -> None:
     # The ready line's body after its first sentence; the deadline's ``up`` case reuses it whole.
     ready_parts = (
         _model_msg(mcp)
+        + _engine_msg(mcp)
         + _lsp_clause(lsp, sections.get("lsp"))
         + _workspace_info(hook_input)
         + retry_hint
@@ -1060,9 +1056,11 @@ def main() -> None:
 
     if not mcp_ready:
         ended = f"{wait_off}, not ready" if budget.off else f"[ivy-indexing] timed out after {elapsed}s"
+        # Only the ``up`` deadline line tells the model the Engine phrase, so only it tells the user.
+        engine_clause = _engine_clause(mcp) if mcp_status["status"] == "up" else ""
         emit_hook_output(
             "SessionStart",
-            system_message=f"{ended}{reset_note}{statusline_note}",
+            system_message=f"{ended}{engine_clause}{reset_note}{statusline_note}",
             additional_context=_timeout_context(mcp_status, owner_note, ready_parts, budget)
             + budget_note,
         )
@@ -1080,6 +1078,7 @@ def main() -> None:
         "SessionStart",
         system_message=(
             f"{ready}"
+            f"{_engine_clause(mcp)}"
             f"{'; MCP log owner undetermined' if owner_note else ''}"
             f"{reset_note}{statusline_note}"
         ),

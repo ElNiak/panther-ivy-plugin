@@ -191,7 +191,7 @@ If any red flag fires: re-run the eight-pattern grep, re-classify into the five 
 2. **Build a rename map** from each broken reference to its closest existing target (or to "delete" if the target was retired without replacement).
 3. **For runtime-fatal class only**: emit unified-diff patches inline. For documentation/schema drift: dispatch a meta-class agent to rewrite (the rewrite is too large for a hand-authored diff and benefits from semantic understanding, not just `sed`).
 4. **Verify with grep** that the post-fix tree returns zero matches against the eight reference patterns.
-5. **Append a `decision` journal entry** naming the rename map and the surfaces touched, so the next refactor has a record of which names were normalised.
+5. **Append a `progress{kind: "work_note"}` row** naming the rename map and the surfaces touched, so the next refactor has a record of which names were normalised.
 
 ## Integration
 

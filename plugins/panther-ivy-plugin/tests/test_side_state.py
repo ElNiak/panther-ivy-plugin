@@ -533,10 +533,20 @@ class TestKinds:
         assert st.path(HOOK_DEDUP) is None
         assert sessions_root() == Path(os.environ["IVY_OBSERVABILITY_DIR"]) / "sessions"
 
-    def test_oversized_row_is_written_and_warned(self, tmp_path):
+    def test_a_row_of_any_size_is_written_whole_without_a_warning(self, tmp_path):
+        """No row size is checked: a large row is appended whole, and nothing is said.
+
+        One row of several KB, and one whose UTF-8 bytes pass 1 KB while its
+        characters do not; each is read back whole.
+        """
         st = side_state(PAYLOAD)
-        assert st.append_record(HOOK_EVENTS, {"blob": "x" * 2000}) is True
-        assert any("1 KB" in w for w in _drain())
+        rows = [{"blob": "x" * 6000}, {"blob": "é" * 700}]
+        for row in rows:
+            assert st.append_record(HOOK_EVENTS, row) is True
+        lines = st.path(HOOK_EVENTS).read_text(encoding="utf-8").splitlines()
+        assert [json.loads(line) for line in lines] == rows
+        assert len(lines[1].encode("utf-8")) > 1024 > len(lines[1])
+        assert _drain() == []
 
 
 class TestRotation:
@@ -778,10 +788,16 @@ class TestActivitySignalsSlot:
         assert log.with_name("signals.log.1").stat().st_size == bound
         assert [json.loads(line) for line in log.read_text().splitlines()] == [{"signal": "after"}]
 
-    def test_the_catalogue_declares_twelve_transients_and_five_records(self):
+    def test_the_catalogue_declares_thirteen_transients_and_five_records(self):
         kinds = [slot.durability for slot in ALL_SLOTS]
-        assert kinds.count("transient") == 12
+        assert kinds.count("transient") == 13
         assert kinds.count("record") == 5
+
+    def test_the_issued_question_calls_are_a_keyed_transient(self):
+        (slot,) = [slot for slot in ALL_SLOTS if slot.name == "issued-questions"]
+        assert slot.kind.value == "keyed_set"
+        assert slot.durability == "transient"
+        assert not slot.per_launch
 
 
 class TestReconcileAnchorSlot:

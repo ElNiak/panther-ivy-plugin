@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""PreToolUse:Agent / SubagentStop hook: journal specialist-agent dispatches.
+"""PreToolUse:Agent / SubagentStart / SubagentStop hook: journal and name specialists.
 
 Replaces the per-skill instructions that asked the model to append
 ``progress{kind: agent_dispatch_start}`` before every dispatch. Those fired
 6 times across a ~2.5 GB session corpus -- it is a request to a language
 model, not code, and gets skipped under context pressure. A hook fires
-every time. Only the six plugin specialists are recorded:
+every time. What it records is a stated subset: the dispatch of one of the
+six plugin specialists, inside a workflow this session owns. A journal
+belongs to a workflow's home, so a dispatch with no such workflow has none to
+go into; its line names the agent and says nothing was journalled. Nothing
+else is recorded:
 
   * Critics (``g-plan-critic``, ``g-fidelity-critic``, ``g-knowledge-critic``)
     get no ``agent_dispatch_*`` record. Their fan-out is journalled as
@@ -14,7 +18,11 @@ every time. Only the six plugin specialists are recorded:
     (``_JOURNALLED_GATES``). The aggregated ``gate_verdict`` is
     ``record/return-shape.py``'s. (Until 2026-09-22, hook-review ticket 21, this
     bullet credited ``run-gate.py`` alone and gave ``gate_verdict`` to the
-    orchestrator.)
+    orchestrator.) For G0b, G1-G5 and G6, whose ``gate_dispatched`` row exists
+    before the fan-out opens, the first critic binds the gate's tally to that
+    row (``lib.workflow_state.owed_gates.bind_dispatch``: the ``event_id`` the
+    ``description`` names, else this session's one unpaired dispatch of the
+    gate across every home), so the vote files in that row's home.
   * Non-plugin agents (``Explore``, ``general-purpose``, another plugin's, the
     Workflow tool's) number in the thousands per corpus and would drown the
     journal.
@@ -31,6 +39,24 @@ parallel: a sibling's deny would still leave this hook's start row behind.
 With no active workflow, no session id in the payload, or a journal it cannot
 read, nothing is refused.
 
+**And it refuses a gate's next run while that gate's GAP tickets stand.** A
+critic dispatched for G1-G5 is denied while the home of this session's workflow
+holds a GAP ticket of that gate that is neither closed nor deferred
+(``lib.workflow_state.owed_gates.gap_blocked_gates``): a re-run must not vote
+SOUND over a finding nobody settled. The deny comes before the critic's tally
+opens, so a refused fan-out leaves no tally and no ``gate_dispatched`` behind.
+The tickets refuse no specialist: the user's "fix" still sends the repairer.
+
+**It keeps the status bar's specialist**, inside a workflow or not: the ``specialist`` Session section of this session's statusline file, whose
+transforms are ``lib.statusline_cache.specialist``. A specialist's dispatch names it there, after
+the refusals above, so a dispatch this hook denies names nothing. Its SubagentStart, the one event
+that carries both the agent's id and its type or label, adds that id to the running list, and the
+SubagentStop carrying the same id removes it, whatever type the stop carries; a stop whose id is
+not running writes nothing, a second stop of one agent included. Each write rides the event's
+line as ``specialist: <now> (was: <before>) recorded to <path>``, from the library's outcome, and a
+line that wrote is an ``[ivy-dispatch]`` line. The journal is not involved: a dispatch outside a
+workflow is named on the bar all the same.
+
 Event choice: the start event is ``PreToolUse`` on the ``Agent`` tool, NOT
 ``SubagentStart``. SubagentStart cannot supply the specialist type for an
 ``Agent(name=..., subagent_type=...)`` dispatch -- its ``agent_type`` field
@@ -41,9 +67,11 @@ PreToolUse carries both values in ``tool_input``, so it is the only place the
 type is reliably known.
 
 Recording there also populates ``lib.hook_utils.dispatch_registry``, so
-``SubagentStop`` can recover the type by name. SubagentStop is kept for the
-completion event rather than PostToolUse:Agent because it marks true
-completion even for a ``background: true`` agent (``ivy-triage-agent``), whose
+``SubagentStop`` can recover the type by name. The stop writes no row: the
+journal records a specialist at its dispatch only. SubagentStop stays
+registered, rather than PostToolUse:Agent, for the line naming the specialist
+that returned and for the identity diagnostics below, because it marks the
+true end even for a ``background: true`` agent (``ivy-triage-agent``), whose
 Agent tool call returns at dispatch time.
 
 Format-mismatch visibility: a dispatch whose agent identity is neither on the
@@ -88,6 +116,11 @@ names no ``subagent_type`` is not that anomaly: it starts the default agent,
 and is filed and classified as that type. Known-excluded categories
 (critics, non-plugin agents) stay silent in every case -- flagging every one of
 the thousands of Explore/general-purpose dispatches would itself be noise.
+
+The PreToolUse registration's ``Agent`` matcher names a tool the runtime
+defines, and no file lists the runtime's tool names, so no test can check
+that name against a source. ``tests/test_parity_guard.py`` checks the
+registration itself instead.
 """
 
 from __future__ import annotations
@@ -95,13 +128,14 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.hook_utils import (  # noqa: E402
-    DEFAULT_AGENT_TYPE,
     GATED_SPECIALISTS,
     AgentIdentity,
+    called_agent_type,
     classify_type,
     emit_hook_output,
     emit_noop,
@@ -113,24 +147,43 @@ from lib.hook_utils import (  # noqa: E402
     run_hook_main,
 )
 from lib.hook_utils.session import payload_session_id  # noqa: E402
-from lib.gate_tally import gate_from_description  # noqa: E402
+from lib.gate_tally import (  # noqa: E402
+    BINDABLE_GATES,
+    dispatch_id_from_description,
+    gate_from_description,
+    opened_tally,
+    tally_dispatch,
+)
 from lib.side_state import GATE_TALLY, side_state  # noqa: E402
+from lib.statusline_cache import (  # noqa: E402
+    UNCHANGED,
+    read_session_section_from_hook,
+    update_session_section_from_hook,
+)
+from lib.statusline_cache import specialist as specialist_entry  # noqa: E402
 from lib.workflow_state import (  # noqa: E402
     WorkflowContext,
     append_journal_event,
     journal_path,
 )
-from lib.workflow_state.owed_gates import held_gates, owed_gates  # noqa: E402
+from lib.workflow_state.context import home_label  # noqa: E402
+from lib.workflow_state.owed_gates import (  # noqa: E402
+    GAP_GATES,
+    bind_dispatch,
+    gap_blocked_gates,
+    held_gates,
+    owed_gates,
+)
 from lib.workflow_state.schema import (  # noqa: E402
     JournalParserMissingError,
     JournalUnreadableError,
     load_entries,
 )
 
-_KIND_FOR_EVENT = {
-    "PreToolUse": "agent_dispatch_start",
-    "SubagentStop": "agent_dispatch_complete",
-}
+#: The events this hook is registered on. Only the dispatch writes a journal
+#: row; the stop names the agent that returned. The start and the stop keep the
+#: status bar's running list, matched by the agent's id, which only they carry.
+_EVENTS = ("PreToolUse", "SubagentStart", "SubagentStop")
 
 
 #: Gates whose dispatch no other hook records. ``posttooluse/gates/`` writes
@@ -224,8 +277,15 @@ def _journal_gate_dispatched(
         except JournalParserMissingError:
             # A broken install, not a missing plan file: the crash guard names it.
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            # Any other failure keeps the row: the dispatch is still recorded,
+            # with no plan file. The warning is what tells a failed read apart
+            # from a plan that names none, which reads the same in the row.
+            push_warning(
+                "[ivy-dispatch] _journal_gate_dispatched: the last plan_approved row "
+                f"was not read ({type(exc).__name__}: {exc}); "
+                "gate_dispatched g0 written with no plan file"
+            )
         trigger = "plan_approved with no paired G0 gate_verdict"
         # The plan is what G0 judges; a `plan_approved` without a `plan_file`
         # leaves the field None rather than a sentinel (journal map ticket 15).
@@ -257,6 +317,138 @@ def _journal_gate_dispatched(
         emit_noop("PreToolUse", f"{gate} gate_dispatched append rejected")
 
 
+def _emit_binding(gate: str, opened, first: bool, session_id: str | None) -> None:
+    """Say what the opening of a binding gate's tally recorded, or why nothing.
+
+    Args:
+        gate: The gate, such as ``"g4"``.
+        opened: The ``Change`` the slot's update returned.
+        first: Whether this critic's dispatch opened the tally.
+        session_id: The payload's session id.
+    """
+    label = gate.upper()
+    if not opened.applied:
+        why = "the hook input names no session" if not session_id else "the store refused the write"
+        emit_noop("PreToolUse", f"{label} tally binding not recorded ({why})")
+        return
+    dispatch, unbound = tally_dispatch(opened.current)
+    if not first:
+        held = (
+            f"bound to dispatch {dispatch.get('event_id')} in {dispatch.get('home')}"
+            if dispatch
+            else f"no dispatch row bound: {unbound}"
+        )
+        emit_noop("PreToolUse", f"{label} tally already open ({held})")
+        return
+    if dispatch:
+        line = (
+            f"[ivy-gate] recorded 1 tally binding (dispatch {dispatch.get('event_id')} "
+            f"in {dispatch.get('home')}) to side-state slot GATE_TALLY"
+        )
+    else:
+        line = (
+            f"[ivy-gate] recorded 1 unbound {label} tally to side-state slot GATE_TALLY "
+            f"(no dispatch row bound: {unbound}); its vote will write no record"
+        )
+    emit_hook_output("PreToolUse", system_message=line)
+
+
+def _record_specialist(
+    data: dict,
+    transform: Callable[[object], dict],
+    skip_if: Callable[[object], bool],
+    *,
+    quiet_when_unchanged: bool = False,
+) -> tuple[str, bool]:
+    """Write the status bar's ``specialist`` entry and say what happened, for the event's line.
+
+    Args:
+        data: The parsed hook stdin payload; its session is the file's.
+        transform: Handed the entry's current value under the file's lock; returns the value to
+            write (``lib.statusline_cache.specialist``).
+        skip_if: Handed the same value under the lock; True writes nothing.
+        quiet_when_unchanged: Say nothing when ``skip_if`` held.
+
+    Returns:
+        ``(clause, written)``: ``"; specialist: <now> (was: <before>) recorded to <path>"`` with
+        the rebuild clause when the write landed, ``"; specialist unchanged (<value>)"`` (or
+        ``""`` when quiet) when ``skip_if`` held, or ``"; specialist not recorded (<reason>)"``.
+    """
+    session_id = payload_session_id(data)
+    if not session_id:
+        return "; specialist not recorded (the hook input names no session)", False
+    outcome = update_session_section_from_hook(
+        session_id, specialist_entry.SECTION, transform, skip_if=skip_if
+    )
+    before = specialist_entry.describe(outcome.previous)
+    if outcome.written:
+        now = specialist_entry.describe(transform(outcome.previous))
+        return (
+            f"; specialist: {now} (was: {before}) recorded to {outcome.path}"
+            f"{outcome.rebuild_clause}",
+            True,
+        )
+    if outcome.reason == UNCHANGED:
+        return (
+            "" if quiet_when_unchanged else f"; specialist unchanged ({before})"
+        ), False
+    return f"; specialist not recorded ({outcome.reason})", False
+
+
+def _record_stop(data: dict) -> tuple[str, bool]:
+    """Remove a stopped agent from the bar's running list, matched by its id alone.
+
+    A stop whose id is not running writes nothing and adds nothing to the line: every agent's
+    stop reaches this hook, and a second stop of one agent finds its id gone. The read first
+    keeps such a stop off the file's lock; the write re-checks under it.
+
+    Args:
+        data: The parsed SubagentStop payload.
+
+    Returns:
+        ``(clause, written)`` as :func:`_record_specialist` gives them, or ``("", False)``.
+    """
+    agent_id = str(data.get("agent_id") or "")
+    session_id = payload_session_id(data)
+    if not agent_id or not session_id:
+        return "", False
+    current = read_session_section_from_hook(session_id, specialist_entry.SECTION)
+    if not specialist_entry.is_running(current, agent_id):
+        return "", False
+    # Quiet when another run removed the id between the read and the lock.
+    return _record_specialist(
+        data,
+        lambda cur: specialist_entry.stopped(cur, agent_id),
+        lambda cur: not specialist_entry.is_running(cur, agent_id),
+        quiet_when_unchanged=True,
+    )
+
+
+def _emit(event: str, text: str, written: bool, additional_context: str = "") -> None:
+    """Emit an event's line: ``[ivy-dispatch]`` when it records a write, ``[ivy-noop]`` otherwise.
+
+    Args:
+        event: The registered event.
+        text: The line after its prefix.
+        written: Whether the line records a write.
+        additional_context: The model's text the line carries, if any.
+    """
+    if written:
+        emit_hook_output(
+            event,
+            system_message=f"[ivy-dispatch] {text}",
+            additional_context=additional_context or None,
+        )
+    elif additional_context:
+        emit_hook_output(
+            event,
+            system_message=f"[ivy-noop] {text}",
+            additional_context=additional_context,
+        )
+    else:
+        emit_noop(event, text)
+
+
 def _resolve_identity(data: dict, event: str) -> tuple[AgentIdentity, str]:
     """Resolve which plugin agent this event concerns.
 
@@ -278,9 +470,7 @@ def _resolve_identity(data: dict, event: str) -> tuple[AgentIdentity, str]:
         tool_input = data.get("tool_input") or {}
         # A call may name no type. It then starts the default agent, so it is
         # filed and classified as that type.
-        subagent_type = (
-            str(tool_input.get("subagent_type") or "").strip() or DEFAULT_AGENT_TYPE
-        )
+        subagent_type = called_agent_type(tool_input)
         name = str(tool_input.get("name") or "").strip()
         record_dispatch(name, subagent_type, data)
         identity = classify_type(subagent_type)
@@ -302,14 +492,34 @@ def _resolve_identity(data: dict, event: str) -> tuple[AgentIdentity, str]:
             # here is always this turn's own fan-out. A second fan-out on the
             # same gate in the same turn is what `skills/ivy/SKILL.md` forbids.
             # No open time is recorded: R5 needs no age guard.
-            gate = gate_from_description(str(tool_input.get("description") or ""))
+            #
+            # A gate whose dispatch row exists before its fan-out opens binds
+            # the tally to that row here, so every record of the vote files in
+            # that row's home: the binding is computed before the locked update
+            # and only the critic that finds no tally writes it.
+            description = str(tool_input.get("description") or "")
+            gate = gate_from_description(description)
             if gate:
+                session_id = payload_session_id(data)
+                if gate in BINDABLE_GATES:
+                    bound = bind_dispatch(
+                        gate, session_id, dispatch_id_from_description(description)
+                    )
+                    opening = (
+                        opened_tally(bound, None)
+                        if isinstance(bound, dict)
+                        else opened_tally(None, bound)
+                    )
+                else:
+                    opening = opened_tally(None, None)
                 opened = side_state(data).update(
-                    GATE_TALLY, lambda v: [] if v is None else v, key=gate
+                    GATE_TALLY, lambda v: opening if v is None else v, key=gate
                 )
                 first_of_fan_out = opened.applied and opened.previous is None
                 if first_of_fan_out and gate in _JOURNALLED_GATES:
-                    _journal_gate_dispatched(gate, tool_input, payload_session_id(data))
+                    _journal_gate_dispatched(gate, tool_input, session_id)
+                elif gate in BINDABLE_GATES:
+                    _emit_binding(gate, opened, first_of_fan_out, session_id)
         return identity, ""
 
     identity = resolve_agent(data)
@@ -374,6 +584,78 @@ def _gate_refusal(ctx: WorkflowContext, agent: str) -> tuple[str, str] | None:
     return f"[ivy-dispatch] refused {agent} on {protocol}: {summary}", reason
 
 
+def _gap_refusal(data: dict) -> tuple[str, str] | None:
+    """Why a gate's critic may not run yet: GAP tickets of that gate still stand.
+
+    A G1-G5 UNSOUND opens one GAP work ticket per finding. Until each is closed
+    or the user has deferred it, the gate's next fan-out is refused, so a re-run
+    cannot vote SOUND over a finding nobody settled. The home read is the one of
+    this session's workflow, found from the payload's own session id.
+
+    Args:
+        data: The PreToolUse payload of an ``Agent`` call.
+
+    Returns:
+        ``(user_line, reason)`` when the dispatch is a critic of a gate whose GAP
+        tickets stand, else None. A ticket file it cannot read, or one naming no
+        gate, refuses nothing and is named in a warning.
+    """
+    tool_input = data.get("tool_input") or {}
+    subagent_type = called_agent_type(tool_input)
+    if classify_type(subagent_type).kind != "critic":
+        return None
+    gate = gate_from_description(str(tool_input.get("description") or ""))
+    if gate not in GAP_GATES:
+        return None
+    session_id = payload_session_id(data)
+    if session_id is None:
+        return None
+    ctx = WorkflowContext.current(session_id=session_id)
+    if ctx is None:
+        return None
+    found = gap_blocked_gates(ctx.protocol_dir)
+    if found.unreadable:
+        push_warning(
+            f"[ivy-dispatch] {len(found.unreadable)} ticket file(s) unreadable, read as "
+            f"blocking no gate: {', '.join(found.unreadable)}"
+        )
+    if found.unattributed:
+        push_warning(
+            f"[ivy-dispatch] {len(found.unattributed)} GAP ticket(s) name no gate, read as "
+            f"blocking none: {', '.join(found.unattributed)}"
+        )
+    ids = found.by_gate.get(gate)
+    if not ids:
+        return None
+
+    home = home_label(ctx.protocol_dir)
+    listed = ", ".join(ids)
+    first = ids[0]
+    user_line = (
+        f"[ivy-dispatch] refused {gate} re-run on {home}: {len(ids)} open GAP ticket(s) "
+        f"({listed})"
+    )
+    reason = "\n".join(
+        [
+            f"[ivy-dispatch] {gate} critic refused: {home} holds {len(ids)} GAP ticket(s) "
+            f"an UNSOUND {gate} vote opened, neither closed nor deferred: {listed}. The "
+            f"gate does not run again until each is cleared, in one of two ways.",
+            "If the repair fixed its finding, claim it and close it done:",
+            f'  ivy_workflow_state(action="record", act="claim", protocol="{home}", '
+            f'state={{"ticket_id": "{first}"}})',
+            f'  ivy_workflow_state(action="record", act="close", protocol="{home}", '
+            f'state={{"ticket_id": "{first}", "word": "done", "detail": "<what fixed it>"}})',
+            "If it stays unfixed, ask the user whether to defer it. Only the user defers; "
+            "on their answer, write:",
+            f'  ivy_workflow_state(action="record", act="defer", protocol="{home}", '
+            f'state={{"ticket_id": "{first}", "by": "user", '
+            '"record_id": "<the id of the question record holding the answer>"})',
+            f"Use each ticket's own id. When none is left, fan the {gate} critics out again.",
+        ]
+    )
+    return user_line, reason
+
+
 _RECOVERY_CARD = """[ivy-dispatch] Specialist dispatch — failure-recovery contract.
 
 Failure modes: timeout | context_exhaustion | partial | malformed | tool_not_found | explicit_error.
@@ -381,27 +663,25 @@ Budgets are caller patience, not a wall clock (the Agent tool exposes no timeout
 Opus-tier 180 s. Monitor your own wait, or run long dispatches in the background.
 
 On failure:
-1. Do NOT append agent_dispatch_start / _complete -- this hook writes them for you.
+1. This hook appends agent_dispatch_start at a specialist's dispatch; append none yourself.
 2. DO append progress{kind: "agent_dispatch_failure", agent, reason: <one of the six>} yourself.
-   The hook observes only that the agent completed; it cannot classify why one failed.
+   The hook cannot classify why an agent failed.
 3. Auto-retry ONCE for timeout / context_exhaustion / partial / malformed. Never auto-retry
    tool_not_found or explicit_error -- those need user input. (ivy-reviewer-agent disables retry on
    context_exhaustion: prefer its partial output to a re-dispatch.)
 4. If the retry also fails, or was skipped, AskUserQuestion with exactly three options:
    retry-manually | skip-this-agent | abandon-workflow-phase.
-   - skip     -> decision{summary: "Skip agent <name> after dispatch failure", context: <why>}
-   - abandon  -> clear the active-workflow flag and append the matching decision: cold start
-                 is the intended outcome.
-
-A start with no paired agent_dispatch_complete is normal, not a bug: the ops-skill usually clears the
-active workflow before SubagentStop, so the completion event no-ops by design.
+   - skip     -> progress{kind: "escalation", summary: "Skip agent <name> after dispatch failure",
+                 context: <why>}
+   - abandon  -> clear the active-workflow flag and append the matching progress{kind:
+                 "escalation"}: cold start is the intended outcome.
 
 Full contract, dispatch-context schema and worked example: .claude/rules/agent-dispatch.md"""
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--event", required=True, choices=sorted(_KIND_FOR_EVENT))
+    parser.add_argument("--event", required=True, choices=_EVENTS)
     args = parser.parse_args()
 
     data = read_stdin()
@@ -413,27 +693,90 @@ def main() -> int:
         emit_noop(args.event, f"not an Agent dispatch ({data.get('tool_name')!r})")
         return 0
 
+    if args.event == "PreToolUse":
+        # Before `_resolve_identity`, which opens a critic's tally: a refused
+        # fan-out must leave no tally for its next run to inherit.
+        gap = _gap_refusal(data)
+        if gap is not None:
+            user_line, reason = gap
+            emit_hook_output(args.event, system_message=user_line, deny_reason=reason)
+            return 0
+
     identity, note = _resolve_identity(data, args.event)
 
-    if identity.kind == "specialist":
-        # A dispatch can fail whether or not a workflow is active, so the
-        # recovery contract rides every PreToolUse exit of this branch.
-        card = _RECOVERY_CARD if args.event == "PreToolUse" else None
-
-        # Session-scoped: an `agent_dispatch_start` and its paired `complete`
-        # must land in the same journal, and only the session id is stable
-        # across the two events -- neither carries a file artifact, and
-        # `active_group` can move between them.
-        ctx = WorkflowContext.current(session_id=data.get("session_id") or None)
-        if ctx is None:
-            emit_hook_output(
+    if args.event == "SubagentStart":
+        # Only the bar's running list is kept here; the identity diagnostics
+        # stay with the stop, and the contract injection names an unknown
+        # plugin agent at this same event.
+        if identity.kind != "specialist":
+            emit_noop(
                 args.event,
-                system_message="[ivy-noop] no active workflow",
+                f"{identity.raw or 'unknown'} started: not a plugin specialist",
+            )
+            return 0
+        agent_id = str(data.get("agent_id") or "")
+        if not agent_id:
+            clause, written = (
+                "; specialist not recorded (the start carries no agent id)",
+                False,
+            )
+        else:
+            clause, written = _record_specialist(
+                data,
+                lambda cur: specialist_entry.started(cur, agent_id, identity.short),
+                lambda cur: specialist_entry.is_running(cur, agent_id),
+            )
+        _emit(args.event, f"{identity.short} started{note}{clause}", written)
+        return 0
+
+    # Every stop is matched by its id against the bar's running list, whatever
+    # type it carries; a stop whose id is not running adds nothing.
+    stop_clause, stop_written = (
+        _record_stop(data) if args.event == "SubagentStop" else ("", False)
+    )
+
+    if identity.kind == "specialist":
+        if args.event == "SubagentStop":
+            # The journal records a specialist at its dispatch only. A row
+            # here could be written only while a workflow was still active at
+            # the stop, which an ops-skill's own terminal clear usually
+            # prevents, and nothing read it; so the stop reads no workflow.
+            _emit(
+                args.event,
+                f"{identity.short} returned{note}; the journal records a "
+                f"specialist at its dispatch only{stop_clause}",
+                stop_written,
+            )
+            return 0
+
+        # A dispatch can fail whether or not a workflow is active, so the
+        # recovery contract rides every exit of this branch.
+        card = _RECOVERY_CARD
+
+        # Session-scoped: the row goes to the home of the workflow this
+        # session owns, found by the session id alone -- a dispatch carries
+        # no file artifact, and `active_group` is workspace-wide.
+        ctx = WorkflowContext.current(session_id=data.get("session_id") or None)
+
+        def _name_on_the_bar() -> tuple[str, bool]:
+            # After every refusal: a dispatch this hook denies names nothing.
+            return _record_specialist(
+                data,
+                lambda cur: specialist_entry.dispatched(cur, identity.short),
+                lambda cur: specialist_entry.dispatched(cur, identity.short) == cur,
+            )
+
+        if ctx is None:
+            clause, written = _name_on_the_bar()
+            _emit(
+                args.event,
+                f"{identity.short} dispatched outside a workflow; nothing journalled{clause}",
+                written,
                 additional_context=card,
             )
             return 0
 
-        if args.event == "PreToolUse" and identity.short in GATED_SPECIALISTS:
+        if identity.short in GATED_SPECIALISTS:
             refusal = _gate_refusal(ctx, identity.short)
             if refusal is not None:
                 # No start row: the dispatch does not happen.
@@ -441,7 +784,8 @@ def main() -> int:
                 emit_hook_output(args.event, system_message=user_line, deny_reason=reason)
                 return 0
 
-        kind = _KIND_FOR_EVENT[args.event]
+        clause, written = _name_on_the_bar()
+        kind = "agent_dispatch_start"
         appended = append_journal_event(
             ctx.protocol_dir,
             event_type="progress",
@@ -456,14 +800,13 @@ def main() -> int:
             session_id=payload_session_id(data),
         )
         if not appended:
-            # No write happened, so there is no path to cite and the T2
-            # template does not apply; push_warning already carries the
-            # reason. emit_noop is this codebase's "nothing persisted" form.
-            emit_hook_output(
+            # No row was appended, so there is no journal path to cite and the
+            # T2 template does not apply; push_warning already carries the
+            # reason. The line is a no-op unless the bar's entry was written.
+            _emit(
                 args.event,
-                system_message=(
-                    f"[ivy-noop] {identity.short} {kind} journal append rejected"
-                ),
+                f"{identity.short} {kind} journal append rejected{clause}",
+                written,
                 additional_context=card,
             )
             return 0
@@ -471,7 +814,7 @@ def main() -> int:
             args.event,
             system_message=(
                 f"[ivy-dispatch] {identity.short} {kind} appended to journal at "
-                f"{journal_path(ctx.protocol_dir)}{note}"
+                f"{journal_path(ctx.protocol_dir)}{note}{clause}"
             ),
             additional_context=card,
         )
@@ -485,9 +828,10 @@ def main() -> int:
         # A noop line, because a warning on a shape this common stops being
         # read. Returns here, so the "not a plugin specialist" line below
         # never doubles it.
-        emit_noop(
+        _emit(
             args.event,
-            f"SubagentStop of {agent_id[:8]}…: no agent type carried",
+            f"SubagentStop of {agent_id[:8]}…: no agent type carried{stop_clause}",
+            stop_written,
         )
         return 0
 
@@ -528,7 +872,11 @@ def main() -> int:
         # one stdout stream, which the runtime parser does not expect.
         return 0
 
-    emit_noop(args.event, f"not a plugin specialist ({identity.raw or 'unknown'})")
+    _emit(
+        args.event,
+        f"not a plugin specialist ({identity.raw or 'unknown'}){stop_clause}",
+        stop_written,
+    )
     return 0
 
 
@@ -536,16 +884,16 @@ def _event_from_argv() -> str:
     """Resolve the registered event for the crash guard, before argparse runs.
 
     The guard installs around ``main()``, so argparse has not parsed ``--event``
-    yet. Validated against ``_KIND_FOR_EVENT`` so a malformed argv cannot hand
+    yet. Validated against ``_EVENTS`` so a malformed argv cannot hand
     ``emit_hook_output`` a bad event name from inside the guard; ``PreToolUse``
     is the fallback because it is the registration that carries the dispatch
     card, and it accepts a hookSpecificOutput envelope.
     """
     argv = sys.argv
     for i, arg in enumerate(argv):
-        if arg == "--event" and i + 1 < len(argv) and argv[i + 1] in _KIND_FOR_EVENT:
+        if arg == "--event" and i + 1 < len(argv) and argv[i + 1] in _EVENTS:
             return argv[i + 1]
-        if arg.startswith("--event=") and arg[8:] in _KIND_FOR_EVENT:
+        if arg.startswith("--event=") and arg[8:] in _EVENTS:
             return arg[8:]
     return "PreToolUse"
 

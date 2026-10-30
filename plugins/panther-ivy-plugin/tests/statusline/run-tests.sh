@@ -1298,6 +1298,90 @@ claim_session '{"tickets":[{"source":"wayfinder","where":"timer-review","id":"12
 run_root_case "a peer's ticket does not show on this session's bar" \
     "ivy-only" "$PEER_ONLY_ROOT" \
     "S:case · lsp:ready" "tk:"
+
+echo "# the specialist this session dispatched last"
+# The `specialist` Session section names the specialist dispatched last in this
+# session and the agents running. The bar shows `sp:<name>` right after the
+# workflow, with `▸` while that specialist runs and ` +N` for the other
+# specialists running. A session that dispatched none shows no token, never
+# `sp:?`.
+#
+# specialist_session SPECIALIST_JSON: a healthy session file that also carries
+# SPECIALIST_JSON as its `specialist`.
+specialist_session() {
+    printf '{"version":1,"selection":{"group":"bgp","set_by":"explicit"},"mcp":{"status":"up","latency_ms":34,"last_checked_at":"%s"},"lsp":{"status":"ready","last_checked_at":"%s"},"model":{"status":"ready","last_checked_at":"%s"},"specialist":%s}' \
+        "$NOW_ISO" "$NOW_ISO" "$NOW_ISO" "$1"
+}
+SP_STOPPED='{"agent":"ivy-refiner-agent","running":[]}'
+SP_RUNNING='{"agent":"ivy-refiner-agent","running":[{"id":"a1","agent":"ivy-refiner-agent"}]}'
+SP_OTHER='{"agent":"ivy-builder-agent","running":[{"id":"a1","agent":"ivy-reviewer-agent"}]}'
+SP_BOTH='{"agent":"ivy-builder-agent","running":[{"id":"a1","agent":"ivy-reviewer-agent"},{"id":"a2","agent":"ivy-builder-agent"}]}'
+SP_META='{"agent":"ivy-meta-agent","running":[{"id":"a1","agent":"ivy-meta-agent"}]}'
+
+SP_STOPPED_ROOT="$(make_root cache-sp-stopped "$(specialist_session "$SP_STOPPED")" -)"
+run_root_case "the specialist dispatched last shows right after the workflow" \
+    "ivy-only" "$SP_STOPPED_ROOT" \
+    "🐍 bgp · wf:verify:compile · sp:refiner · S:case · lsp:ready · mcp:up 34ms · model:ready · test:frr_open.ivy"
+SP_RUNNING_ROOT="$(make_root cache-sp-running "$(specialist_session "$SP_RUNNING")" -)"
+run_root_case "a specialist that runs is marked" \
+    "ivy-only" "$SP_RUNNING_ROOT" \
+    "wf:verify:compile · sp:refiner▸ · S:case"
+run_root_case "a specialist that runs is marked beside the global too" \
+    "suppress-overlaps" "$SP_RUNNING_ROOT" \
+    "│ 🐍 bgp · wf:verify:compile · sp:refiner▸ · S:case"
+SP_OTHER_ROOT="$(make_root cache-sp-other "$(specialist_session "$SP_OTHER")" -)"
+run_root_case "another specialist running is counted, and the named one is not marked" \
+    "ivy-only" "$SP_OTHER_ROOT" \
+    "wf:verify:compile · sp:builder +1 · S:case"
+SP_BOTH_ROOT="$(make_root cache-sp-both "$(specialist_session "$SP_BOTH")" -)"
+run_root_case "the named specialist running and another counted" \
+    "ivy-only" "$SP_BOTH_ROOT" \
+    "wf:verify:compile · sp:builder▸ +1 · S:case"
+SP_META_ROOT="$(make_root cache-sp-meta "$(specialist_session "$SP_META")" -)"
+run_root_case "the maintainer command's agent is named too" \
+    "ivy-only" "$SP_META_ROOT" \
+    "wf:verify:compile · sp:meta▸ · S:case"
+run_root_case "a session that dispatched no specialist shows no token" \
+    "ivy-only" "$PART_ROOT" \
+    "wf:verify:compile · S:case · lsp:ready" "· sp:"
+
+# A `specialist` of any other shape hides the token and leaves this session's
+# other segments as they are: not an object (twice), a name that is not a
+# string, no name, and an empty name with an entry running.
+shape_n=0
+for shape in '"refiner"' 'null' '{"agent":7,"running":[]}' '{"running":[]}' \
+    '{"agent":"","running":[{"id":"a1","agent":""}]}'; do
+    shape_n=$((shape_n + 1))
+    SHAPE_ROOT="$(make_root "cache-sp-shape-$shape_n" "$(specialist_session "$shape")" -)"
+    run_root_case "a specialist of the wrong shape hides the token ($shape_n)" \
+        "ivy-only" "$SHAPE_ROOT" \
+        "S:case · lsp:ready · mcp:up 34ms · model:ready" "· sp:"
+done
+# A running list of the wrong shape, or an entry of the wrong shape, marks and
+# counts nothing; the name still shows.
+shape_n=0
+for shape in '{"agent":"ivy-refiner-agent","running":"a1"}' \
+    '{"agent":"ivy-refiner-agent","running":[{"id":1,"agent":"ivy-refiner-agent"}]}' \
+    '{"agent":"ivy-refiner-agent","running":["a1"]}'; do
+    shape_n=$((shape_n + 1))
+    SHAPE_ROOT="$(make_root "cache-sp-running-shape-$shape_n" "$(specialist_session "$shape")" -)"
+    run_root_case "a running list of the wrong shape marks nothing ($shape_n)" \
+        "ivy-only" "$SHAPE_ROOT" \
+        "wf:verify:compile · sp:refiner · S:case · lsp:ready" "▸"
+done
+
+# An unreadable session file leaves the token out with its other segments, and
+# a `specialist` in the group file is nobody's.
+SP_WRONG_VERSION_ROOT="$(make_root cache-sp-wrong-version \
+    "{\"version\":2,\"lsp\":{\"status\":\"ready\"},\"specialist\":$SP_RUNNING}" -)"
+run_root_case "a wrong-version session file shows no specialist token" \
+    "ivy-only" "$SP_WRONG_VERSION_ROOT" \
+    "S:case · [ivy: cache error]" "· sp:"
+SP_GROUP_ROOT="$(make_root cache-sp-group - \
+    "{\"version\":1,\"workflow\":{\"name\":\"verify\",\"phase\":\"compile\"},\"specialist\":$SP_RUNNING}")"
+run_root_case "a specialist in the group file is not this session's" \
+    "ivy-only" "$SP_GROUP_ROOT" \
+    "wf:verify:compile · S:case · lsp:ready" "· sp:"
 RUN_STDIN="$SCRATCH/stdin-peer.json" run_root_case \
     "another session's bar shows its own ticket" \
     "ivy-only" "$PEER_ONLY_ROOT" \
@@ -1376,7 +1460,6 @@ last_verify:
 rfc_sections_covered: []
 open_counterexamples: []
 last_iut_run: null
-deferred_layers: []
 ---
 EOF
 
@@ -1459,6 +1542,14 @@ ratchet_case "an ivy-only render with a held ticket spawns the same" "ivy-only" 
 ratchet_case "a render with the global and a held ticket spawns the same" "suppress-overlaps" \
     "jq=5 python3=0 shasum=1 cut=0 dirname=3" \
     "S:case · tk:route-audit/07 · lsp:ready"
+# So does the specialist: its three values come out of the same pass.
+specialist_session "$SP_BOTH" > "$RATCHET_ROOT/$RUN_SESSION"
+ratchet_case "an ivy-only render with a specialist spawns the same" "ivy-only" \
+    "jq=5 python3=0 shasum=1 cut=0 dirname=3" \
+    "wf:verify:compile · sp:builder▸ +1 · S:case"
+ratchet_case "a render with the global and a specialist spawns the same" "suppress-overlaps" \
+    "jq=5 python3=0 shasum=1 cut=0 dirname=3" \
+    "wf:verify:compile · sp:builder▸ +1 · S:case"
 cp "$SCRATCH/ratchet-session.json" "$RATCHET_ROOT/$RUN_SESSION"
 rm -f "$FAKE_IVY/protocol-testing/bgp/PROJECT.md"
 
@@ -1534,7 +1625,7 @@ echo "# one ordered list names the segments"
 LIST_COPY="$SCRATCH/statusline-list-copy"
 cp -R "$PLUGIN_ROOT/scripts/statusline" "$LIST_COPY"
 printf '%s\n' 'render_stub() { printf "STUB"; }' > "$LIST_COPY/segments/stub.sh"
-LIST_NAMES="protocol workflow session claim lsp mcp model testfile"
+LIST_NAMES="protocol workflow specialist session claim lsp mcp model testfile"
 list_lines="$(grep -c -- "$LIST_NAMES" "$LIST_COPY/main.sh")"
 sed "s/$LIST_NAMES/$LIST_NAMES stub/" "$LIST_COPY/main.sh" > "$LIST_COPY/main.sh.new"
 mv "$LIST_COPY/main.sh.new" "$LIST_COPY/main.sh"

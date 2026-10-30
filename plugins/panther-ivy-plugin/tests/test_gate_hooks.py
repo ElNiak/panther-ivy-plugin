@@ -213,6 +213,31 @@ def test_g3_silent_on_layer_edit():
         assert _is_noop_envelope(out)
 
 
+def test_g3_card_gathers_the_test_files_coverage_against_its_own_protocol():
+    """The card asks `stats` for the test file and its protocol, uncut, never the matrix.
+
+    Without a full index a test-file path fails, and the card says what to do then.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ws = _make_workspace(tmpdir, workflow="build", phase="write")
+        out = _run(
+            RUN_GATE,
+            {"tool_name": "Edit", "tool_input": {"file_path": ws["test_file"]}},
+            extra_argv=["--id", "g3"],
+            env_overrides={"IVY_WORKSPACE_ROOT": tmpdir},
+        )
+        assert out is not None
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        assert (
+            'ivy_coverage(mode="stats", protocol=<protocol>, relative_path=<file_path>, compact=False)'
+            in ctx
+        )
+        assert 'mode="matrix"' not in ctx
+        assert "get_test_scope" in ctx
+        assert "`ivy_index()` and call again" in ctx
+        assert "the figure is protocol-wide" in ctx
+
+
 # ----- G2 and G3 follow the edit, not one workflow -----
 
 _EDIT_GATES = [
@@ -279,30 +304,19 @@ IVY_IUT_TEST = "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_iut_test"
 SERENA_DIAGNOSTICS = "mcp__plugin_panther-ivy-plugin_serena__ivy_diagnostics"
 
 
-@pytest.mark.parametrize("delivery", ["wire", "markdown"])
-def test_g5_emits_on_iut_test_completion(posttooluse_seeds, delivery):
-    """G5 must fire on both shapes a hook can receive for an ivy_iut_test result.
+def test_g5_emits_on_iut_test_completion(posttooluse_seeds):
+    """G5 fires on an ivy_iut_test reply, its artifacts read from the reply header.
 
-    ``wire`` is what the runtime actually delivers: ivy-lsp attaches the
-    result dict as ``structuredContent`` and Claude Code hands hooks
-    ``JSON.stringify`` of it, dropping the text blocks (captured 2026-09-07,
-    session ``f2102acf``). ``markdown`` is the fenced render a server without
-    ``structuredContent`` would send, which ``_first_json_object`` still has
-    to decode. Both reach ``parse_g5`` through ``fenced_json``, so the gate's
-    artifacts must come out identical -- this case is what pins that, since
-    every other G5 test drives the markdown path alone.
+    The runtime hands the hook the reply's text blocks, opening with the
+    header the engine writes: the run's ``output_dir``,
+    ``verdict``, ``test_name`` and ``iut_name`` are header lines.
     """
     with tempfile.TemporaryDirectory() as tmpdir:
         ws = _make_workspace(tmpdir, workflow="refine", phase="iut-pass")
         output_dir = str(Path(tmpdir) / "outputs" / "run-001")
-        if delivery == "wire":
-            tool_response = posttooluse_seeds.wire(
-                "ivy_iut_test_fail", output_dir=output_dir
-            )
-        else:
-            tool_response = posttooluse_seeds.blocks(
-                posttooluse_seeds.fence("ivy_iut_test_fail", output_dir=output_dir)
-            )
+        tool_response = posttooluse_seeds.blocks(
+            posttooluse_seeds.reply("ivy_iut_test_fail", output_dir=output_dir)
+        )
         out = _run(
             RUN_GATE,
             {"tool_name": IVY_IUT_TEST,
@@ -323,6 +337,35 @@ def test_g5_emits_on_iut_test_completion(posttooluse_seeds, delivery):
         assert g5[0]["payload"]["artifacts"]["verdict"] == "fail"
         assert g5[0]["payload"]["artifacts"]["test_name"] == "bgp_server_test_session"
         assert g5[0]["payload"]["artifacts"]["iut_name"] == "frr_bgp"
+
+
+_POINTER = {"digest": "cd" * 32, "size": 42, "sub_kind": "tool_output", "protocol": "bgp"}
+
+
+@pytest.mark.parametrize("preserved", [_POINTER, None], ids=["kept", "absent"])
+def test_g5_dispatch_carries_the_runs_preserved_output(posttooluse_seeds, preserved):
+    """The gate's determination cites the run its critics judged; the row names it."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ws = _make_workspace(tmpdir, workflow="refine", phase="iut-pass")
+        tool_response = posttooluse_seeds.blocks(
+            posttooluse_seeds.reply(
+                "ivy_iut_test_fail",
+                output_dir=str(Path(tmpdir) / "outputs" / "run-001"),
+                preserved_output=preserved,
+            )
+        )
+        _run(
+            RUN_GATE,
+            {"tool_name": IVY_IUT_TEST, "tool_response": tool_response},
+            extra_argv=["--id", "g5"],
+            env_overrides={"IVY_WORKSPACE_ROOT": tmpdir},
+        )
+        (g5,) = [e for e in _read_journal(ws["journal"])
+                 if e["type"] == "gate_dispatched" and e["payload"]["gate"] == "g5"]
+        if preserved is None:
+            assert "preserved_output" not in g5["payload"]
+        else:
+            assert g5["payload"]["preserved_output"] == preserved
 
 
 def test_g5_survives_a_non_dict_experiment_summary(capsys):
@@ -353,29 +396,30 @@ def test_g5_survives_a_non_dict_experiment_summary(capsys):
     assert "test_passed=<unknown>" in ctx
 
 
-def test_g5_noop_names_the_truncation_and_writes_nothing(posttooluse_seeds):
-    """A fence the server cut mid-object leaves G5 nothing to dispatch on.
+def test_g5_dispatches_on_a_reply_the_server_cut(posttooluse_seeds):
+    """A long run's artifacts survive the server's cut, so G5 still dispatches.
 
-    ``ivy_iut_test`` has no formatter, so its dict reaches a hook only as a
-    JSON fence — and that fence carries up to 10 KB of captured log blobs
-    against an 8000-char default cap. When the cut lands inside the fence
-    the gate must say so rather than emit a generic skip.
+    An IUT reply carries up to 10 KB of captured log tails against an
+    8000-char default cap. The cut applies to the body alone and the reply
+    header is put on after it, so the run's output directory and verdict are
+    always whole and G5 has them to dispatch on.
     """
     with tempfile.TemporaryDirectory() as tmpdir:
         ws = _make_workspace(tmpdir, workflow="refine", phase="iut-pass")
         text = posttooluse_seeds.truncate(
-            posttooluse_seeds.text("ivy_iut_test_fail"), at=60
+            posttooluse_seeds.text("ivy_iut_test_fail"), at=10
         )
-        out = _run(
+        _run(
             RUN_GATE,
             {"tool_name": IVY_IUT_TEST,
              "tool_response": posttooluse_seeds.blocks(text)},
             extra_argv=["--id", "g5"],
             env_overrides={"IVY_WORKSPACE_ROOT": tmpdir},
         )
-        assert _is_noop_envelope(out)
-        assert "truncat" in out["systemMessage"].lower(), out["systemMessage"]
-        assert not _read_journal(ws["journal"])
+        (g5,) = [e for e in _read_journal(ws["journal"])
+                 if e["type"] == "gate_dispatched" and e["payload"]["gate"] == "g5"]
+        assert g5["payload"]["artifacts"]["output_dir"] == "outputs/ivy-iut-run-001"
+        assert g5["payload"]["artifacts"]["verdict"] == "fail"
 
 
 def test_g5_silent_on_other_tools(posttooluse_seeds):
@@ -436,13 +480,14 @@ def test_g4_emits_with_pass_status_hint_on_the_verify_fixture(posttooluse_seeds)
                    for e in events)
 
 
-def test_g4_reports_fail_on_the_shape_the_current_server_sends(posttooluse_seeds):
-    """A failing verify reaches the hook as ``format_error``, not as ``FAIL``.
+def test_g4_does_not_audit_an_error_envelope(posttooluse_seeds):
+    """A tool that broke has refuted nothing: its reply reads ERROR, never FAIL.
 
-    ``ivy_lsp/mcp/tools/__init__.py:378`` routes any result whose ``success``
-    is falsy to ``format_error`` before the per-tool formatter runs, and
-    ``run_ivy_check`` always sets that key. So the heading never appears and
-    a status hint keyed on ``status == "FAIL"`` alone would read UNKNOWN.
+    ``_format_result`` routes a falsy ``success`` with a message to
+    ``format_error``, and the reply header states the outcome ``safe_tool``
+    derives for it, ERROR ``internal_error``. Read as a failure, it would send
+    three G4 critics to audit a verification that never ran. The error is
+    still journalled.
     """
     with tempfile.TemporaryDirectory() as tmpdir:
         ws = _make_workspace(tmpdir, workflow="refine", phase="executed")
@@ -454,30 +499,26 @@ def test_g4_reports_fail_on_the_shape_the_current_server_sends(posttooluse_seeds
             env_overrides={"IVY_WORKSPACE_ROOT": tmpdir},
         )
         assert out is not None
-        ctx = out["hookSpecificOutput"]["additionalContext"]
-        assert "has returned (FAIL)" in ctx
-        assert "(FAIL)" in out["systemMessage"]
+        assert "not dispatched" in out["systemMessage"], out["systemMessage"]
         events = _read_journal(ws["journal"])
-        assert any(e["type"] == "gate_dispatched" and e["payload"]["gate"] == "g4"
-                   for e in events)
+        assert not any(e["type"] == "gate_dispatched" and e["payload"]["gate"] == "g4"
+                       for e in events)
         errors = [e for e in events if e["type"] == "error"]
         assert errors and errors[0]["payload"]["pattern"] == (
             "MCP tool returned failure: Unknown error"
         )
 
 
-def test_g4_reports_fail_on_the_structured_content_shape_the_runtime_delivers(
+def test_g4_reports_fail_on_the_reply_the_runtime_delivers(
     posttooluse_seeds,
 ):
-    """The shape that actually reaches the hook is the result dict, not markdown.
+    """A failing verify's reply header says FAIL, and G4 audits it.
 
-    ivy-lsp attaches the raw dict as ``structuredContent`` and Claude Code
-    (2.1.260-263) hands hooks that JSON instead of the text block, so the
-    ``**Error**`` render of the test above never arrives on the wire. Observed
-    2026-09-07: this exact failing verify produced a G4 hint of UNKNOWN and no
-    ``error`` event. The fixture carries the dict verbatim from the ivy-mcp
-    log; the hint must be FAIL and the error event must carry the real
-    ``error_summary``, which the markdown path never had.
+    The fixture's ``_result`` is a failing verify's dict, verbatim from the
+    ivy-mcp log, with the outcome the engine computes for it (FAIL
+    ``diagnostic_error``), and
+    its reply is the engine's render: the hint must be FAIL and the error
+    event must name the failure in the tool's own words with the real detail.
     """
     with tempfile.TemporaryDirectory() as tmpdir:
         ws = _make_workspace(tmpdir, workflow="refine", phase="executed")
@@ -498,16 +539,43 @@ def test_g4_reports_fail_on_the_structured_content_shape_the_runtime_delivers(
                    for e in events)
         errors = [e for e in events if e["type"] == "error"]
         assert errors and errors[0]["payload"]["pattern"] == (
-            "MCP tool returned failure: ping_application.ivy:5: unknown type: ip.endpoint"
+            "verification failed: ping_application.ivy:5: unknown type: ip.endpoint"
         )
+
+
+@pytest.mark.parametrize("preserved", [_POINTER, None], ids=["kept", "absent"])
+def test_g4_dispatch_carries_the_verify_runs_preserved_output(
+    posttooluse_seeds, preserved
+):
+    """The verify run the G4 critics judge is cited by the pointer the engine returned."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ws = _make_workspace(tmpdir, workflow="refine", phase="executed")
+        payload = posttooluse_seeds.payload("ivy_verify_error_structured")
+        reply = posttooluse_seeds.reply(
+            "ivy_verify_error_structured", preserved_output=preserved
+        )
+        _run(
+            RECORD_WORKFLOW_ERROR,
+            {"tool_name": payload["tool_name"],
+             "tool_input": payload["tool_input"],
+             "tool_response": posttooluse_seeds.blocks(reply)},
+            env_overrides={"IVY_WORKSPACE_ROOT": tmpdir},
+        )
+        (g4,) = [e for e in _read_journal(ws["journal"])
+                 if e["type"] == "gate_dispatched" and e["payload"]["gate"] == "g4"]
+        if preserved is None:
+            assert "preserved_output" not in g4["payload"]
+        else:
+            assert g4["payload"]["preserved_output"] == preserved
 
 
 def _iut_failure_payload(posttooluse_seeds, **outcome_changes) -> dict:
     """The structured failed-run seed, its outcome edited by ``outcome_changes``."""
     payload = posttooluse_seeds.payload("ivy_iut_test_fail_structured")
-    result = json.loads(payload["tool_response"])
-    result["outcome"].update(outcome_changes)
-    payload["tool_response"] = json.dumps(result)
+    outcome = dict(payload["_result"]["outcome"], **outcome_changes)
+    payload["tool_response"] = posttooluse_seeds.blocks(
+        posttooluse_seeds.reply("ivy_iut_test_fail_structured", outcome=outcome)
+    )
     return payload
 
 
@@ -602,19 +670,27 @@ def test_a_passing_iut_run_whose_logs_say_timed_out_journals_nothing(
 ):
     """Captured evidence is not a diagnosis.
 
-    ``ivy_iut_test`` reaches the hook as a JSON fence embedding
-    ``test_stdout`` / ``test_stderr`` / ``iut_logs``. BGP logs say "hold timer
-    expired" and "connection timed out" on entirely healthy runs, so a
-    timeout search over the whole render turns a PASS into a durable
-    ``error`` event in the workflow journal.
+    An ``ivy_iut_test`` reply's body embeds the tails of ``test_stdout`` /
+    ``test_stderr`` / ``iut_logs``. BGP logs say "hold timer expired" and
+    "connection timed out" on entirely healthy runs, so a timeout search over
+    the whole reply turns a PASS into a durable ``error`` event in the
+    workflow journal.
     """
+    from lib.outcome_contract import PASS, evidence, make
+
     with tempfile.TemporaryDirectory() as tmpdir:
         ws = _make_workspace(tmpdir, workflow="experiment", phase="iut-pass")
-        text = posttooluse_seeds.fence(
-            "ivy_iut_test_fail",
-            verdict="pass",
-            iut_logs="bgpd: hold timer expired, connection timed out\n",
+        passed = make(
+            "ivy_iut_test",
+            PASS,
+            evidence_=evidence("checks", evaluated=1, discharged=1),
         )
+        text = posttooluse_seeds.reply(
+            "ivy_iut_test_fail", verdict="pass", outcome=passed
+        ).replace(
+            "bgpd: NOTIFICATION sent", "bgpd: hold timer expired, connection timed out"
+        )
+        assert "hold timer expired" in text
         out = _run(
             RECORD_WORKFLOW_ERROR,
             {"tool_name": IVY_IUT_TEST,
@@ -643,7 +719,9 @@ def test_a_compile_failure_mentioning_a_timeout_is_still_a_compile_failure(
         )
         assert _is_noop_envelope(out)
         errors = [e for e in _read_journal(ws["journal"]) if e["type"] == "error"]
-        assert errors and errors[0]["payload"]["pattern"] == "compilation failed"
+        assert errors and errors[0]["payload"]["pattern"] == (
+            "compilation failed: z3 timed out while solving the isolate"
+        )
 
 
 def test_a_real_timeout_render_is_journalled_as_a_timeout(posttooluse_seeds):
@@ -770,7 +848,9 @@ def test_g5_abstain_holds_the_gate(posttooluse_seeds):
             RUN_GATE,
             {
                 "tool_name": IVY_IUT_TEST,
-                "tool_response": posttooluse_seeds.wire("ivy_iut_test_fail", output_dir=output_dir),
+                "tool_response": posttooluse_seeds.blocks(
+                    posttooluse_seeds.reply("ivy_iut_test_fail", output_dir=output_dir)
+                ),
             },
             extra_argv=["--id", "g5"],
             env_overrides={"IVY_WORKSPACE_ROOT": tmpdir},

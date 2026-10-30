@@ -18,8 +18,8 @@ After writing or modifying Ivy specifications, run this verification loop:
 
 1. **`ivy_diagnostics(mode="structural")`** — Fast structural check (milliseconds). Fix: missing `#lang`, unresolved includes, unmatched braces.
 2. **`ivy_verify`** — Formal property verification. If FAIL: read error line → locate with Grep/LSP go-to-definition → diagnose (missing invariant? action bug? missing precondition?) → fix → re-verify.
-3. **`ivy_coverage`** (mode="stats") — Check MUST requirement coverage. If low, add missing `before`/`after` monitors with bracket tags.
-4. **`ivy_coverage`** (mode="matrix") — Review assertion-to-requirement mapping. Add bracket tags (`# [rfcNNNN:X.Y]`) to uncovered assertions.
+3. **`ivy_coverage`** (mode="stats") — Check MUST requirement coverage. If low, add missing `before`/`after` monitors with RFC tags.
+4. **`ivy_coverage`** (mode="gaps", with `protocol` and the test file) — List the uncovered requirements and the orphan annotations. For each uncovered requirement, write or tag the assertion that checks it with that requirement's RFC tag.
 5. **Anti-pattern checklist** — before declaring work complete:
    - Missing `after init` → relations/functions start with arbitrary values, not defaults
    - Ungrounded variables in invariants → `invariant sent(P, N)` means "for ALL P and N, sent is true"

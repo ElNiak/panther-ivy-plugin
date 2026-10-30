@@ -55,7 +55,7 @@ LATER_STAMP = "2026-10-06T09:00:30+00:00"
 
 SERVER_PID = 4242
 
-_DOWN = {"status": "down", "last_error": "pid-check-failed"}
+_DOWN = {"status": "down", "last_error": "died"}
 
 
 def _activity_line(tool: str = IVY_TOOL) -> str:
@@ -93,7 +93,7 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def ps(monkeypatch: pytest.MonkeyPatch) -> _Ps:
     """No real ``ps``: the sandbox refuses it, and a heal must be shown to spend none."""
     table = _Ps()
-    monkeypatch.setattr(server_evidence._session(), "pid_state", table)
+    monkeypatch.setattr(importlib.import_module("lib.hook_utils.session"), "pid_state", table)
     return table
 
 
@@ -507,3 +507,35 @@ def test_a_heal_attempt_stays_inside_the_registration(ws, server_evidence_seeds,
     message = out["systemMessage"]
     assert "; recorded mcp up (" in message or "; mcp left down (" in message, message
     assert elapsed < 3.0, f"activity.py took {elapsed:.2f} s on a heal attempt (registration: 5 s)"
+
+
+class TestKeepDown:
+    """An ``unknown`` never replaces a recorded ``down``: the write condition on a new value."""
+
+    def test_an_unknown_is_written_over_anything_but_a_recorded_down(self):
+        mcp_heal = importlib.import_module("lib.mcp_heal")
+        condition = mcp_heal.keep_down({"status": "unknown"})
+        assert condition is not None
+        assert condition({"status": "down", "last_error": "died"}) is True
+        assert condition({"status": "up"}) is False
+        assert condition({"status": "unknown"}) is False
+        assert condition(None) is False
+
+    @pytest.mark.parametrize("status", ["up", "starting", "down"])
+    def test_any_other_value_is_written_without_a_condition(self, status):
+        mcp_heal = importlib.import_module("lib.mcp_heal")
+        assert mcp_heal.keep_down({"status": status}) is None
+
+    def test_the_condition_holds_under_the_write_lock(self, ws):
+        """Through the library's write: an ``unknown`` meets the recorded ``down`` and is skipped."""
+        mcp_heal = importlib.import_module("lib.mcp_heal")
+        _seed_mcp(ws, _DOWN)
+        unknown = {"status": "unknown"}
+
+        outcome = sc.update_session_section_from_hook(
+            SID, "mcp", unknown, skip_if=mcp_heal.keep_down(unknown)
+        )
+
+        assert not outcome.written
+        assert outcome.reason == sc.UNCHANGED
+        assert mcp_heal.records_down(outcome.previous)

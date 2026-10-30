@@ -496,14 +496,14 @@ def test_known_workflows_agree_across_repos(
 ) -> None:
     """Both surfaces must recognise the same workflow names.
 
-    The two halves are not symmetric in reach, which is the point. The
-    plugin's ``set_active_workflow`` has **no production caller** -- grepped
-    2026-09-10: only this test suite and the package's own ``__init__``. The
-    production writer of ``.panther-ivy/active-workflow`` is the MCP tool
+    The two halves are not symmetric in reach, which is the point. The only
+    writer of ``.panther-ivy/active-workflow`` is the MCP tool
     ``ivy_workflow_state(action="set")`` in ivy-lsp, a separate process that
-    cannot import the plugin's copy. So a validation added only to the plugin
-    side runs nowhere, and this test exists to keep the copy that *does* run
-    from drifting away from the one that documents the intent.
+    cannot import the plugin's copy, and it warns on a name outside its own
+    set. The plugin's copy is the one the readers judge the flag by --
+    ``validate_active_workflow`` and the ``VALID_MODES`` PROJECT.md is rendered
+    against -- so this test keeps what the writer accepts quietly from
+    drifting away from what the readers recognise.
 
     An unrecognised name is warned about, never rejected: it may belong to a
     workflow being added, and refusing the write would leave the caller with no

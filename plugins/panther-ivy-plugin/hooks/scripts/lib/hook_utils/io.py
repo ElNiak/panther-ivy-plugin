@@ -74,9 +74,9 @@ def _utc_now() -> str:
 def _cap(value: str, limit: int) -> str:
     """Truncate ``value`` to ``limit`` UTF-8 bytes, never mid-character.
 
-    Byte length rather than character count, because the bound that matters is
-    ``append_record``'s 1 KB row: a row measured in characters can still cross
-    it, and a row that crosses it loses its atomicity guarantee.
+    Byte length rather than character count, because what the cap keeps small
+    is the row as written to disk: a value measured in characters can still run
+    to several times its limit in bytes.
     """
     raw = value.encode("utf-8")
     if len(raw) <= limit:
@@ -114,11 +114,12 @@ def run_hook_main(
     past the registration's timeout, is a timeout's evidence** — the runtime
     kills the process before any ``finally`` can run, so the absence is the
     signal, and it is an absence in a file rather than in a transcript. Nothing
-    here can raise into the hook: the recorder swallows its own failures onto
-    stderr, and it writes nothing at all when ``IVY_OBSERVABILITY_ENABLED=0`` or
-    when the payload names no session — an ambient id is not this run's, and
-    the run's own line says ``outcome record not written`` (hook-review ticket
-    44).
+    here can raise into the hook: the recorder notes its own failures on
+    stderr, and a failure building the record or writing its start row, both
+    before ``main``, is also said on the run's own line. It writes nothing at
+    all when ``IVY_OBSERVABILITY_ENABLED=0`` or when the payload names no
+    session — an ambient id is not this run's, and the run's own line says
+    ``outcome record not written`` (hook-review ticket 44).
 
     **A statusline write result the hook never read rides the end row**
     (Statusline Repair ticket 39, plan-time ruling P1). One read before the
@@ -371,7 +372,13 @@ class _OutcomeRecord:
     Never raises. Every method is wrapped, because this is bookkeeping inside
     the one function whose job is to stop a hook failing loudly: a recorder
     that raised would turn every hook run into the crash it exists to observe.
-    A failure writes a single line to stderr and the run continues unrecorded.
+    A failure writes a single line to stderr, and the run goes on without the
+    record, or without the row that failed. A failure building the record or
+    writing its start row is also said on the run's own line, as a pushed
+    warning: both happen before ``main``, so the run's emit is still ahead,
+    and a lost start row is the trace a timeout of this run would have left.
+    The end row is written after the emit, so its failure is noted on stderr
+    alone.
 
     Disabled — writing nothing at all, not an empty row — when observability
     is off (``IVY_OBSERVABILITY_ENABLED`` or the ``observability_enabled``
@@ -437,7 +444,10 @@ class _OutcomeRecord:
             self._base = base
             self._enabled = True
         except BaseException as exc:  # noqa: BLE001
-            self._note(exc)
+            push_warning(
+                f"[ivy-hook] outcome record failed while being set up "
+                f"({self._note(exc)}); this run is not recorded"
+            )
 
     def start(self) -> None:
         """Write the row that says this hook began. Its pair may never come."""
@@ -446,7 +456,10 @@ class _OutcomeRecord:
         try:
             self._write({"ts": _utc_now(), **self._base, "phase": "start"})
         except BaseException as exc:  # noqa: BLE001
-            self._note(exc)
+            push_warning(
+                f"[ivy-hook] outcome record failed at its start row "
+                f"({self._note(exc)}); a timeout of this run would leave no trace"
+            )
 
     def end(
         self,
@@ -507,16 +520,31 @@ class _OutcomeRecord:
         self._store.append_record(HOOK_OUTCOMES, row)
 
     @staticmethod
-    def _note(exc: BaseException) -> None:
-        """Report the recorder's own failure where it cannot corrupt stdout."""
+    def _note(exc: BaseException) -> str:
+        """Report the recorder's own failure where it cannot corrupt stdout.
+
+        Args:
+            exc: The exception the recorder caught.
+
+        Returns:
+            ``<Type>: <text>``, the description written to stderr, for a
+            caller that also says it on the run's line; the type name alone
+            when the text cannot be formatted. Never raises.
+        """
+        described = type(exc).__name__
         try:
-            sys.stderr.write(
-                f"[ivy-hook] outcome record failed: {type(exc).__name__}: {exc}\n"
-            )
+            described = f"{described}: {exc}"
+            sys.stderr.write(f"[ivy-hook] outcome record failed: {described}\n")
         except Exception:
             pass
+        return described
 
 
+# The runtime's hook event names, copied by hand from Claude Code's hooks
+# documentation, which is the only list of them. A test
+# (``tests/test_hooks_json_contract.py``) checks that every event
+# ``hooks.json`` registers is in this set; nothing can check that the set is
+# complete.
 VALID_EVENT_NAMES = frozenset({
     "PreToolUse",
     "PostToolUse",
@@ -820,15 +848,12 @@ def is_ivy_tool(tool_name: str, base_names: "frozenset[str] | set[str]") -> bool
 def unwrap_tool_response(raw: object) -> str:
     """Flatten a PostToolUse tool result into the text the server rendered.
 
-    The ivy-lsp MCP server renders every tool result to markdown, but it also
-    attaches the raw result dict as ``structuredContent``, and Claude Code
-    (2.1.260 through 2.1.263, observed 2026-09-07) prefers that field: it
-    serialises the dict into ``content`` and drops the text blocks. So an
-    ivy-tools hook receives JSON text, not ``## Verification: PASS...``; the
-    markdown content-block shape is kept for servers that send no
-    ``structuredContent``. Built-in tools still deliver plain dicts, and the
-    runtime has historically also used a ``{"content": [...]}`` envelope, so
-    all shapes are accepted and reduced to one string that
+    The ivy-lsp MCP server renders every tool result to markdown that opens
+    with its reply header, and sends no ``structuredContent`` on stdio, so an
+    ivy-tools hook receives a list of text blocks (observed on Claude Code
+    2.1.312). Built-in tools, ``Agent`` among
+    them, deliver dicts, and the runtime has also used a ``{"content": [...]}``
+    envelope, so all shapes are accepted and reduced to one string that
     :func:`lib.hook_utils.rendered_result.parse_rendered_result` can read.
 
     Args:
@@ -838,8 +863,8 @@ def unwrap_tool_response(raw: object) -> str:
         A single string. A list yields the ``text`` of each
         ``{"type": "text"}`` block joined by newlines (other block types are
         ignored); a dict carrying a ``content`` list is unwrapped
-        recursively; a dict carrying a ``content`` string (the runtime's
-        structuredContent envelope) yields that string; any other dict is
+        recursively; a dict carrying a ``content`` string yields that
+        string; any other dict is
         serialised as JSON; a string is returned unchanged; anything else
         yields ``""``. Never raises.
     """
@@ -858,8 +883,6 @@ def unwrap_tool_response(raw: object) -> str:
         if isinstance(raw.get("content"), list):
             return unwrap_tool_response(raw["content"])
         if isinstance(raw.get("content"), str):
-            # The runtime's structuredContent envelope: the server's dict is
-            # already serialised into ``content`` and the text blocks are gone.
             return raw["content"]
         try:
             return json.dumps(raw, default=str)
@@ -952,13 +975,12 @@ def _write_ledger_row(
     so the warning rides the same envelope.
 
     Concurrency: PostToolUse hooks fire in parallel, so several hook processes
-    append here with no lock. That ``O_APPEND`` discipline now lives in the
+    append here with no lock. That ``O_APPEND`` discipline lives in the
     append-log kind — ``lib/side_state/_store.py::append_record`` is the one
-    writer of an append-log, and it warns when a row exceeds 1 KB. Staying
-    under that bound is still this function's job, which is why ``first_line``
-    is truncated to 120 characters: small writes to a regular file do not
-    interleave in practice. (``PIPE_BUF`` is a *pipe* guarantee and does not
-    govern a regular file; the discipline is the same, the reason is not.)
+    writer of an append-log; it checks no row size, and its comment says what
+    was measured of concurrent appends. ``first_line`` is still truncated to
+    120 characters, so a row stays small to read whatever text was injected.
+    (``PIPE_BUF`` is a *pipe* guarantee and does not govern a regular file.)
 
     Args:
         event_name: The hook event this emit is for.

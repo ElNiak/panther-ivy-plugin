@@ -1,5 +1,5 @@
 {
-  "session_id": "135acf24-0000-0000-0000-000000000000",
+  "session_id": "00000000-0000-4000-8000-000000000003",
   "hook_event_name": "PostToolUse",
   "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_diagnostics",
   "tool_input": {
@@ -9,9 +9,58 @@
   "tool_response": [
     {
       "type": "text",
-      "text": "## Diagnostics (full mode)\n**File**: `bgp_connection.ivy`\n**Found**: 1 error, 2 warnings\n\n### Issues (1)\n- [X] `bgp_connection.ivy:42` unresolved symbol: hold_time"
+      "text": "**Outcome**: PASS\n**Evidence**: none, 1 evaluated, 1 discharged, 0 refuted, 0 skipped\n**Contract**: 1.0.0\n**Success**: true\n**File**: protocol-testing/bgp/bgp_stack/bgp_connection.ivy\n\n## Diagnostics (full mode)\n**File**: `protocol-testing/bgp/bgp_stack/bgp_connection.ivy`\n**Found**: 1 error, 2 warnings\n\n### Issues (3)\n- [X] `bgp_connection.ivy:42` unresolved symbol: hold_time\n- [!] `bgp_connection.ivy:10` action 'open' has no monitor\n- [!] `bgp_connection.ivy:20` action 'close' has no monitor"
     }
   ],
-  "_provenance": "ivy-lsp formatters, 2026-09-04",
-  "_provenance_note": "Produced by running ivy-lsp's real format_tool_result on a successful ivy_diagnostics result dict (IVY_LSP_NO_CONTEXT_BANNER=1). Success results are NOT routed to format_error, so this is the shape the wire actually carries for ivy_diagnostics."
+  "_provenance": "ivy-lsp _format_result, 2026-10-29",
+  "_provenance_note": "tool_response is the reply the engine renders for _result, a text-block list as Claude Code delivers it to a hook since the engine sends no structuredContent on stdio. _result is a result dict reconstructed field by field from the rendered markdown this fixture held before (ivy-lsp formatters, 2026-09-04); an outcome it lacked was computed by the engine's own function for this tool. Regenerate it by rendering _result with ivy-lsp's _format_result; never edit the reply by hand.",
+  "_result": {
+    "success": true,
+    "file": "protocol-testing/bgp/bgp_stack/bgp_connection.ivy",
+    "mode": "full",
+    "diagnostics": [
+      {
+        "message": "unresolved symbol: hold_time",
+        "line": 42,
+        "severity": "error",
+        "source": "ivy-semantic",
+        "file": "bgp_connection.ivy"
+      },
+      {
+        "message": "action 'open' has no monitor",
+        "line": 10,
+        "severity": "warning",
+        "source": "ivy-semantic",
+        "file": "bgp_connection.ivy"
+      },
+      {
+        "message": "action 'close' has no monitor",
+        "line": 20,
+        "severity": "warning",
+        "source": "ivy-semantic",
+        "file": "bgp_connection.ivy"
+      }
+    ],
+    "diagnostic_count": 3,
+    "error_count": 1,
+    "warning_count": 2,
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_diagnostics",
+      "status": "PASS",
+      "reason": null,
+      "detail": "",
+      "evidence": {
+        "kind": "none",
+        "evaluated": 1,
+        "discharged": 1,
+        "refuted": 0,
+        "skipped": 0,
+        "subjects": [],
+        "unevaluated": [],
+        "witness": {}
+      },
+      "partial": false
+    }
+  }
 }

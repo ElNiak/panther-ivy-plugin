@@ -29,6 +29,8 @@ sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 
 from lib.hook_utils import session as plugin_session  # noqa: E402
 
+from tests import _parity  # noqa: E402
+
 _NUMBERED = re.compile(r"^\s*([1-7])\.\s+(.*\S)\s*$")
 _ID_SOURCES = ("IVY_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
 
@@ -77,7 +79,7 @@ def _parent_is_claude(monkeypatch, *modules) -> None:
 
 @pytest.fixture
 def engine():
-    mod = pytest.importorskip("ivy_lsp.infra.observability.session")
+    mod = _parity.import_engine("ivy_lsp.infra.observability.session")
     from ivy_lsp.infra.config import reset_config
 
     reset_config()

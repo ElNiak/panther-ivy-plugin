@@ -20,12 +20,12 @@ and ``make``, so they are the engine's shapes rather than hand-written guesses.
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
 import pytest
 
+from tests._reply import reply_text
 from tests.test_gate_hooks import (
     IVY_VERIFY,
     RECORD_WORKFLOW_ERROR,
@@ -97,7 +97,7 @@ def _fold_outcome(status: str, *, reason=None, detail: str):
 
 
 def _wire(outcome: dict, **extra) -> str:
-    """The result dict as the runtime delivers it: bare JSON text."""
+    """The result as the runtime delivers it: the reply header, then no body."""
     payload = {
         "success": outcome["status"] == oc.PASS,
         "duration_seconds": 0.38,
@@ -105,7 +105,7 @@ def _wire(outcome: dict, **extra) -> str:
         "outcome": outcome,
     }
     payload.update(extra)
-    return json.dumps(payload)
+    return reply_text(payload)
 
 
 # --- the parser ----------------------------------------------------------------

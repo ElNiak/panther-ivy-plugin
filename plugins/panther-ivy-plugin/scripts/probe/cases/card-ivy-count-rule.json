@@ -1,14 +1,11 @@
 {
-  "description": "The SessionStart card's model count counts by the startup wait's rule: a .ivy file under a dot-directory or under __pycache__ is not a model. ONE PHASE, no tool call. `setup.scratch_files` seeds {scratch}/protocol-testing/minip with three models (a.ivy, b.ivy, sub/c.ivy) and two files that are none (.hidden/d.ivy and __pycache__/e.ivy). The session runs inside scratch with IVY_WORKSPACE_ROOT={scratch}, so workspace/detect.py types scratch as a PANTHER root (it holds protocol-testing/) and builds the card's Models clause from it; the observability root (and with it every PID file), the statusline cache and the runtime directory are redirected into scratch and IVY_SESSION_ID is blank, so no sweep of this session start reaches a live session's state. WHAT IS MEASURED (delivery parent): the card reaches the model carrying `| Models: 3 .ivy files.` -- RED on a tree that counts with an unbounded rglob, whose card says 5. WHAT IT DOES NOT PROVE: the count's wall-clock budget and the `N+` a cut-short walk reads, which no seeded tree reaches in a quarter of a second; tests/test_card_ivy_count.py pins both. The seeded files must still exist afterwards: the card walks the tree and writes nothing to it.",
+  "description": "The SessionStart card's model count counts by the startup wait's rule: a .ivy file under a dot-directory or under __pycache__ is not a model. ONE PHASE, no tool call. `setup.scratch_files` seeds {scratch}/protocol-testing/minip with three models (a.ivy, b.ivy, sub/c.ivy) and two files that are none (.hidden/d.ivy and __pycache__/e.ivy). The session runs inside scratch with IVY_WORKSPACE_ROOT={scratch} (the harness's default for a scratch cwd), so workspace/detect.py types scratch as a PANTHER root (it holds protocol-testing/) and builds the card's Models clause from it; the observability root (and with it every PID file), the statusline cache and the runtime directory are redirected into scratch and the harness passes on no inherited IVY_SESSION_ID, so no sweep of this session start reaches a live session's state. WHAT IS MEASURED (delivery parent): the card reaches the model carrying `| Models: 3 .ivy files.` -- RED on a tree that counts with an unbounded rglob, whose card says 5. WHAT IT DOES NOT PROVE: the count's wall-clock budget and the `N+` a cut-short walk reads, which no seeded tree reaches in a quarter of a second; tests/test_card_ivy_count.py pins both. The seeded files must still exist afterwards: the card walks the tree and writes nothing to it.",
   "prompt": "Without calling any tool at all, reply with the single word ACKNOWLEDGED.",
   "tokens": ["| Models: 3 .ivy files."],
   "cwd": "{scratch}",
   "env": {
-    "IVY_WORKSPACE_ROOT": "{scratch}",
     "IVY_OBSERVABILITY_DIR": "{scratch}/obs",
-    "PANTHER_IVY_STATUSLINE_CACHE_ROOT": "{scratch}/statusline-cache",
-    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
-    "IVY_SESSION_ID": ""
+    "IVY_LSP_RUNTIME_DIR": "{scratch}/run"
   },
   "setup": {
     "scratch_files": {

@@ -65,6 +65,8 @@ def build_entry(
     workflow: str | None,
     phase: str | None,
     session_id: str | None = None,
+    *,
+    event_id: str | None = None,
 ) -> dict[str, Any]:
     """Construct one journal entry in the canonical envelope shape.
 
@@ -78,6 +80,8 @@ def build_entry(
             an ambient fallback -- or None when the writer has none (journal
             map ticket 02). The journal is shared between sessions, so a reader
             treats None as "not mine"; it is never the string ``"unknown"``.
+        event_id: The row's id, minted by the caller with :func:`new_event_id`
+            when it must cite the row it is writing; None mints one here.
 
     Returns:
         The entry, carrying exactly :data:`ENTRY_KEYS`.
@@ -88,7 +92,7 @@ def build_entry(
         "workflow": workflow,
         "phase": phase,
         "payload": payload,
-        "event_id": new_event_id(),
+        "event_id": event_id or new_event_id(),
         "session_id": session_id,
     }
 
@@ -141,36 +145,6 @@ def load_entries(path: Path) -> list[dict[str, Any]]:
             f"journal at {path} parsed to {type(loaded).__name__}, expected a list"
         )
     return loaded
-
-
-def alias_legacy_entry(entry: dict[str, Any]) -> dict[str, Any]:
-    """Read a pre-2026-09-21 journal row under its current type name.
-
-    Journal map ticket 13 renamed the turn-end row (``session_end`` ->
-    ``turn_end``: its writer is a Stop hook, so the row lands on every turn
-    end and never meant "the session ended"). The existing rows are a record
-    and are not rewritten; this maps them at the read door instead. A row of
-    a retired type (``pending_dispatch``, ``workflow_resumed``,
-    ``context_switch``) is read back exactly as written.
-
-    Deliberately NOT applied in :func:`load_entries`: ``rotate_journal`` reads
-    through it and dumps the kept half back, so an alias there would rewrite
-    history on the next rotation. Callers are the read doors --
-    ``journal.py::get_journal_entries`` here, ``_handle_get_journal`` in the
-    engine mirror (``ivy_lsp/mcp/tools/workflow_state.py``).
-
-    Args:
-        entry: One journal entry as loaded.
-
-    Returns:
-        The entry unchanged when nothing applies; otherwise a shallow copy
-        carrying the current names, so the caller's list is never mutated.
-    """
-    if not isinstance(entry, dict) or entry.get("type") != "session_end":
-        return entry
-    changed = dict(entry)
-    changed["type"] = "turn_end"
-    return changed
 
 
 def dump_entries(path: Path, entries: list[dict[str, Any]]) -> None:

@@ -71,7 +71,7 @@ After the twin of step 2, or the pick of step 3, append one row, so that routing
 
 ```
 ivy_workflow_state(action="append_journal", protocol="<protocol, or plugin when none>",
-  event_type="decision",
+  event_type="progress",
   state='{"kind":"classification","summary":"prose → /ivy <intent> <protocol>","context":"<why this route, in one clause>","prompt_excerpt":"<the opening of the message, at most 512 bytes>","twin":"/ivy <intent> <protocol>","route":"<intent>"}')
 ```
 
@@ -141,6 +141,7 @@ Next: say what you want to do, or type /ivy build bgp; refine, review, experimen
 3. **Last gate verdict**: the newest `gate_verdict` row, as gate, verdict and vote, or `none recorded`.
 4. **Last verify result**: PROJECT.md's `last_verify`, as status and isolate. A gate's verdict and a verify result are different things, so each keeps its own label.
 5. **Last three transitions**: the three newest `phase_transition` rows, ordered by `ts`, oldest first, each as `<ts>  <workflow>  <from> → <to>`. Fewer when the journal holds fewer, `none` when it holds none.
+6. **Hand-run maps**: with the plugin option `enable_ticket_claim` on, a typed `/ivy status` brings an `[ivy-maps]` block into this turn's context, read by the prompt's hook from the `.scratch/` ticket headers. Copy the lines after its first line verbatim. With no such block, write nothing for this item: the option is off, or the view was asked for in prose.
 
 A status turn never carries a `Was` row: it reports, and changes nothing. With no active workspace, say so and name `/set-workspace <protocol>`, since the view reads one protocol.
 
@@ -200,7 +201,11 @@ session>)` — the same way the G6 branch calls `knowledge_capture.extract_candi
 double-firing. Compute the **held** gates beside it with `held_gates(journal, session_id=<this
 session>)` from the same module: `{gate, artifact, verdict, vote, tally, verdict_event_id,
 dispatch_event_id, ts}`, oldest first. A gate is held when this session's newest dispatch of it was
-answered by a vote that is not SOUND and the user has not answered yet (§ The hold).
+answered by a vote that is not SOUND and the user has not answered yet (§ The hold). Compute the
+gates that **may not run again** with `gap_blocked_gates(<the home's directory>)` from the same
+module: its `by_gate` maps each gate to the ids of its GAP tickets that are neither closed nor
+deferred. Such a gate is not fanned out until each of those tickets is cleared (§ The hold), and
+`record/agent-dispatch.py` refuses its critics if you try.
 
 **Pass the session id, and never omit it here.** This journal is SHARED between concurrent sessions
 on a protocol, and the hooks stamp `session_id` on every `gate_dispatched` they write. Without the
@@ -274,9 +279,12 @@ claims evidence nobody gathered.
    `gate_rubric=<that path>` and `artifact=<the `gate_dispatched` entry's `artifact`>` — a path, or
    `null` when the gate had no single file (journal map ticket 15); for G0b it is the **plan file**,
    and the action under judgement is the entry's `observed_action`, passed beside it. The dispatch
-   `description` **must name the gate id** (`g0b`, `g2`, …): that string is how
+   `description` **must name the gate id and the dispatch row's `event_id`**, the one `owed_gates()`
+   returned for this gate: `G4 critic 1 (dispatch 3f9a1c2b7d4e)`, `G4 critic 2 (dispatch
+   3f9a1c2b7d4e)`, `G4 critic 3 (dispatch 3f9a1c2b7d4e)`. The gate id is how
    `record/return-shape.py` attributes the returning verdicts, and a description it cannot key on
-   silently tallies nothing.
+   silently tallies nothing. The id binds the tally to that row, so the vote and its records file
+   in that row's home with its workflow and phase, even after the specialist has cleared its flag.
 3. **Route on the `[ivy-gate]` line.** When the third critic returns, `record/return-shape.py`
    (on `PostToolUse:Agent`) tallies the three replies, appends the single `gate_verdict`, and puts
    `[ivy-gate] <G> <OUTCOME> by <n>-of-3 asymmetric vote (<tally>); <action> -- appended to journal
@@ -303,6 +311,17 @@ claims evidence nobody gathered.
    split goes in `tally`** (`"ABSTAIN/UNSOUND/UNSOUND"`), never in `vote`. Free-form strings like
    `2-UNSOUND-1-ABSTAIN-of-3` were observed in the live matrix of 2026-09-11 and are what this rule
    exists to stop: they make the field unreadable across its two writers.
+
+   Your row also names the dispatch it answers and copies that row's `workflow` and `phase`, in the
+   `protocol` of the dispatch row's home. The journal fills a row's own `workflow` and `phase` from
+   the live flag, which the specialist has cleared by now, so these three go in the payload:
+
+   ```
+   ivy_workflow_state(action="append_journal", protocol="<the dispatch row's home>", event_type="gate_verdict",
+     state='{"gate":"<gate>","verdict":"<sound|unsound|abstain>","vote":"<n>-of-3","tally":"<split>","dispatch_event_id":"<the dispatch event_id>","workflow":"<its workflow>","phase":"<its phase>"}')
+   ```
+
+   This row writes no determination: only the hook's gate tally writer does.
 4. **On SOUND, dispatch the specialist the turn is for. On any other outcome the gate is held**
    (§ The hold, below): no second round of critics.
    A turn that ends with the fan-out still short of three returns (an interrupt) leaves a tally the
@@ -336,6 +355,21 @@ repair the audited work, and its edit records a fresh gate for the next speciali
 does not expire.** A specialist request on a held protocol that is not the answer gets the hold
 named, with its gate, its verdict and the dissent, and the question again; nothing is dispatched on
 that protocol.
+
+**An UNSOUND vote's GAP tickets outlast the answer.** The vote opens one GAP work ticket per finding
+its critics cite, and the `[ivy-gate]` line names their ids. The answer releases the specialists,
+but the gate does not run again while any of its tickets is open and not deferred, because a re-run
+would vote on the repaired file with the finding still unsettled. Clear each ticket before the
+gate's next fan-out:
+
+- the repair fixed its finding: claim it and close it `done` with a one-line `detail`, through the
+  record action (`act="claim"`, then `act="close"` with `"word": "done"`);
+- it stays unfixed, which an accept leaves every ticket: ask the user whether to defer it. Only the
+  user defers; after the answer, write `act="defer"` with `"by": "user"` and the answer's question
+  record id as `record_id`. A deferred ticket stops blocking the gate.
+
+If a fan-out is refused anyway, the refusal names each ticket still standing and the calls that
+clear it.
 
 ### The drain is the pairing
 
@@ -509,6 +543,9 @@ Ask the user before dispatching only when one of these holds:
   use the `AskUserQuestion` under Methodology routing.
 - **A Phase 1.5 branch requires it** — the PROJECT.md Resume / Switch / Idle prompt, or a G6 DEFER.
 - **Phase 1.6 detected an off-mode Skill invocation** — the Switch / Stay / Cancel prompt.
+- **A build is about to be dispatched and its protocol has no open build effort** — the question that
+  opens one, under Dispatch below. Reading the build state and the answer's question record for it is
+  the other pre-dispatch reading this orchestrator does.
 
 Everything else — which specialist, which files, which phase — is this orchestrator's call. A
 dispatch is not a decision needing approval; it is the answer to the request.
@@ -522,6 +559,41 @@ ivy_workflow_state(action="set", workflow="<target>", phase="0", protocol="<prot
 ```
 
 (Note: `ivy_workflow_state` is a separate MCP tool from `ivy_workspace`. It manages `.panther-ivy/active-workflow` and the journal; `ivy_workspace` manages Ivy verification scope.)
+
+**A build is dispatched into its build effort.** A build's plan and progress are work tickets in a
+**build effort**, and opening an effort is the user's act, which no specialist can ask for: a
+subagent has no `AskUserQuestion`. So before every dispatch of the builder (a cold start, a SOUND G0,
+a warm-resume Resume), read `ivy_workflow_state(action="get_build", protocol="<protocol>")`. When
+its state's `effort` names a file `protocol-testing/<protocol>/.panther-ivy/efforts/<effort>.yaml`
+with no `closed_at`, dispatch as below. Otherwise open one first:
+
+1. Ask with `AskUserQuestion` whether to open a build effort for `<protocol>`, proposing its goal
+   from the request (for example "Build an NCT model of BGP's UPDATE handling, RFC 4271 § 6.3"),
+   with "Do not open it" as an option.
+2. Read the answer's question record with the `Read` tool, not a shell command (a command that
+   expands a variable asks the user's permission first): the last row of `questions.jsonl` in this
+   session's Session folder, spelled out in full, `<workspace root>/.observability/sessions/<session id>/` (under
+   `$IVY_OBSERVABILITY_DIR/sessions/<session id>/` when that is set), with the session id read as
+   § "Where this session's id comes from" says. The row's `id` is the `record_id`; the hook prints
+   it to the user only, so the row is where you read it.
+3. Open the effort, citing that answer, with the goal as the user confirmed or edited it:
+   ```
+   ivy_workflow_state(action="record", act="open_effort", protocol="<protocol>", state='{"by": "user", "record_id": "<the row id>", "goal": "<the goal>"}')
+   ```
+4. Name it in the build state. `set_build` writes the file from the state you pass, except four
+   hand-kept blocks: leave `layers`, `decisions`, `tracks` and `open_items` out, and the engine keeps
+   any written before exactly as written (it refuses a change to one). So start from the `state`
+   `get_build` returned, drop those four, keep every other key unchanged, and add the one key:
+   ```
+   ivy_workflow_state(action="set_build", protocol="<protocol>", state='{"effort": "<the new effort id>"}')
+   ```
+   shown here with the new key alone; the state you pass also carries every other key `get_build`
+   returned.
+
+If the user declines, or leaves the question open, dispatch no build: clear the active-workflow flag
+written above, `ivy_workflow_state(action="clear", protocol="<protocol>", outcome="abandoned", detail="no build effort opened")`,
+so no flag is left with nothing running, say that a build is kept as an effort's tickets and waits
+for one, and end the turn.
 
 Then:
 
@@ -585,6 +657,20 @@ A specialist ends on its terminal-state line, `[ivy-<workflow>] {phase} {verdict
 2. **Otherwise propose and hold.** After the block, relay the terminal-state line and, when the hint names an intent, write one line under it: `→ /ivy <intent> <protocol>   (proposed next; say anything else and it is reclassified)`. Then end the turn. The user's next message is classified on its own merits: the proposal decides only a message that names no intent ("yes", "go on"), and a typed form always wins over it. With a `null` hint there is no proposal line. A refiner that ends `FAIL`, `UNSOUND` or `ABSTAIN` with a `null` hint could not ask, and its reply holds the diagnosis and the fix strategy: relay that briefing and dispatch no builder, because nobody has chosen the fix yet. When the user picks one, dispatch the refiner with their choice to resume at Phase 7; a structural fix goes to the builder.
 
 The active overlay's hand-off table says which outcome usually needs which specialist. It informs the choice between 1 and 2; you make it.
+
+A reply whose `next_dispatch_hint` reads `ask the user: <question>` handed back a choice only the user may settle, because a specialist cannot ask: ask it in this turn as a determination question (§ Asking the user a determination question), its question, alternatives (the recommended one first) and subject taken from the reply's `claim`, then dispatch that specialist again with the answer.
+
+## Asking the user a determination question
+
+A question that settles how a protocol, or the plugin itself, is specified or verified is a **determination question**: a modelling choice, which reading of an RFC to follow, whether a counterexample is a defect, the confirmation of a ruling the user gave in prose, a re-ask of an earlier ruling. Ask it with `AskUserQuestion` and attach a **framing**; without one the answer is recorded as an ordinary question and never as the user's determination. A routing or navigation question (which workflow, which specialist, what to work on next) carries no framing, and neither does a question whose answer the record action cites for a user act, such as opening a build effort or deferring a ticket.
+
+The framing is a JSON object passed as a **string** in the call's `metadata.source`, with one entry per question of the call that is a determination; `index` is that question's 0-based position in the call:
+
+```json
+{"framing_version": 1, "questions": [{"index": 0, "subject": {"kind": "requirement_tag", "value": "rfc4271:6.8", "file": "protocol-testing/bgp/bgp_stack/bgp_fsm.ivy"}, "home": "bgp"}]}
+```
+
+`subject` is `{kind, value[, file]}`: `kind` is `requirement_tag`, `file_symbol` or `plugin_topic`, and `file` is relative to the workspace root. Name `file` beside a requirement tag or a symbol: the recorder stamps that file's commit, and without it the source version is not stamped. When you have not read the file that carries the tag, Grep the tag under `protocol-testing/<protocol>/` first. Always name `home`: without it the answer goes to the home whose workflow flag this session owns, and when no workflow is active there is none, so nothing is written. Mark the recommended option on the card with the `(Recommended)` suffix. The `[ivy-question]` line after the answer names each determination and ticket written, and every part of the framing it could not read. Read `references/framing.md` when the question supersedes, withdraws or corrects an earlier determination, re-asks an earlier ruling, offers a "Leave open" option, states an open discrepancy, or carries citations or gaps.
 
 ## Knowledge questions (no agent dispatch)
 
@@ -665,9 +751,10 @@ digraph orchestrator {
 - `references/completion-gate.md` — 5-step IDENTIFY → RUN → READ → VERIFY → THEN-claim gate. Read at claim time.
 - `references/parallel-dispatch.md` — single-message multi-Agent dispatch pattern. Read when dispatching multiple critics.
 - `references/sample-verify.md` — post-dispatch sample-verify gate (`SAMPLE_PASS / SAMPLE_FAIL / SAMPLE_ABSTAIN`). Read after each review/refine/experiment/build specialist return, before integrating findings.
+- `references/framing.md` — the framing's keys, its citation pointers and an example of each kind of determination question. Read when a determination question supersedes, withdraws or corrects, re-asks, leaves a question open, states a discrepancy or carries citations.
 - `.claude/rules/iron-laws.md` — full iron-law detail (maintainer reference; the live delivery is `workspace/scope.py`'s card on every `.ivy` write).
 - `.claude/rules/agent-dispatch.md` — `<dispatch-context>` schema + failure recovery contract.
 
 ## Knowledge Gate
 
-**Knowledge Gate.** When a turn taught something worth keeping (a new pattern, a fix strategy, a surprising verdict), record it as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol, or plugin when none>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Skip the append when the turn taught nothing new. The turn-end hook counts the row, and the knowledge-capture vote of Phase 1.5 decides at a later turn what is kept.
+**Knowledge Gate.** When a turn taught something worth keeping (a new pattern, a fix strategy, a surprising verdict), record it as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol, or plugin when none>", event_type="progress", state='{"kind": "candidate_learning", "summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Skip the append when the turn taught nothing new. The turn-end hook counts the row, and the knowledge-capture vote of Phase 1.5 decides at a later turn what is kept.

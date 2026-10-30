@@ -64,8 +64,8 @@ not a sequence.
   whichever peer `IVY_SESSION_ID` or the workspace session file named, and
   stamped the new flag with that peer's id.
 - `record/g1-blueprint-done.py` (matcher: `mcp__.*ivy_workflow_state`) — on an
-  `action="set"` with `workflow="build"` and `phase="2"` that the engine accepted (the tool
-  response's `success`), appends `gate_dispatched{gate: g1}` to the home the call
+  `action="set"` with `workflow="build"` and `phase="2"` that the engine accepted (the reply
+  header's `**Success**: true`), appends `gate_dispatched{gate: g1}` to the home the call
   named, `journal_destination(tool_input.protocol, session_id)`, unless this
   session already has an unpaired g1 there. It depends on nothing its three siblings on this matcher write:
   the flag stamp, the engine-row stamp and PROJECT.md are all irrelevant to it, and
@@ -155,7 +155,7 @@ not a sequence.
   `dispatch_g5` handler emits the G5 trace-analysis dispatch directive and
   appends a `gate_dispatched` journal event.
 - `record/workflow-error.py` and `render/tool-result.py` (matcher:
-  `mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(verify|compile|diagnostics|coverage|iut_test|quality)`
+  `mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(verify|compile|diagnostics|coverage|iut_test|quality|assumptions|manifest)`
   — anchored on the server because Serena also exposes `ivy_diagnostics`) —
   record-workflow-error appends `error` journal events on failure patterns
   and, after `ivy_verify`, emits the G4 verification-gate dispatch directive
@@ -163,11 +163,13 @@ not a sequence.
   — the server's result has already reached the model — only a one-line,
   workflow-neutral verdict (`ivy_verify`/`ivy_compile`/`ivy_iut_test`) or a one-line
   digest of the result's key/value pairs
-  (`ivy_coverage`/`ivy_diagnostics`/`ivy_quality`). Both read the result
-  through `lib/hook_utils/rendered_result.py`, which accepts the shape the
-  runtime actually delivers — the server's `structuredContent` dict as JSON
-  text (Claude Code drops the rendered-markdown text block when that field
-  is present; observed 2026-09-07) — as well as the markdown itself.
+  (`ivy_coverage`/`ivy_diagnostics`/`ivy_quality`/`ivy_assumptions`/`ivy_manifest`).
+  Both read the result through `lib/hook_utils/rendered_result.py`, which
+  reads the reply header the runtime delivers: ivy-lsp sends no
+  `structuredContent` on stdio, so the hook receives the reply's markdown,
+  which opens with the header. Claude Code delivers a reply's
+  `structuredContent` in place of its text when both are present, which is
+  why stdio carries none. A reply that opens with no header reads UNKNOWN.
 - `record/skill-invocation.py` (matcher: `Skill`) — for plugin skills
   (`panther-ivy-plugin:*`), flips the session-activity flag (side-state slot
   `SESSION_ACTIVITY`, cited by the T1 clause on its `[ivy-skill]` line) and
@@ -188,10 +190,10 @@ not a sequence.
 | `render/workflow-aware-annotation.py` | `WorkflowContext.visible(session_id)` (this session's flag, else the only flag there is, else none), `tool_input.file_path` or `subagent_type`/`prompt`, and for a specialist the `skills:` frontmatter of `agents/<agent>.md` under the plugin root | on a `.ivy` write, the `test_file` section of the session's entry for its group in its current-test file via `statusline_cache.update_current_test_from_hook` (the shared cache via `update_from_hook` only when the payload names no session -- `session_id` omitted or `"unknown"`, hook-review ticket 46); on a specialist `Agent` dispatch, the session-activity flag and no statusline section; orientation hint via `additional_context` |
 | `posttooluse/lint/ivy.py` | edited file, the payload's `agent_id` | the session-activity flag; in a subagent, `additional_context` with finding bullets and an `[ivy-lint]` summary in `system_message`; in the main session, an `[ivy-noop]` line; for an unreadable file, the `Could not read file` finding in both |
 | `statusline/claim.py` | `tool_input.file_path`, the payload's `cwd` and `session_id`, `tool_response.structuredPatch` (else `tool_input.new_string` or `content`), the ticket headers under the tracker root, the plugin option `enable_ticket_claim` | the `claim` Session section of this session's file through `lib/ticket_claim.py`, only when it changed, removed when the session holds no ticket; the claim-line notice via `additional_context` |
-| `record/journal-stamp.py` | the payload's `session_id`, `tool_use_id`, `transcript_path` and `agent_id`; `tool_input.protocol` and `state.by`; `tool_response`'s `act`, `record_id`, `ticket_id`, `at`, `protocol_dir`/`journal_protocol_dir` and `journal_event_ids`; the record file; for a determination the transcript's tail, `.claude-plugin/plugin.json` and `git` on the plugin root | the record's `null` session fields carrying `at`, under the record lock; the named journal rows' `session_id`, under `journal_lock`; the `claim` Session section of this session's file and of a former holder's, through `lib/ticket_claim.py`, source `record` |
-| `posttooluse/gates/run-gate.py --id g0b\|g2\|g3\|g5` (logic in `posttooluse/gates/gate_handlers.py`) | per-gate inputs: G2/G3 read `tool_input.file_path` (the row's `artifact`, never its address) + `WorkflowContext.current(None, session_id)` (the flag this session owns) + `build-state.yaml`; G5 reads the run artifacts out of the `_format_generic` JSON fence in `tool_response` + `journal_destination(tool_input.protocol, session_id)` + active-workflow state + `build-state.yaml`; G0b reads `tool_input.file_path` or `tool_input.command` + journal entries (most recent `plan_approved` + any `gate_dispatched`/`gate_verdict` for `g0b`) for the F-C1/F-C2/F-C3 timestamp-pairing rule (no plan-mode check; orphan re-fires after 2h) | `gate_dispatched` journal event; per-gate dispatch directive via `additional_context` |
-| `record/workflow-error.py` | `tool_response` (unwrapped + parsed), `WorkflowContext.current(tool_input.protocol, session_id)`, `build-state.yaml` | `error` journal entry on pattern match; `gate_dispatched` journal entry after `ivy_verify`; G4 dispatch directive via `additional_context` |
-| `record/g1-blueprint-done.py` | `tool_input.action`/`phase`/`protocol`/`workflow`, `tool_response` (unwrapped; `success`), `journal_destination(tool_input.protocol, session_id)`, the home's journal (every row, for `owed_gates(…, window_hours=None, session_id=…)`), `build-state.yaml` (`methodology`) | `gate_dispatched{gate: g1}` journal event, or nothing on any `[ivy-noop]` path |
+| `record/journal-stamp.py` | the payload's `session_id`, `tool_use_id`, `transcript_path` and `agent_id`; `tool_input.protocol` and `state.by`; the reply header's `**Act**`, `**Record id**`, `**Ticket id**`, `**At**`, `**Protocol dir**`/`**Journal protocol dir**` and `**Journal event ids**` lines; the record file; for a determination the transcript's tail, `.claude-plugin/plugin.json` and `git` on the plugin root | the record's `null` session fields carrying `at`, under the record lock; the named journal rows' `session_id`, under `journal_lock`; the `claim` Session section of this session's file and of a former holder's, through `lib/ticket_claim.py`, source `record` |
+| `posttooluse/gates/run-gate.py --id g0b\|g2\|g3\|g5` (logic in `posttooluse/gates/gate_handlers.py`) | per-gate inputs: G2/G3 read `tool_input.file_path` (the row's `artifact`, never its address) + `WorkflowContext.current(None, session_id)` (the flag this session owns) + `build-state.yaml`; G5 reads the run artifacts from the reply header in `tool_response` (`**Output dir**`, `**Verdict**`, `**Test**`, `**IUT**`, `**Protocol**`, `**Experiment summary**`, `**Preserved**`) + `journal_destination(tool_input.protocol, session_id)` + active-workflow state + `build-state.yaml`; G0b reads `tool_input.file_path` or `tool_input.command` + journal entries (most recent `plan_approved` + any `gate_dispatched`/`gate_verdict` for `g0b`) for the F-C1/F-C2/F-C3 timestamp-pairing rule (no plan-mode check; orphan re-fires after 2h) | `gate_dispatched` journal event; per-gate dispatch directive via `additional_context` |
+| `record/workflow-error.py` | `tool_response` (unwrapped; its reply header, and the body's `### Error Summary`), `WorkflowContext.current(tool_input.protocol, session_id)`, `build-state.yaml` | `error` journal entry on pattern match; `gate_dispatched` journal entry after `ivy_verify`; G4 dispatch directive via `additional_context` |
+| `record/g1-blueprint-done.py` | `tool_input.action`/`phase`/`protocol`/`workflow`, `tool_response` (unwrapped; the reply header's `**Success**`), `journal_destination(tool_input.protocol, session_id)`, the home's journal (every row, for `owed_gates(…, window_hours=None, session_id=…)`), `build-state.yaml` (`methodology`) | `gate_dispatched{gate: g1}` journal event, or nothing on any `[ivy-noop]` path |
 | `record/clear-held-claims.py` | `tool_input.action`, the payload's `session_id`, every home's `.panther-ivy/tickets/<id>.yaml` (id-shaped names only) | nothing; the held claims and the calls that settle them via `additional_context` |
 | `record/skill-invocation.py` | `tool_input.skill`, `${CLAUDE_PLUGIN_ROOT}/skills/<name>/references/*.md` | the session-activity flag (plugin skills only); references payload via `additional_context`. No statusline section (hook-review ticket 39, R6), no journal write. |
 

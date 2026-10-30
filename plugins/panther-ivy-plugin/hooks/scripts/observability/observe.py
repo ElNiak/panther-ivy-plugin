@@ -8,10 +8,16 @@ Which tool calls it records. At PreToolUse and PostToolUse, the calls its
 matcher in hooks.json names: MCP tools, Bash, Write, Edit, Agent and Skill.
 The high-frequency read-only tools (Read, Grep, Glob) are left out so they do
 not flood the log. A Skill row names a skill only when the model calls the
-Skill tool; a skill preloaded into an agent and a command the user types reach
-no tool event and leave no row. An AskUserQuestion call is not recorded here,
-because the Question record keeps every question. PostToolUseFailure is
-registered for every tool, so a failed call of any tool gets a row.
+Skill tool. A skill or command the user types, of this plugin or any other,
+reaches the hook on UserPromptExpansion, whose row keeps its name, its source
+and its kind, never its arguments; the UserPromptSubmit row's preview still
+keeps the first 100 characters of the typed line, arguments included. A typed
+skill that runs as a fork fires no such event and leaves no row of its own. A
+skill preloaded into an agent leaves no Skill row: the SubagentStart row names
+the agent, whose file lists the skills it preloads. An AskUserQuestion call
+is not recorded here, because the Question record keeps every question.
+PostToolUseFailure is registered for every tool, so a failed call of any tool
+gets a row.
 
 Usage:
     python3 observe.py --event PreToolUse < hook_input.json
@@ -88,7 +94,7 @@ try:
         unwrap_tool_response,
         user_lines,
     )
-    from lib.hook_utils.rendered_result import structured_object
+    from lib.hook_utils.rendered_result import reply_header
     _HAS_HOOK_UTILS = True
 except ImportError:
     _HAS_HOOK_UTILS = False
@@ -98,8 +104,8 @@ except ImportError:
         """Degraded stand-in: the contract capture is skipped without hook_utils."""
         return raw if isinstance(raw, str) else ""
 
-    def structured_object(text: str) -> dict | None:
-        """Degraded stand-in: no decoder, so no contract fields are recorded."""
+    def reply_header(text: str) -> dict | None:
+        """Degraded stand-in: no reader, so no contract fields are recorded."""
         return None
 
 
@@ -218,25 +224,6 @@ class _ReportingParser(argparse.ArgumentParser):
         raise _ArgvError(message)
 
 
-_DEFAULT_SKIP_TOOLS = {"Read", "Grep", "Glob", "LS"}
-
-
-def _resolve_skip_tools() -> set[str]:
-    """Read the skip-list from $IVY_OBSERVABILITY_SKIP_TOOLS or fall back to the default.
-
-    The env var is a comma-separated list of tool names. An empty string value
-    disables skipping entirely (every tool is logged). The default (`Read`,
-    `Grep`, `Glob`, `LS`) prevents the highest-frequency read-only tools from
-    flooding the JSONL observability stream.
-    """
-    override = os.environ.get("IVY_OBSERVABILITY_SKIP_TOOLS")
-    if override is None:
-        return set(_DEFAULT_SKIP_TOOLS)
-    return {t.strip() for t in override.split(",") if t.strip()}
-
-
-_SKIP_TOOLS = _resolve_skip_tools()
-
 # The plugin's own MCP server. Its PostToolUse tool_response has never been
 # captured, so every consumer of it was written against a guess; recording it
 # here is what lets the next session freeze the real wire shape.
@@ -248,21 +235,23 @@ _TOOL_RESPONSE_CAP = 4096
 _TOOL_INPUT_VALUE_CAP = 200
 # The two blocks of an ivy-tools result the hook contract reads (ticket 07 of
 # the hook-tool-contract map, 2026-09-10). Recorded whole and apart from the
-# capped verbatim response: the engine appends ``outcome`` LAST, so the 4096
-# cap above kept it in 29 of 285 captured responses, and ``_context`` in 181.
-# Hooks receive the untruncated result; only this record was blind.
-_CONTRACT_FIELDS = ("outcome", "_context")
+# capped verbatim response: both are read from the reply header and kept parsed,
+# so a reader of the record gets them as fields rather than as text to re-read.
+# ``banner`` is the context banner's ``**Label**: value`` pairs, the workspace
+# context the reply states.
+_CONTRACT_FIELDS = ("outcome", "banner")
 # ...but "recorded whole" was never sustainable, and these two were the only
 # captures in this file with no ceiling at all. A JSONL row too large for a
 # reader to load is a row that was not really recorded, so each block gets the
 # same 4 KB budget the verbatim response has. An oversize block is replaced by
-# its own size rather than dropped: "there was a _context here and it was 38 KB"
+# its own size rather than dropped: "there was a banner here and it was 38 KB"
 # is what a reader investigating the gap needs, and silence is not.
 _CONTRACT_FIELD_CAP = 4096
 _KNOWN_EVENTS = {
     "PreToolUse", "PostToolUse", "PostToolUseFailure", "SessionStart",
     "SessionEnd", "Stop", "SubagentStart", "SubagentStop",
-    "UserPromptSubmit", "Notification", "PermissionRequest", "PreCompact",
+    "UserPromptSubmit", "UserPromptExpansion", "Notification",
+    "PermissionRequest", "PreCompact",
 }
 
 
@@ -361,28 +350,27 @@ def _capped_block(block: dict) -> dict:
 
 
 def _capture_contract_fields(raw: object) -> dict:
-    """Pull ``outcome`` and ``_context`` out of an ivy-tools result, each capped.
+    """Pull ``outcome`` and ``banner`` out of an ivy-tools result's reply header, each capped.
 
-    The result arrives as the server's ``structuredContent`` dict serialised to
-    JSON text (the shape the runtime delivers), as that dict itself, or as a
-    content-block list wrapping the text; all three reduce to one dict here.
+    The result arrives as markdown opening with its reply header, wrapped in a
+    content-block list; the header's reader returns the outcome envelope and
+    the context banner's ``**Label**: value`` pairs. ``banner`` is what the
+    reply states of the workspace context; the engine's context dict itself
+    does not reach Claude Code.
 
     The two blocks are capped **independently**, at
-    :data:`_CONTRACT_FIELD_CAP` each, so one oversized ``_context`` cannot
+    :data:`_CONTRACT_FIELD_CAP` each, so one oversized ``banner`` cannot
     cost the reader the ``outcome`` beside it.
 
     Args:
         raw: The ``tool_response`` value from PostToolUse stdin.
 
     Returns:
-        The contract blocks present, keyed by their wire names, each either
-        whole or replaced by ``{"_truncated": True, "bytes": N}``; empty when
-        the response is not an ivy-lsp result dict (a plain error string, a
-        markdown-only render).
+        The blocks present, each either whole or replaced by
+        ``{"_truncated": True, "bytes": N}``; empty when the response opens
+        with no reply header (a plain error string, a harness message).
     """
-    payload = raw if isinstance(raw, dict) else None
-    if payload is None or not any(k in payload for k in _CONTRACT_FIELDS):
-        payload = structured_object(unwrap_tool_response(raw))
+    payload = reply_header(unwrap_tool_response(raw))
     if not isinstance(payload, dict):
         return {}
     return {
@@ -417,16 +405,11 @@ def _capture_tool_response(raw: object) -> dict:
     }
 
 
-def _build_payload(event_type: str, data: dict) -> dict | None:
-    """Build event-specific payload from hook input data.
-
-    Returns None to signal the event should be skipped (e.g., high-frequency tools).
-    """
+def _build_payload(event_type: str, data: dict) -> dict:
+    """Build event-specific payload from hook input data."""
     tool_name = data.get("tool_name", "")
 
     if event_type == "PreToolUse":
-        if tool_name in _SKIP_TOOLS and not os.environ.get("IVY_OBSERVABILITY_ALL_TOOLS"):
-            return None
         tool_input = data.get("tool_input", {})
         return {
             "tool_name": tool_name,
@@ -435,8 +418,6 @@ def _build_payload(event_type: str, data: dict) -> dict | None:
         }
 
     if event_type == "PostToolUse":
-        if tool_name in _SKIP_TOOLS and not os.environ.get("IVY_OBSERVABILITY_ALL_TOOLS"):
-            return None
         server, tool = split_tool_name(tool_name)
         is_mcp = bool(server)
         payload = {
@@ -513,6 +494,17 @@ def _build_payload(event_type: str, data: dict) -> dict | None:
             "prompt_length": len(prompt) if isinstance(prompt, str) else 0,
             "prompt_preview": prompt[:100] if isinstance(prompt, str) else "",
         }
+
+    if event_type == "UserPromptExpansion":
+        # Which skill or command was typed, and where it comes from. The
+        # arguments and the prompt are the user's own words and stay out of
+        # this record. A field the input did not carry as text is left out.
+        payload = {}
+        for field in ("command_name", "command_source", "expansion_type"):
+            value = data.get(field)
+            if isinstance(value, str):
+                payload[field] = value[:200]
+        return payload
 
     if event_type == "Notification":
         message = data.get("message", "")
@@ -652,8 +644,18 @@ def _handle_mcp_health_circuit_breaker(
                 system_message=compose(status) if compose else status,
                 additional_context="\n\n".join(x for x in (advisory, notice) if x),
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        # The run goes on to its own line, which this warning rides, so a failed
+        # count or a lost crash warning is said rather than swallowed. A failure
+        # inside the emit itself, once it has begun, leaves no line ahead: the
+        # warning is then counted on the outcome record's end row alone, since a
+        # second envelope on this stream is the defect the single-envelope tests
+        # exist to catch.
+        push_warning(
+            "[ivy-obs] _handle_mcp_health_circuit_breaker: "
+            f"the MCP failure check did not finish ({type(exc).__name__}: {exc}); "
+            "this failure may be uncounted and a server-may-be-crashed warning lost"
+        )
 
 
 def _reconcile_unfinished(data: dict, event: str) -> "tuple[list[str], str | None]":
@@ -727,10 +729,8 @@ def main():
     session_id = data.get("session_id", "")
     tool_name = data.get("tool_name", "")
 
-    # Before the filter below, not after: a run this observer declines to LOG
-    # is still a run at which a killed hook can be noticed, and the tools the
-    # filter drops (Read, Grep, Glob, LS) are the frequent ones, so skipping
-    # them would be skipping most of the chances to notice anything.
+    # Every run reconciles: any event of the session is a chance to notice a
+    # killed hook, and what it finds rides whatever envelope this run emits.
     lines, notice = _reconcile_unfinished(data, args.event)
 
     def compose(status: str) -> str:
@@ -742,18 +742,6 @@ def main():
         return "; ".join([*lines, status]) if lines else status
 
     payload = _build_payload(args.event, data)
-
-    if payload is None:
-        filtered = f"[ivy-noop] event filtered (tool={tool_name or 'n/a'})"
-        if lines:
-            # Not ``emit_noop``: users filter ``[ivy-noop]``, and an UNFINISHED
-            # line must not be filterable. Leading with the lines also makes
-            # the run's outcome ``message`` rather than ``noop``, which is the
-            # truth -- this run did something.
-            _emit_status(args.event, compose(filtered), additional_context=notice)
-        else:
-            _emit_noop_line(args.event, f"event filtered (tool={tool_name or 'n/a'})")
-        return 0
 
     # Every row names the agent its event's input names: the id and the type as
     # carried, each empty when the input carries none. Added here, where every
@@ -773,11 +761,7 @@ def main():
     # (hook-review ticket 44) or a failed write, each with its own warning on
     # this envelope. The line below says which happened instead of claiming a
     # row that was never written.
-    logged = None
-    try:
-        logged = log_event(args.event, session_id, payload)
-    except Exception:
-        pass
+    logged = log_event(args.event, session_id, payload)
 
     if args.event == "PostToolUseFailure":
         _handle_mcp_health_circuit_breaker(
@@ -831,9 +815,7 @@ if __name__ == "__main__":
     # import that failed to get here -- so degraded mode raises `ImportError`
     # before a single row is written. What degraded mode can still do is emit,
     # which is what the guard below is for and what the enabled path is now
-    # worth: it reports the broken library instead of dying silently. The
-    # filtered-payload branch inside `main()` is likewise unreachable in this
-    # mode, and its degraded emit is defence in depth rather than a live path.
+    # worth: it reports the broken library instead of dying silently.
     if _HAS_HOOK_UTILS:
         run_hook_main(_event_from_argv, main)
     else:

@@ -257,12 +257,29 @@ def test_the_loops_knowledge_gate_records_a_candidate_and_asks_no_critic():
 
     gate = _section("## Knowledge Gate")
     assert "critic" not in gate.replace("knowledge-capture vote", ""), gate
-    call = re.search(r'event_type="decision",\s*state=\'(\{.*?\})\'\)', gate, re.S)
-    assert call, "the knowledge gate documents no decision append with a state= payload"
+    call = re.search(r'event_type="progress",\s*state=\'(\{.*?\})\'\)', gate, re.S)
+    assert call, "the knowledge gate documents no progress append with a state= payload"
     payload = json.loads(call.group(1))
-    assert set(_EVENT_PAYLOAD_SCHEMA["decision"]["required"]) <= set(payload), payload
-    row = {"ts": "2026-01-01T00:00:00+00:00", "type": "decision", "payload": payload}
+    assert payload.get("kind") == "candidate_learning", payload
+    assert set(_EVENT_PAYLOAD_SCHEMA["progress"]["required"]) <= set(payload), payload
+    assert 'event_type="decision"' not in gate, gate
+    row = {"ts": "2026-01-01T00:00:00+00:00", "type": "progress", "payload": payload}
     candidates = knowledge_capture.extract_candidates(
         [row], since_ts="", until_ts="2026-01-02T00:00:00+00:00"
     )
     assert len(candidates) == 1, candidates
+
+
+def test_the_status_view_copies_the_rows_of_hand_run_maps_the_hook_hands_it():
+    """Only a hook reads the plugin option, so `statusline/sync.py` reads the maps and the view copies them.
+
+    The view names the hook's marker and its row in the marker table, and the hook writes that marker.
+    """
+    view = _section(BLOCK).split("### The status view", 1)[1]
+    assert "`[ivy-maps]`" in view
+    assert "verbatim" in view
+    assert "`enable_ticket_claim`" in view
+    hook = (PLUGIN_ROOT / "hooks" / "scripts" / "statusline" / "sync.py").read_text(encoding="utf-8")
+    assert '"[ivy-maps] ' in hook
+    table = OUTPUT_STYLE.read_text(encoding="utf-8")
+    assert re.search(r"^\| `\[ivy-maps\]` \| UserPromptSubmit \| `statusline/sync\.py` \|", table, re.M)

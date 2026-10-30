@@ -79,7 +79,7 @@ calibrated semantics apply across all the ops skills, not just refine.
 | Verdict | Meaning |
 |---|---|
 | **SOUND** | Tool result and critic vote agree the property holds. The workflow may proceed past the gate. SOUND is necessary but not sufficient — see `iron-laws.md` for the cross-rule constraints (e.g., `NO_FIX_WITHOUT_VERIFY` requires fresh evidence beyond a SOUND verdict; a SOUND `ivy_verify` may still be invalidated by `STALENESS_RULE` if the include closure changed). |
-| **UNSOUND(#NN, reason, file:line)** | Critics identified a violation against catalog pattern `#NN`. Callers MUST resolve the cited `[GAP: #NN]` markers — fix-and-re-verify, or DEFERRED-promote with `// DEFERRED YYYY-MM-DD: <reason>` — before progression. UNSOUND blocks the gate; it does not authorise a skip. Marker emission and resolution lifecycle: `.claude/rules/gap-markers.md`. |
+| **UNSOUND(#NN, reason, file:line)** | Critics identified a violation against catalog pattern `#NN`. Callers MUST resolve the cited `[GAP: #NN]` markers — fix-and-re-verify, or ask the user whether to defer the finding; only the user defers, the record action's `defer` act is written on the answer, and the marker becomes one `# DEFERRED t-<ticket id>` line — before progression. UNSOUND blocks the gate; it does not authorise a skip. Marker emission and resolution lifecycle: `.claude/rules/gap-markers.md`. |
 | **ABSTAIN(abstain_reason)** | First-class output signalling insufficient evidence. NOT a synonym for SOUND, WARN, UNSURE, or "proceed cautiously". Callers proceed to their workflow's diagnose phase using `abstain_reason` as the starting hypothesis — they do NOT treat the upstream tool result as authoritative. |
 
 ## Workflow-specific ABSTAIN routing
@@ -98,6 +98,11 @@ workflow-specific and stays in the owning skill body:
   starting hypothesis for G4, whose upstream `ivy_verify` is not authoritative; the full artifact
   set for G5, with a caveat naming the trace dimension that could not be attributed, and never a
   report of the run as clean; the three drift options for G0b, override being an accept.
+  **An UNSOUND vote of G1 to G5 also opens one GAP work ticket per cited finding, and those
+  outlast the answer**: the gate's next fan-out is refused (`record/agent-dispatch.py` denies its
+  critics) while any of them is open and not deferred. A ticket clears when it is closed `done`
+  after the repair fixed its finding, or when the user defers it; only the user defers. Same
+  runtime copy.
 - `triage-ops`: ABSTAIN on G7 (post-Phase-2, pre-fix) → re-diagnose with
   broader log capture and re-dispatch; cap at 2 consecutive ABSTAIN cycles,
   then escalate to the user stating plainly that the diagnosis is unverified
@@ -122,7 +127,7 @@ workflow-specific and stays in the owning skill body:
   `STALENESS_RULE` binds: a SOUND tool-result is stale if any file in the
   include closure changed since the result's timestamp.
 - `gap-markers.md` — UNSOUND verdicts emit `[GAP: #NN]` markers; the
-  resolution loop (fix or DEFERRED-promote) is documented there.
+  resolution loop (fix, or the user defers) is documented there.
 - `agent-dispatch.md` — gate dispatches use the asymmetric 2-of-3
   vote; on critic dispatch failure (timeout, context exhaustion, partial
   output), the rule's failure-recovery contract applies. Auto-retry
@@ -154,7 +159,7 @@ true, so these three readings remain wrong wherever they appear:
 - "SOUND means done" — SOUND is necessary, not sufficient; `STALENESS_RULE` and
   `NO_FIX_WITHOUT_VERIFY` still bind.
 - "UNSOUND can be ignored if minor" — UNSOUND blocks the gate until every
-  `[GAP: #NN]` is resolved or DEFERRED-promoted.
+  `[GAP: #NN]` is fixed or the user has deferred it.
 
 When a routing rule changes, update the runtime copy named in the `<purpose>`
 table **and** this file in the same change.
@@ -177,7 +182,7 @@ table **and** this file in the same change.
 | Verdict | Meaning | Routing |
 |---|---|---|
 | SOUND | Action conforms to first task of approved plan. | Proceed. Subsequent actions in the same plan task do not re-fire G0b — only the *first* action after `plan_approved` triggers it. |
-| UNSOUND(#NN, drift, plan-task) | Action drifted from the plan's first task. The drift cite is mandatory: file path, planned vs observed, and the plan task that was violated. | **Halt next actions.** Surface drift to user with direct code+plan quotes, citing the violated `plan-task`. User options (the only three): (a) **revert** — `git restore <file>` to undo the action, then resume from plan-mode; (b) **override** — append `decision{kind=g0b_override, rationale=<text>}` and continue without the gate (audit trail preserved); (c) **return to plan-mode** — keep the action's filesystem effect, but force a fresh plan that incorporates the drift. |
+| UNSOUND(#NN, drift, plan-task) | Action drifted from the plan's first task. The drift cite is mandatory: file path, planned vs observed, and the plan task that was violated. | **Halt next actions.** Surface drift to user with direct code+plan quotes, citing the violated `plan-task`. User options (the only three): (a) **revert** — `git restore <file>` to undo the action, then resume from plan-mode; (b) **override** — an accept: journal it as the hold's answer, `gate_verdict{gate: "g0b", verdict: "sound", vote: "user"}` (the gate id in lower case, as the hold reads it), and continue without the gate, appending nothing else; (c) **return to plan-mode** — keep the action's filesystem effect, but force a fresh plan that incorporates the drift. |
 | ABSTAIN | Critics had insufficient evidence (mixed votes, missing CITATION_PASS spot-checks, unreadable file state). | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. The three drift options above are the question; override is an accept. |
 
 ### G2 — modeling (per-layer)
@@ -185,14 +190,14 @@ table **and** this file in the same change.
 | Verdict | Meaning | Routing |
 |---|---|---|
 | SOUND | Layer file conforms to verification-failures catalog ranges #200-249 + #250-299 (+ #260-289 if NSCT). | Append `gate_verdict{gate=g2, verdict=SOUND}`; proceed to next layer. |
-| UNSOUND(#NN, reason, file:line) | Catalog violation found in the layer file. | Write `[GAP: #NN <reason>]` markers at the cited file:line locations per `.claude/rules/gap-markers.md` (orchestrator only — never let a critic edit the file). Do not proceed to the next layer until each `[GAP:]` is resolved or promoted to `// DEFERRED YYYY-MM-DD: ...`. |
+| UNSOUND(#NN, reason, file:line) | Catalog violation found in the layer file. | Write `[GAP: #NN <reason>]` markers at the cited file:line locations per `.claude/rules/gap-markers.md` (orchestrator only — never let a critic edit the file). Do not proceed to the next layer until each `[GAP:]` is fixed or the user defers it; only the user defers, and the marker then becomes `# DEFERRED t-<ticket id>`. |
 | ABSTAIN | Critics could not establish soundness with available evidence. | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. |
 
 ### G3 — test-spec (per-test-spec)
 
 | Verdict | Meaning | Routing |
 |---|---|---|
-| SOUND | Test spec conforms to catalog ranges #200-208 + #256-259 + #300-399; coverage matrix matches RFC requirement manifest. | Append `gate_verdict{gate=g3, verdict=SOUND}`; proceed to `ivy_compile` / `ivy_verify`. |
+| SOUND | Test spec conforms to catalog ranges #200-208 + #256-259 + #300-399; the coverage result leaves no MUST requirement of the RFC requirement manifest uncovered. | Append `gate_verdict{gate=g3, verdict=SOUND}`; proceed to `ivy_compile` / `ivy_verify`. |
 | UNSOUND(#NN, reason, file:line) | Test spec gap (typically: silently fails to cover a MUST requirement, or over-constrains the generator). | Write `[GAP: #NN <reason>]` markers at the cited file:line locations. Do not proceed until resolved. |
 | ABSTAIN | Insufficient evidence to bless the test spec. | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. |
 
@@ -200,8 +205,8 @@ table **and** this file in the same change.
 
 | Verdict | Meaning | Routing |
 |---|---|---|
-| SOUND | `ivy_verify` returned `status: OK`; no counterexamples; all invariants hold. | Append `gate_verdict{gate=g4, verdict=SOUND}`; refine workflow advances to its terminal phase. |
-| UNSOUND(#NN, reason, isolate) | `ivy_verify` returned `status: FAIL` (counterexample present, invariant violation, or compile error). | Refine Phase 6 (Diagnose) is dispatched: read the counterexample, classify the failure pattern (#NN per `verification-failures` catalog), draft a fix candidate. |
+| SOUND | `ivy_verify` replied `**Outcome**: PASS`; no counterexamples; all invariants hold. | Append `gate_verdict{gate=g4, verdict=SOUND}`; refine workflow advances to its terminal phase. |
+| UNSOUND(#NN, reason, isolate) | `ivy_verify` replied `**Outcome**: FAIL` (counterexample present, invariant violation, or compile error). | Refine Phase 6 (Diagnose) is dispatched: read the counterexample, classify the failure pattern (#NN per `verification-failures` catalog), draft a fix candidate. |
 | ABSTAIN | Verifier output ambiguous (timeout without counterexample, partial run). | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. The upstream `ivy_verify` result is not authoritative. |
 
 ### G5 — trace-analysis (per-IUT-run)

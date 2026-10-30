@@ -27,10 +27,16 @@ Two shapes, by what the parser can model:
   and adds the engine's detail on every status, PASS included: a per-action
   PASS checked one action's preservation of the invariants, never the
   isolate, and the detail is where the engine says so (Engine Landing 67 R9).
-* ``ivy_coverage`` / ``ivy_diagnostics`` / ``ivy_quality`` carry no verdict the
-  parser models, so the hook emits a one-line digest of the render's
-  ``**Key**: value`` pairs as the user-visible status line and adds nothing
-  for the model, which already has the server's result.
+  A PASS whose outcome names units Ivy found nothing to prove in
+  (``evidence.witness.no_obligations``) names them after ``--``, three at
+  most and the rest counted, and wherever the line quotes the engine's detail
+  the full nothing-to-prove clause in it is cut the same way: no line prints
+  more than three such names.
+* ``ivy_coverage`` / ``ivy_diagnostics`` / ``ivy_quality`` /
+  ``ivy_assumptions`` / ``ivy_manifest`` carry no verdict the parser models,
+  so the hook emits a one-line digest of the render's ``**Key**: value``
+  pairs as the user-visible status line and adds nothing for the model,
+  which already has the server's result.
 
 The code and its tests are the spec; the per-tool markdown specs that used to
 sit under ``styles/tool-renderers/`` described wording nothing read, and had
@@ -58,6 +64,7 @@ from lib.hook_utils.parsed_tools import (
     PARSED_TOOLS,
 )
 from lib.hook_utils.rendered_result import (
+    NAMES_SHOWN_PER_LINE,
     OUTCOME_LABELS,
     PER_ACTION_CAVEAT,
     RenderedResult,
@@ -87,6 +94,32 @@ _SUBJECTS: dict[str, tuple[str, str]] = {
 # verdict to render -- only the render's own key/value pairs to digest.
 
 _NO_CLAIM = "Nothing was verified, so no resolution claim is licensed."
+
+# A verdict line names at most `NAMES_SHOWN_PER_LINE` units with nothing to
+# prove; the rest are counted as `+k more`. The engine's detail names every
+# one, and the G4 directive repeats them all for the critics, so the line
+# stays one line.
+
+
+def _cut_nothing_to_prove(text: str, result: RenderedResult) -> str:
+    """Replace the engine's full nothing-to-prove clause in ``text`` with the cut one.
+
+    An exact string replace of the clause the contract builds from the same
+    witness, never a parse of the detail: a text that does not carry the full
+    clause is returned unchanged.
+
+    Args:
+        text: What the line is about to print after ``--``.
+        result: The parsed result, whose witness names the units.
+
+    Returns:
+        ``text`` with the clause naming every unit replaced by the one naming
+        three; ``text`` itself when the result names no unit.
+    """
+    full = result.no_obligations_clause()
+    if full is None:
+        return text
+    return text.replace(full, result.no_obligations_clause(NAMES_SHOWN_PER_LINE))
 
 
 def _failure_detail(result: RenderedResult, fallback: str) -> str:
@@ -120,7 +153,10 @@ def verdict_line(
         settled nothing, and an ``UNKNOWN`` line when the result carries no
         status at all. A per-action result's subject is ``action X of isolate
         I`` or ``the public actions of isolate I``, and its PASS keeps the
-        engine's caveat after ``--``. Never empty: an unreadable result is a
+        engine's caveat after ``--``. A PASS naming units Ivy found nothing
+        to prove in adds the contract's clause for them, three names at most;
+        a quoted engine detail carrying the full clause shows the cut one.
+        Never empty: an unreadable result is a
         third state the model must be told about, not a silence it can mistake
         for either outcome.
     """
@@ -137,20 +173,30 @@ def verdict_line(
         return f"UNKNOWN: {subject} -- the result carried no status the hook could read."
 
     line = f"{OUTCOME_LABELS[outcome]}: {subject} ({result.kv.get('Duration', '?')})"
+    # A PASS is never silent about the units it had nothing to prove in:
+    # they carry no verdict, and the PASS is not theirs.
+    shown = result.no_obligations_clause(NAMES_SHOWN_PER_LINE)
     if scoped and outcome == "passed":
         # Never the bare line: a per-action PASS is not the isolate's PASS,
-        # and the engine's detail is the sentence that says so.
-        return f"{line} -- {result.detail or PER_ACTION_CAVEAT}"
+        # and the engine's detail is the sentence that says so. A fold's
+        # detail already ends with the clause, in full; it is cut here.
+        said = _cut_nothing_to_prove(result.detail or PER_ACTION_CAVEAT, result)
+        if shown and shown not in said:
+            said = f"{said} {shown}"
+        return f"{line} -- {said}"
     if scoped and outcome == "failed":
         # The engine's detail names the action (or, for a fold, each refuted
         # action); the counts alone would name only the isolate.
-        return f"{line} -- {result.detail or _failure_detail(result, fallback)}"
+        said = result.detail or _failure_detail(result, fallback)
+        return f"{line} -- {_cut_nothing_to_prove(said, result)}"
     if outcome == "passed":
-        return line
+        return f"{line} -- {shown}" if shown else line
     if outcome == "failed":
-        return f"{line} -- {_failure_detail(result, fallback)}"
+        said = _failure_detail(result, fallback)
+        return f"{line} -- {_cut_nothing_to_prove(said, result)}"
 
     why = ": ".join(part for part in (result.reason, result.detail) if part)
+    why = _cut_nothing_to_prove(why, result)
     return f"{line}{f' -- {why}' if why else ''}. {_NO_CLAIM}"
 
 

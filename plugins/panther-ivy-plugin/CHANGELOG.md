@@ -6,6 +6,251 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 ## [Unreleased]
 
 ### Added
+- **The manifest example names the six requirement levels, NONE among them** (2026-10-25).
+  `skills/ivy-syntax/references/syntax-examples.md`'s Requirement Manifest section says that an
+  entry's `level:` takes one of MUST, MUST NOT, SHOULD, SHOULD NOT, MAY or NONE, and that NONE
+  marks an entry whose RFC sentence carries no BCP 14 keyword, admitted only when the sentence
+  states exactly what the tagged require checks. The BCP 14 keyword tables and the tool catalog
+  are unchanged.
+- **The user guide teaches how work is tracked across sessions, and how to ask for a derivation
+  dossier** (2026-10-23). `docs/user-guide.md` gains an Explanation section on the record a
+  protocol keeps across sessions: an effort, a ticket, a blocker, a claim, a release, a close, fog,
+  the Standing report and the Derivation dossier, each as a user meets it, and the rule that a
+  user's record acts are put to them as questions, so none can be made in a headless session. It
+  also gains a how-to for evaluators (ask for a dossier in prose; what the action returns, where
+  the copy is kept, what to read first) and nine glossary entries. `tests/test_user_guide_drift.py`
+  holds the glossary to those nine Terms, keeps Standing and Frontier out of it and out of bold,
+  and holds the how-to's `location`, `digest` and `counts` to the tool catalog's dossier row.
+  `scripts/probe/cases/dossier-on-request.json` types the how-to's request into one headless
+  session on a scratch copy of minip whose home holds one seeded determination, with knowledge
+  capture and the advisor tool off, and passes when a `dossier.md` with the engine's header lands
+  under the home's `.panther-ivy/dossiers/` and the reply says where.
+- **The first-run probe types the tutorial into one session, and three harness additions serve it**
+  (2026-10-23). `scripts/probe/cases/first-run.json` types the user guide's six tutorial lines into
+  one headless session on a scratch copy of minip, with the harness answering each question the
+  session asks with its recommended option. Its rows are a first run's acceptance criteria: the
+  state row, the `Was` row, the typed twin, the `Next:` line, the G2 record and hook line, the
+  verify line and a proposal that parses, the status view's open work, last verify result and
+  newest transitions, the coverage answer and the tag on disk, the dispatches, the end state, no
+  knowledge-capture record and no refused dispatch; turns 3 and 4 pass on the specialist running or
+  on a held gate asking accept or fix. `tests/test_user_guide_drift.py` holds its lines equal to the
+  tutorial's typed lines, in order, and `tests/test_first_run_case.py` judges hand-built runs on both
+  endings and with each row's evidence taken out. The harness gains a case key `message_wait_s`,
+  the seconds each sent line waits for its turn's result (480 by default); `files` and
+  `tool_results` checks inside an `any_of` branch, judged over the whole run; and a `transitions`
+  turn item, which reads a journal's newest `phase_transition` rows by `ts` and finds them, in
+  order, in one text block of the turn. A `files` check that names no path is refused at load.
+- **A wire-probe case can answer the questions its session asks** (2026-10-23). A driven case that
+  sets the new key `answer_questions` runs its session with the harness as its question host: the
+  command line adds `--permission-prompt-tool stdio`, which makes `-p` offer `AskUserQuestion`,
+  and `--disallowedTools EnterPlanMode,ExitPlanMode`, so the session's tools differ from any other
+  case's by `AskUserQuestion` alone. The driven conversation sends an `initialize` request before
+  its first line and answers each permission prompt on stdin: each question of an
+  `AskUserQuestion` call gets the option marked "(Recommended)", else the first; every other tool
+  is refused with `-p`'s sentence for a tool it names, or with the reason the prompt carries; any
+  other request gets an error. `run.json` keeps each question and its answer under `questions`,
+  recorded and never judged, and a session that refuses the `initialize` request ends the run as a
+  recording error. A one-shot case that sets the key, or a value that is not true or false, is
+  VOID at load. The `Session` port's `open` takes `answer_questions` and a `Conversation` gives
+  `answered()`; a test holds the README's list of case keys equal to `CASE_KEYS`.
+- **A user guide ships with the plugin, and a drift guard keeps it true** (2026-10-23).
+  `docs/user-guide.md` is one file in four parts: a tutorial that adds one requirement to minip in
+  seven steps and six typed lines, how-to guides starting with troubleshooting, a reference (the
+  typed forms, the commands and their arguments, the alias table, the block at the end of a turn,
+  the lines the plugin prints, the gates, and every plugin option with its default) and an
+  explanation of how the plugin decides what happens next. The plugin's `.gitignore` tracks that one
+  file under `docs/`. `tests/test_user_guide_drift.py` checks each claim of the guide that code can
+  contradict against its source: the workflows, specialists and routing labels, the `/ivy` grammar,
+  every quoted line against the hook or skill that writes it, the glossary against `CONTEXT.md`, the
+  tutorial's tag against minip's requirement manifest, the gate table against the gate registry, the
+  options and their defaults against `plugin.json`, the commands against their files, and the
+  headings the documentation site links to; `tests/test_name_parity.py` reads `docs/` too. The
+  repository's root README is now the user's landing page (prerequisites, the local-marketplace
+  install, a first prompt, the guide), and its maintainer material moved to the plugin README,
+  which `tests/test_readme_counts.py` now reads.
+- **The session card and the startup wait name the engine code the MCP server runs** (2026-10-21).
+  `workspace/detect.py` adds an `Engine:` clause after `Plugin:`, and `mcp/indexing-wait.py` an
+  ` Engine: …` phrase after its Model phrase, both read from this session's MCP server's own
+  `[ENGINE]` start-up line through `lib/server_evidence.py` (owner-gated, worded by
+  `engine_phrase`), never from a hook's environment: pinned or live, the commit, and the
+  uncommitted engine files. The card says `unknown (<why>)` when it finds no such line. The wait
+  says it on the lines that carry the Model phrase (the ready line and the `up` deadline line),
+  and on the user's line of those same paths as `; engine: …`: `unknown` for a log it read with
+  none, and nothing when it read no log. The tool catalog documents the `engine` key `ivy_status`
+  returns in both modes.
+- **`/ivy status` lists the hand-run maps behind the ticket-claim option** (2026-10-21).
+  With `enable_ticket_claim` on, a typed `/ivy status` ends with one row per map of the
+  `.scratch/` tracker that has open tickets: how many are open, how many are on its frontier,
+  and which this session holds. `statusline/sync.py` reads the ticket headers at that prompt,
+  once for both the claim and the rows, and hands the rows to the model under `[ivy-maps]`;
+  the orchestrator's status view copies them. With the option off, and for the same request
+  made in prose, nothing is listed. A ticket counts as open unless its `Status:` starts with
+  `resolved` or `closed`, so a `landed` one is open and still blocks. The frontier follows the
+  rule each map's header states, with the links of a `Blocked by:` line resolved, into other
+  maps too.
+- **Two plugin options turn model and graph pre-warm off** (2026-10-19). `enable_prewarm_model`
+  and `enable_prewarm_graph`, both on by default, say whether a server builds its semantic model,
+  and the MCP server its requirement graph, in the background at start. The launchers read each
+  beside its old variable (`IVY_LSP_PREWARM_MODEL`, `IVY_LSP_PREWARM_GRAPH`): off from either name
+  exports the variable as `0` to every server, over an inherited `1`, and on exports nothing. The
+  two `"1"` pins leave the ivy-tools block of `.mcp.json`, which until now was the only way to turn
+  pre-warm off. Off, the engine logs the stage's `SKIPPED` token, the status bar reads `model:off`,
+  and the first ivy-tools call that needs the model or graph starts its build.
+- **The event log keeps the name of a typed skill or command** (2026-10-12).
+  `observability/observe.py` is registered on `UserPromptExpansion`, in a group with no matcher, so a
+  skill or command the user types, of this plugin or any other, leaves a row in `hook-events.jsonl`
+  that keeps `command_name`, `command_source` and `expansion_type`, and never the arguments or the
+  prompt. Until now a typed name left no row of its own; only the `UserPromptSubmit` row's
+  100-character preview of the typed line, which it still keeps, mentioned it. A typed fork skill
+  fires no such event and still leaves none.
+- **The status bar names the specialist dispatched last, and marks it while it runs** (2026-10-12).
+  A new `sp:` segment, right after `wf:`, reads `sp:refiner` for the specialist this session
+  dispatched last, inside a workflow or not, `sp:refiner▸` while it runs, and ` +N` for the other
+  specialists still running; it also names the maintainer command's agent, `meta`, and is hidden
+  when the session dispatched none. `record/agent-dispatch.py` keeps it in a new `specialist`
+  Session section of the session's statusline file: the dispatch sets the name, the agent's start
+  (a new SubagentStart registration) adds its id to the running list, and its stop removes that
+  id. A `--resume` keeps the name and drops the mark. The segment costs no spawn: its values come
+  from the `jq` pass the renderer already makes. Glossary: **Specialist** in `CONTEXT.md`.
+- **A ticket opened on purpose names its subject and cites the files it came from** (2026-10-12).
+  The record action's `open_ticket` takes `subject` (`{kind, value[, file]}`) and `citations`, each a
+  `file` citation at a commit (`{path, commit[, lines]}`), resolved when written and kept in the
+  ticket's `opened_citations`; the act's description now names the three subject kinds in its
+  `open_ticket` and `determine` clauses. The tool catalog's record entry says what the act takes and
+  what refuses it, pinned by `tests/test_tool_catalog_open_ticket.py`. Glossary: **Ticket** in
+  `CONTEXT.md`.
+- **A supersession and a withdrawal are stamped on every record they wrote** (2026-10-12).
+  `record/journal-stamp.py` stamped only the record a record act's result names, so the entry a
+  supersession writes on each determination it supersedes, and the reopen entry a withdrawal writes
+  on the question ticket it reopens, kept a null author for good. The hook now stamps each record
+  the result names besides (`superseded_ids`, `question_ticket_id`) in the same record-lock hold, by
+  the same rule (only the null fields carrying the act's time), and names each on its `[ivy-stamp]`
+  line; one it cannot read is warned about and never holds the act's own record back
+  (`lib/record_stamp.py`, `stamp_record(..., also=...)`). A withdrawal that reopens several tickets
+  names only the first, so the others stay unstamped. Glossary: **Amendment** and **Citation** in
+  `CONTEXT.md`.
+- **Every writer resolves each pointer it cites** (2026-10-12). The hook writers (the question
+  recorder and the gate tally writer, through `lib/workflow_state/record_writer.py`) read each
+  citation's pointer when they write it, through a new `lib/workflow_state/pointer_resolver.py`,
+  the hooks' copy of the engine's resolver, its reason sentences held equal to the engine's by
+  `tests/test_pointer_resolver_parity.py`. A pointer that does not resolve is kept, marked
+  `unresolved` with the reason, and named on the hook's line; the record is still written. A
+  journal-row citation keeps a copy of the row's payload unless its writer took one. A
+  certification check is resolved through the citation it rests on and marked on its own
+  citation. A pointer a hook had no time left to read is marked "not resolved: the writer's time
+  budget ran out". The stamping hook completes a user act's citation of the user's answer, which
+  the engine writes by row id alone, with this session's id as its `log`, resolves it, and names a
+  row it could not find on its `[ivy-stamp]` line. Glossary: **Citation** in `CONTEXT.md`.
+- **The orchestrator frames the questions that settle a model** (2026-10-12). `skills/ivy/SKILL.md`
+  gains § Asking the user a determination question: a question that settles how a protocol, or the
+  plugin, is specified or verified (a modelling choice, an RFC reading, whether a counterexample is
+  a defect, the confirmation of a ruling given in prose, a re-ask of an earlier ruling) is asked
+  with a framing in the question tool's `metadata.source`, the minimal one shown in place and its
+  home always named, so the question recorder writes the answer as the user's determination. A
+  specialist's `ask the user: <question>` hand-back is asked the same way, and the specialist is
+  dispatched again with the answer. The key table, the citation pointers and an example of each
+  kind of determination question are in the new `skills/ivy/references/framing.md`, read when a
+  question supersedes, withdraws or corrects, re-asks, leaves a question open, states a
+  discrepancy or carries citations. `tests/test_framing_reference.py` holds the reference's keys
+  to the framing reader's and reads every example, and the body's skeleton, through it;
+  `tests/test_determination_question_in_skill.py` pins the body's sentences. Glossary:
+  **Framing** in `CONTEXT.md`.
+- **A question the user dismissed is recorded too** (2026-10-12). Dismissing a question tool call
+  (Esc, "Chat about this", an empty typed answer, Cancel on the review screen) fires no
+  PostToolUse, so `record/askuserquestion.py` also runs on `UserPromptSubmit` and `SessionEnd`
+  (`--event`). It reads the turn that just ended from the transcript's tail
+  (`lib/transcript_tail.py`, which `lib/ai_stamp.py` now reads its transcript through) and, for
+  each dismissed call, writes the call's Question-record row, with no answers, marked `dismissed`,
+  keyed by its `tool_use_id` and dated when the user dismissed it, then opens a question ticket for
+  each question its framing makes a determination and that targets no earlier one. No
+  `question_answered` pointer is journalled: each ticket's own open row records it. A call that
+  already has its row is read again for its tickets alone, so a run cut short between the row and
+  a ticket leaves that ticket to the next, and no ticket is opened twice. At the next prompt the
+  model hears one line naming each ticket and its question's header. The Standing report's and the
+  Derivation dossier's "cannot see" list now reads "questions dismissed in a session that ended
+  without its end hook". Glossary: **Question record** in `CONTEXT.md`.
+- **A gate's GAP tickets refuse its next run** (2026-10-12). While a G1 to G5 gate has a GAP work
+  ticket in the home that is neither closed nor deferred (one the gate tally writer opened for a
+  finding of an UNSOUND vote), `record/agent-dispatch.py` refuses a critic dispatched for that gate,
+  before its tally opens, so a refused fan-out leaves no tally and no verdict behind. The deny
+  names each ticket and the two ways to clear it: claim and close it done once the repair fixed its
+  finding, or ask the user to defer it. Every such ticket in the home counts, whichever session's
+  fan-out opened it, and its gate is read from the ticket file (its copy of the verdict), so a
+  rotated journal never releases one. The tickets refuse no specialist: the user's "fix" still
+  sends the repairer. The reader is `lib/workflow_state/owed_gates.py::gap_blocked_gates`, over the
+  one per-home ticket read `lib/workflow_state/held_claims.py` now shares. The orchestrator's
+  § The read and § The hold, and `gate-verdicts.md`, say the same; a wire-probe case,
+  `gap-ticket-refuses-gate-rerun`, shows the deny reaching the model. Glossary: **Held gate** in
+  `CONTEXT.md`.
+- **A determination that cites AI output carries its five certification checks** (2026-10-12).
+  `ivy_workflow_state(action="record", act="determine")` takes `ai_output`, the text the model
+  produced, keeps it in the home's preserved-output store and cites it. Every writer of a
+  determination that cites a preserved AI output (the record action, the gate tally writer for G2
+  and G3, the question recorder for a framing) now writes all five checks, b1 to b5, as
+  `certification_check` citations whose pointer is the check: an outcome cited by its writer, or
+  `not verified: not run at settling`. Only a tool runs b1 and b5 and only the user b4; a check
+  claimed by another runner is written `not verified: <runner> may not run bN`, its claimed result
+  dropped, with a warning or a dropped-citation note. Beside the AI output, a prompt citation is
+  written unresolved, "not preserved", when none is cited. A new act, `attach`, appends late
+  evidence, such as a check's later outcome, to a determination already written, with no history
+  entry and no journal row. A check that is not an outcome needs only its result, so `runner`,
+  `access`, `method` and `pointer` are optional in the record schema. Glossary: **Certification
+  check** in `CONTEXT.md`; the tool catalog lists the fields and the act.
+- **A gate's vote is recorded as what it settled** (2026-10-12). For the five gates that judge how
+  a protocol is specified or verified (G1 to G5), `record/return-shape.py` is now also the gate
+  tally writer. Each critic's return keeps its verdict line, its `resolvedModel` and its reply,
+  the reply preserved as an agent reply at that return. After the third return's `gate_verdict`,
+  `lib/workflow_state/gate_records.py` writes, in the home whose workflow flag the session owns: a
+  SOUND or UNSOUND vote as a determination decided by the gate, about the file the dispatch judged
+  ("none recorded" when it named none), its question a fixed sentence and its alternatives the
+  three verdicts, each argued by its voters' reasons; an UNSOUND vote also opens one work ticket
+  per distinct `#NN` at `file:line` its replies cite; an ABSTAIN opens a question ticket instead.
+  Each cites the `gate_verdict` row, the critics' replies and dispatch prompts, the judged file's
+  content for G2 and G3, and the judged run's preserved output for G4 and G5, which their dispatch
+  row now carries as `preserved_output`. A citation whose target was not kept is kept, marked
+  unresolved with the reason. The `[ivy-gate]` line names what was recorded. Glossary: **Gate
+  fan-out** and **Preserved output** in `CONTEXT.md`; the spec's sections 6.2 and 6.3 say where a
+  reply and a run's output are found.
+- **A framed question's answer is the user's determination** (2026-10-12). When the asker attaches
+  a framing to a question in the question tool's `metadata.source` (version 1, one entry per
+  question that is a determination; `lib/workflow_state/framing.py`), `record/askuserquestion.py`
+  records each framed question once its Question record row is written. An answer is written as a
+  determination decided by the user, with its `decision` pointer row, in the home the framing
+  names or the one whose workflow flag the session owns: the card's options as alternatives with
+  its `(Recommended)` mark, the picked option without that suffix, the user's notes as the
+  rationale, a typed answer as the user's own,
+  the session id, the AI stamp, the source version stamp and the framing's citations. "Leave
+  open", or no answer, opens a question ticket instead. A question that names determinations
+  supersedes them, withdraws them and opens their question again, or corrects one's subject, and
+  "Leave open" changes nothing. A re-ask keeps its citation of an old question row only when it
+  shows that question as the user saw it. Every fault in a framing is named on the
+  `[ivy-question]` line, which goes to the model too when the call carried a framing. The hook's
+  timeout rises to 15 s, its new work sharing one 10 s deadline. The writer,
+  `lib/workflow_state/record_writer.py`, is the hooks' copy of the engine's record rules, held to
+  its citation shapes. Glossary: **Framing** and **Question record** in `CONTEXT.md`; the spec's
+  section 8.3 gains the framing's field table.
+- **The prompt a model was given is kept whole** (2026-10-11). A new hook,
+  `record/prompt-capture.py`, on `UserPromptSubmit` and on `PreToolUse` for `Agent`, keeps the
+  user's prompt for each turn and a plugin specialist's or critic's dispatch prompt
+  (`tool_input.prompt`) as a preserved output of the `prompt` sub-kind: UTF-8, named by its SHA-256,
+  written once under `<home>/.panther-ivy/preserved/prompt/`. It writes only in the home whose
+  workflow flag the session owns; a session that owns none, a payload naming no session, an empty
+  prompt and any other agent's dispatch keep nothing, and its `[ivy-prompt]` or `[ivy-noop]` line
+  says why. It never denies and never speaks to the model. The hooks' own writer of the store,
+  `lib/workflow_state/preserved.py`, is held to the engine's. Glossary: **Preserved output** in
+  `CONTEXT.md`.
+- **The model records its determinations, and amends them, through the record action**
+  (2026-10-11). `ivy_workflow_state(action="record")` gains three acts. `determine` writes a
+  determination of the model's, or one a tool result settled (`decider`: `model` or `tool`; a tool
+  determination must cite a `journal_row` or `preserved_output`): its question, alternatives,
+  answer, rationale, subject, open discrepancy and citations, with the session id and AI stamp left
+  for the stamping hook and the source version stamp (commit, path, dirty mark) computed by the
+  engine. Each gap it names opens a question ticket, and its `decision` pointer row follows. Named
+  in `supersedes`, it supersedes heads of the same home under the authority rule. `withdraw` takes
+  a model determination back and reopens, or opens, its question ticket; `correct` replaces a
+  subject and keeps the old one. Every refusal writes nothing. A user's or a gate's determination
+  is not taken, and a `certification_check` citation is not taken yet. Glossary:
+  **Determination** and **Withdrawal** in `CONTEXT.md`; the tool catalog lists the acts.
 - **A record act is stamped with the session that made it, and its claim shows on the status bar**
   (2026-10-11). The engine writes a record act's session fields `null` and now returns the act's
   timestamp, `at`. `record/journal-stamp.py` fills exactly the `null` fields carrying it (a claim's
@@ -600,6 +845,628 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
   Both warn and never block.
 
 ### Changed
+- **The index freshness's copy of the stored-index format is 18, as the engine's, whose stored
+  requirement records now keep their manifest entry's note and witness** (2026-10-29). Each
+  `RfcRequirement` a protocol's stored index holds now also carries the `note` and `witness` of the
+  requirements-manifest entry it came from. The engine stores format 18, so `INDEX_FORMAT_VERSION`
+  in `lib/freshness.py` follows, and so does the manifest the wire-probe case
+  `card-index-dot-directory-rule.json` seeds. A stored index built before, at format 17, reads
+  `stale_major` on the readiness gate, the SessionStart card's `Index:` line and the drift advisory
+  until a build rebuilds it. A new test in `tests/test_freshness.py` reads every probe case's seeded
+  `.ivy-index/manifest.json` and pins its format to the copy, so a case a later bump leaves behind
+  fails offline instead of only on a live wire-probe run.
+- **Every hook reads an ivy-tools reply through its reply header; the JSON parse path is gone**
+  (2026-10-29). The engine now replies in markdown that opens with a reply header and sends no
+  `structuredContent` on stdio, so the model reads the formatters and a hook receives the reply's
+  text blocks. `lib/hook_utils/rendered_result.py` reads the header through the vendored
+  `parse_reply_header` (`lib/outcome_contract.py`, byte-identical to the engine's
+  `ivy_lsp/mcp/outcome.py`): `reply_header()` replaces `structured_object()`, `RenderedResult.header`
+  replaces `fenced_json`, and a reply with no header reads `UNKNOWN`. `record/journal-stamp.py`,
+  `record/g1-blueprint-done.py`, `record/workflow-error.py`, `posttooluse/gates/gate_handlers.py`
+  (G5 takes the run's artifacts from the header, and an IUT summary is named by its file) and
+  `observability/observe.py` (which records the header's `outcome` and the banner's pairs as
+  `banner`, in place of `_context`) all read the header. The skills, rules, commands and tool catalog
+  that told a reader to take a field from the reply's JSON now name the header line instead.
+- **The toolkit's references and refine-ops say how `ivy_compile` runs now that library staging is
+  retired** (2026-10-29). Every compile runs in its own compile folder, removed when it ends with its
+  output, so no binary is kept: `skills/ivy-toolkit/references/tool-catalog.md`'s `ivy_compile` entry
+  says so in its first line and its notes, drops `staging_warnings?` from its Returns row, and reads
+  ERROR `staging_failed` as "the compile folder could not be prepared" (a layered file this server has
+  no layer folder linking yet, or a failed link); its "When to use" line and the selection table no
+  longer say it is needed before `ivy_iut_test`, which builds its own binary in Docker.
+  `error-reference.md` §5 and refine-ops' "On a staging failure" branch give the new cause and
+  remedy: recompile once the server has finished starting, and rebuild the index if the cause
+  repeats. The quic worked example's compile reply no longer shows a `binary` key. The vendored
+  outcome contract's comment on `staging_failed` follows; `CONTRACT_VERSION` stays 1.0.0. The
+  engine's own change, the same day, is in ivy-lsp's CHANGELOG.
+- **The hooks parse `ivy_manifest` like the other key/value tools: a validate FAIL is journalled
+  as a finding, and the digest counts the manifests checked and measured** (2026-10-29).
+  `lib/hook_utils/parsed_tools.py`'s `KV_SUMMARY_TOOLS` gains `ivy_manifest` and `FINDING_PHRASES`
+  gains "the manifest validation failed"; `hooks/hooks.json`'s parsed-tools PostToolUse matcher
+  names the tool, so `record/workflow-error.py` and `render/tool-result.py` read its results
+  (`record/journal-stamp.py`, on the same matcher, finds no row to stamp). Inside an active
+  workflow a validate FAIL is journalled as "the manifest validation failed: <detail>" with
+  `"finding": true`, which knowledge capture skips; an ERROR and a refused `refresh` keep "MCP tool
+  returned failure"; a PASS, a VACUOUS and `info` journal nothing. The user-only `[ivy-render]`
+  line reads validate `Manifests=N, Not valid=k, Not checked=m`, info `Manifests=N`, and staleness
+  `Measured`, `Not measured` and `No metadata`, plus, on a PASS only, `Stale=` naming the stale
+  manifests ("; "-joined, three at most then `+k more`, or `none`). Every count comes from the
+  outcome's evidence, never from the reply's `all_valid`, which is true when nothing was checked.
+  The three-name cap is now one constant, `rendered_result.NAMES_SHOWN_PER_LINE`, which the verdict
+  line's nothing-to-prove clause shares. `tests/test_manifest_kv_tool.py` pins each journal row and
+  digest line against verbatim server replies and the engine's own outcome builders.
+  `.claude/rules/output-style.md`'s `[ivy-render]` row names all five key/value tools (it omitted
+  `ivy_assumptions`). No engine change.
+- **The toolkit's references and refine-ops say how `ivy_compile` reads a library staging that
+  refused or failed** (2026-10-28). For `target=test` the engine copies the test's workspace layer
+  into Ivy's include folder for the run; a file of the same name with different bytes, or a copy
+  that fails, now refuses the compile as ERROR `staging_failed`, with nothing compiled.
+  `skills/ivy-toolkit/references/tool-catalog.md`'s `ivy_compile` entry gains `staging_warnings?`
+  and `staging_failed?` in its Returns row, reads that ERROR first in its Outcome paragraph, as a
+  tool failure and not a verdict on the model, and gains an Errors bullet with its remedy: remove
+  or rename the colliding file, or fix the include folder's permissions, then recompile.
+  `error-reference.md` §5 names the reason in its Cause and a Recovery step. refine-ops' Phase 3
+  gains an "On a staging failure" branch that says so in the reply, asks the user for that fix and
+  recompiles without counting an attempt, never the diagnose branch. The vendored outcome contract
+  and the journal's event-value vocabulary carry the new reason; `CONTRACT_VERSION` stays 1.0.0.
+  The engine's own change, the same day, is in ivy-lsp's CHANGELOG.
+- **The tool catalog says a no-requirement coverage reply in the analysis window carries the window
+  advice, and that `k of n` counts the start's Tier 1 pass too** (2026-10-28).
+  `skills/ivy-toolkit/references/tool-catalog.md`'s `ivy_coverage` entry follows ivy-lsp's
+  engine-landing 383: a VACUOUS `no_obligations` reply from `stats` or `matrix` whose
+  `analysed.files < analysed.of` now carries the window advice, as any reply in the window does (the
+  outcome, its detail and its order are unchanged), in the analysed-files row and both statements of
+  the no-requirement row; and the "still analysing" advice's `k of n` is the progress of the pass that
+  runs, the Tier 1 pass a start or a Re-index makes over its covered files or the background bulk
+  pass.
+- **The tool catalog's `ivy_coverage` entry says what `coarse_matches` counts and how the coarse-tag
+  warnings read** (2026-10-28). The engine now counts one per RFC tag site that credits nothing,
+  coarse or unresolvable, in `stats` and `matrix` alike (bgp's matrix read 196 coarse links, now 34 sites,
+  as `stats`), and gives each distinct such tag one warning naming its site count, sorted by tag, that
+  tells the requirements no tag in the reading credits from those an exact tag elsewhere in the reading
+  credits. A new **Returns (coarse and unresolvable tags)** row states the unit and the four warning
+  texts, and **Returns (no requirement to cover)** says `coarse_matches` counts every site in `stats` and
+  `matrix`. The outcome's `coarse_tag_match` qualifier still reads `coarse_matches`, so a `matrix` reading
+  whose only such tags are unresolvable now carries it, as `stats` did.
+- **The tool catalog says how `ivy_manifest`'s validate reads a requirement's `level`**
+  (2026-10-28). The `ivy_manifest` entry in `skills/ivy-toolkit/references/tool-catalog.md` says a
+  level is valid when it is a canonical BCP 14 keyword or one of its synonyms, case ignored; that a
+  synonym, `NOT RECOMMENDED` (read as `SHOULD NOT`) among them, is an `info` line
+  `"Level normalized: …"`, first in `info` and never a warning; and that a missing, empty or null
+  level is a warning and loads as `MUST`. Its Outcome paragraph no longer says a synonym is a
+  warning. The engine's own change, the same day, is in ivy-lsp's CHANGELOG.
+- The tool catalog's `ivy_search` entry says which records carry Ivy's printed form. A new **Two
+  forms of formula text** paragraph says that a record's `formula_text` is Ivy's printed form
+  wherever Ivy's parser read the file and the statement as written where the lexer scan read it,
+  and shows the printed form with an example: names and numerals quoted, a comparison written as a
+  prefix call, formal parameters marked `fml:` and locals `loc:`, so `src = x` reads
+  `=('fml:src', 'x')`. A name, dotted or not, matches both forms; a query holding an operator or an
+  argument list can miss a printed record. The printed form is not Ivy source: before reusing a
+  result's predicate, read the file at its `file:line`. The entry's first paragraph now asks for a
+  word or name that would literally appear, not a phrase. The tool table's `ivy_search` row is
+  unchanged.
+- `ivy_assumptions` is parsed as a key/value tool: the PostToolUse matcher names it, its digest
+  shows `Trusted` and `Axioms`, read by presence so `Trusted=False` and `Axioms=0` show, and its FAIL
+  is journalled as a finding, "the assumptions audit failed: <detail>", with `"finding": true`, which
+  knowledge capture skips; its ERROR and INCOMPLETE still journal "MCP tool returned failure:
+  <detail>", and `ivy_compile`'s FAIL still journals "compilation failed: <detail>" as a candidate.
+  `compile_error` leaves the journal's `verify_result` reasons and the vendored outcome contract.
+  refine-ops' Phase 3 reads a missing host header as ERROR `environment_missing` for any header,
+  where it read only a lone `linux/if_packet.h` error, its diagnose branch is "On compile FAIL", and
+  Phase 4's gate excepts that ERROR; the tool catalog's `ivy_compile` and `ivy_assumptions` entries
+  and error-reference's compile section name their statuses and reasons.
+- **The tool catalog says what a coverage matrix row holds, and that `max_items` cuts each row's
+  sites to 4** (2026-10-28). `skills/ivy-toolkit/references/tool-catalog.md`'s `ivy_coverage`
+  entry changes in two places. Its **Returns (matrix)** row now names a row's keys, `{ id, rfc,
+  section, level, text, covered, assertions, assertions_total }`, and a site's, `{ file, line,
+  exact }`, with `exact` false for a coarse tag's site; it says the sites are sorted exact first,
+  then by file, then by line, in every reply (a cut reply, a `max_items=0` reply and the uncut copy
+  in `preserved_output`), and that `assertions_total`, the number of a row's sites before any cut,
+  is always present and reads 0 when the row has none. Its **Other parameters** paragraph now says
+  that `max_items` above 0 cuts the `matrix` rows as before (`matrix_truncated` and `matrix_total`
+  present only when rows are cut) and also each row's `assertions` to 4 whatever `max_items` is,
+  that every count of a `matrix` reply, its warnings and its outcome are taken before the cuts, and
+  that 0 disables every cut `max_items` makes. What that paragraph says of `gaps`, `diff` and
+  `stats` is unchanged.
+- **The tool catalog gives `ivy_manifest`'s outcome per mode** (2026-10-28). The `ivy_manifest`
+  entry in `skills/ivy-toolkit/references/tool-catalog.md` gains two outcome paragraphs, each
+  counted in manifests (`evidence.kind` `files`). Validate reads FAIL `check_failed` when a
+  manifest has a warning, PASS when none does and at least one was checked, ERROR
+  `environment_missing` when no text check could run, with the unchecked manifests in
+  `evidence.unevaluated`, and VACUOUS `empty_scope` or `no_obligations` when no manifest matched,
+  where `all_valid` still reads `true`. Staleness is a report, never a FAIL: PASS when at least one
+  manifest was measured, whatever `is_stale` says, with the stale ones in `evidence.witness.stale`;
+  VACUOUS `no_obligations` when none records anything to measure; ERROR `environment_missing` when
+  something was measurable and nothing was measured, and when the server has no RFC service. Info
+  and refresh keep the generic outcome. **Errors** gains `"RFC service not initialized."` and
+  refresh's offline refusal, the refresh row of the table gains `source_hash`, and "When to use"
+  says a gate reads the outcome, not `all_valid` alone. The engine's own change, the same day, is
+  in ivy-lsp's CHANGELOG.
+- A FAIL from `ivy_quality`'s gate or from `ivy_diagnostics` is journalled as a finding, in the
+  tool's own words: "the quality gate failed: <detail>" or "diagnostics found errors: <detail>",
+  from a new `FINDING_PHRASES` table in `lib/hook_utils/parsed_tools.py`, with `"finding": true`
+  on the `error` row. Knowledge capture skips a row carrying that marker, so a gate check the spec
+  has not met yet, or an error diagnostic, no longer asks for a learning at every turn end; a
+  detail that mentions a timeout is still a finding. An ERROR or INCOMPLETE from either tool still
+  journals "MCP tool returned failure: <detail>", a verdict tool's FAIL is unchanged and stays a
+  candidate, the digest is unchanged, and the SessionEnd summary still counts findings among its
+  errors. The tool catalog's `ivy_quality` and `ivy_diagnostics` entries name each mode's statuses
+  and reasons (`ivy_diagnostics` with one Returns row per mode); triage's Step 6 says a FAIL
+  carrying diagnostics means the tool works and only ERROR or INCOMPLETE is a tool failure; and
+  review-ops says the gate's tool outcome is PASS or FAIL `gate_failed`, cited as evidence for the
+  reviewer's own verdict.
+- The verdict line and the G4 directive read an isolate Ivy finds nothing to prove in. The engine now
+  reads an isolate Ivy enters and finds no property, invariant or assertion in as VACUOUS
+  `no_obligations` and names such isolates (or, in the per-action fan-out, actions) under
+  `outcome.evidence.witness.no_obligations`; a fan-out passes over them. The vendored
+  `lib/outcome_contract.py` follows the engine byte for byte, and `RenderedResult` reads the witness
+  through it, the first hook-side runtime import of the contract. Any PASS whose witness names units
+  now ends its verdict line with `-- N isolate(s) held nothing to prove: a, b, c, +k more`, three
+  names at most; wherever the line quotes the engine's detail, its full clause is cut the same way.
+  The G4 directive's step 5 is chosen by reason: `empty_scope` keeps its text, and `no_obligations`
+  asks the critics whether the isolate should hold properties before SOUND; a PASS with empty units
+  adds a line naming them all. The tool catalog's `ivy_verify` entry gains a **Nothing to prove**
+  paragraph; `journaling-writers.md`, `refine-ops` and `output-style.md` say what is journalled and
+  rendered for such units.
+- **The tool catalog says what a Language Server's search and test-scope readers answer while its
+  deep index runs** (2026-10-27). `skills/ivy-toolkit/references/tool-catalog.md` gains a **Deep
+  index window** paragraph: a run of the deep index re-reads the active workspace's test entry
+  points and verification harnesses from the server's start or a Re-index until its thread ends,
+  however it ends. Inside it `ivy_search`, `ivy_analysis`' scope mode and `ivy_coverage` given a
+  test entry point or a verification harness the run is re-reading answer INCOMPLETE
+  `still_computing` with the run's count of files re-read, `ivy_model_info`'s `redirect` reads
+  `pending (requirement graph waiting for the deep index, …)`, and `ivy_diagnostics`' coverage layer
+  keeps its hints and adds a `layer_errors` note; after a run that ended with files unread those
+  replies carry `deep_index_ended_early: { reread, of }`; a sidecar's requirement graph reads
+  `building` while a Re-index scans. The catalog's passages on the coverage scope reading, ERROR
+  `no_test_scope`, ERROR `no_coverage_baseline`, `ivy_search`'s concurrency and the coverage
+  scoping table name the window. The engine's own change, the same day, is in ivy-lsp's CHANGELOG.
+- **The tool catalog says `ivy_manifest`'s validate checks each requirement's text against its RFC
+  section** (2026-10-27). The `ivy_manifest` entry in `skills/ivy-toolkit/references/tool-catalog.md`
+  gives the validate reply as `{ results: [{ path, valid, warnings, info }], total_manifests,
+  all_valid }`. A new paragraph says what validate now checks, as the engine's validate does. Each
+  requirement's `text`, with whitespace runs collapsed and case kept, must be a substring of its
+  section as `ivy_rfc` serves it. The served RFC's content hash must match the manifest's recorded
+  `content_hash`. A missing text, a missing or empty section, or a hash that differs is a warning,
+  so `valid` reads false. The new `info` list ("Source unrecorded", "Not checked", "Not checked:
+  not an RFC") is never a warning and never a pass. Validate reads the RFC as `ivy_rfc` does and is
+  never refused in RFC offline mode. Staleness now asks the RFC Editor only about an `rfc:` that
+  names an RFC. "When to use" adds that validate catches requirement texts that are not copies of
+  their section.
+- The tool catalog's `_context` paragraph says what a delegated result carries when another
+  session's Language Server answers a session that has a Language Server of its own: one
+  `slot_host_answered:` entry in `warnings`, naming that server's session and port, the session's
+  own port and why its own server did not answer, shown once in the text; and that a held sidecar
+  host whose `/health` times out is now kept as busy, up to the longest runner deadline plus the
+  delegation margin, so `route` stays `"own"` while the session's own Language Server runs a long
+  call.
+- **The Ivy syntax reference says an RFC tag's section can be an appendix** (2026-10-27). The Tag ID
+  Convention table in `skills/ivy-syntax/references/syntax-examples.md` gives a tag's section as
+  a section number or an appendix id, one capital letter then optional `.number` groups (`:4.1`,
+  `:A`, `:A.1`), as the RFC parser numbers appendix sections; a named part may follow either, as
+  in `rfc4271:E:tcp_md5`. Look-alikes such as `A1`, `TODO` or a lowercase `a.1` are not appendix
+  ids. The `[rfcNNNN:X.Y]` placeholders elsewhere are unchanged.
+- **The pattern guide and the tool catalog say what a scaffolded protocol's author writes**
+  (2026-10-27). `skills/specification-patterns/references/pattern-library-detail.md`'s
+  Composition Rules and its "Adding patterns to a new protocol" paragraph, and the tool catalog's
+  `ivy_patterns` scaffold line, say that scaffold covers the pattern files only: the author writes
+  the protocol's types, application and packet layers, its utilities and its test entry, and each
+  pattern template's new `# Author writes:` header section names the author files it includes and
+  the names it uses from them.
+- **The tool catalog says an RFC section's text is cleaned.** `ivy_rfc`'s entry says, as the tool's
+  own description does, that a section's text, in get and section modes, and its normative
+  statements come with page furniture (the footer ending "[Page N]", the form feed and the running
+  header) stripped and line-end splits rejoined.
+- The tool catalog and review-ops say that an `ivy_coverage` call with a protocol, named or inferred, and no `relative_path` reads only that protocol's folder (`read_as: "protocol"`), and that a protocol with no requirement gets one summary tag warning in place of one per tag: the banner's Scope forms, the scope-reading, analysed-files, workspace-files and no-requirement-to-cover rows, the `diff` row (a whole-model baseline against a protocol reading draws the differing-reading warning), the Scoping and Other parameters paragraphs, and the Coverage Tool Scoping table and its `read_as` list; `protocol` no longer "does not narrow the tags". review-ops' no-path `gaps` call covers the protocol's folder, not the whole model.
+- **The tool catalog's `ivy_quality` entry states the reply each mode builds and drops the
+  `context` parameter, which the tool no longer takes.** Its suggestions Returns row said only
+  `{ suggestions, total }`; it now names each item's keys, the `context` object (`file`, `line`,
+  `action`) and the optional `total` and `truncated`, and the gate row names each check's fields and
+  the optional skipped-file keys. The paragraph under the table names the three suggestion types
+  the tool returns, `uncovered_action`, `unguarded_state` and `pattern_hint`, with what each means,
+  and says every item's `line` counts from 1 and is 0 when it has no location, and that `priority`
+  is `high`, `medium` or `low`; it no longer names `missing_guard` or `state_var`, which only the
+  Language Server's own request builds. The documented-parameter list follows the dropped
+  `context`.
+- **The toolkit's references no longer make `ivy_index` a prerequisite of other tools.** They say
+  what it does: it builds or checks a protocol's stored index (`.ivy-index/`) and never reloads a
+  Language Server's semantic model or requirement graph. They also say when it changes what a later
+  call reads, on either route, the Language Server's or the MCP process's: a `.ivy` file added since
+  the server started becomes listed and resolvable once it has run. tool-catalog.md's `ivy_index`
+  entry, its `ivy_status`, `ivy_visualize` and `ivy_quality` rows and error-reference.md's
+  model-not-ready entry drop the advice to run it, and the quick reference's `ivy_index` row says
+  what it does and when to use it. review-ops handles a test file's `no_test_scope` refusal by
+  reporting the protocol-wide figure and the cause the refusal named.
+- The ivy-toolkit references describe how the requirement graph's readers now wait and answer. `ivy_search`, `ivy_analysis(mode="scope")`, `ivy_model_info`'s redirect, `ivy_diagnostics`' coverage layer, `ivy_coverage`'s extraction tiers and scope reading, and the proxy behind `ivy_visualize`, `ivy_quality` and `ivy_coverage`'s gaps read the graph's build status first: they wait at most 5 s only for a build they start (a graph not built, queued behind the stored-index load, or failed past its cooldown), and answer a running build, one queued behind another build, or a failure at once; on a Language Server's sidecar route they answer INCOMPLETE `still_computing` while the server initialises. tool-catalog.md and error-reference.md §1 quote the new not-ready answers, typed from the graph's status (INCOMPLETE `still_computing` while it is not built, queued or building; ERROR `model_not_ready` when its build failed or no graph is held), none of which advises `ivy_index`; a placed test with no graph gets that answer rather than ERROR `no_test_scope`, which keeps two causes; and `ivy_diagnostics`' coverage layer reports a `layer_errors` entry instead of skipping silently. timing-and-concurrency.md adds that a model build failed past its cooldown is retried by the next reader.
+- **The toolkit's references say that `ivy_verify(fan_out=True)` runs the isolates Ivy itself would
+  check, read from the public-action probe, not from the semantic model.** tool-catalog.md's
+  `ivy_verify` Fan-out paragraph said "each declared isolate" and listed five skip reasons, four of
+  them about a model that was not built, held no isolate row, had not analysed the closure, or
+  could not read its analysis record. The engine now takes the list from the probe's load of the
+  entry point, on the stdio MCP process and a Language Server alike, so the paragraph says what
+  runs (every isolate the probe lists but `this`, an `extract` and a `trusted` isolate, under Ivy's
+  full names, some of which hold brackets and cannot be passed back as `isolate=`), that the probe
+  is shared and cached with the per-action fan-out and its time comes out of `timeout`, the one
+  remaining skip reason, "ivy_check would check no isolate of this file or its includes but the
+  top-level scope", whose whole-file run is cached, and the four outcomes reached with no check
+  run when the probe gives no list. The Returns rows gain `probe_seconds`, and the Journalling
+  paragraph's no-check-ran sentence covers both fan-outs. error-reference.md's Model Not Ready
+  section drops its `ivy_verify(fan_out=True)` entry, and timing-and-concurrency.md's
+  model-dependency list its fan-out bullet: the fan-out no longer reads the model.
+- **The toolkit's catalog quotes `ivy_patterns` scaffold's refusals as the engine now words them,
+  so "pass one of `available`" holds** (2026-10-27).
+  `skills/ivy-toolkit/references/tool-catalog.md`'s scaffold error bullets described four texts:
+  "Unknown pattern" with an `available` that listed `include_chain`, which scaffold then refused;
+  "No templates found for pattern '<p>' with options", one text for three causes; and "patterns
+  directory not found" and "pattern_catalog.yaml not found", which also stood for a catalog that
+  did not parse. They now quote the engine's eight: an unknown pattern and a pattern with no
+  pattern template, each naming the patterns scaffold fills (`available`, six in the corpus,
+  `include_chain` not among them); a pattern scaffold has no reading for; a `wire_format` or
+  `role_type` naming no pattern template, with the values the catalog accepts; the patterns
+  folder and the catalog, each with what is wrong; a key the call reads that the catalog does
+  not name; and each bad pattern template, by its path, one line each, which refuses the whole
+  call with no `files`. Every one stays ERROR `internal_error`.
+- **The toolkit's references say that a Language Server whose semantic model holds no isolate row
+  runs a fan-out whole, uncached** (2026-10-26).
+  `skills/ivy-toolkit/references/tool-catalog.md`'s `ivy_verify` Fan-out table had four skip
+  reasons, so a Language Server whose model holds no row of kind `isolate` of any file (its
+  analysis writes none) was read as one whose file declares no isolate. The table now has five: after
+  the not-built row comes `"the server's semantic model holds no isolate of any file, so this file's
+  isolates could not be read"`, given on a Language Server only, checked before the server's
+  analysis record is read, and not cached. The "no isolate is declared", "has not analysed" and
+  "could not tell" rows each say they cannot be given on such a server, and the paragraph under the
+  table says a run degraded for any of the last three reasons is never stored; after the new reason
+  it fans out only once the model holds an isolate row, and the stdio MCP process never gives it.
+  `skills/ivy-toolkit/references/error-reference.md`'s `ivy_verify(fan_out=True)` entry names three
+  uncached cases instead of two, the new one first.
+- **The toolkit's references say `ivy_rfc`'s section mode takes an appendix id as well as a section
+  number** (2026-10-26). `skills/ivy-toolkit/references/tool-catalog.md`'s `ivy_rfc` entry says its
+  `section` parameter is a section number such as `"6.2"`, or an appendix id such as `"A.1"`: the
+  engine's RFC parser reads an appendix heading as a section, so `mode="section"` serves an
+  appendix by its id, as the engine's own `section` parameter description says.
+- **The toolkit's references say why no analysis pass will reach a file, and what will** (2026-10-26).
+  `skills/ivy-toolkit/references/tool-catalog.md`'s `ivy_coverage` analysis-window entry says that
+  on a Language Server whose analysis pass is turned off (`IVY_LSP_BULK_ANALYSIS=0`) the one
+  `warnings` entry is `"This server's analysis pass is turned off (IVY_LSP_BULK_ANALYSIS=0): …"`
+  in every phase; that otherwise it opens with today's indexing, analysing or idle text while a pass
+  still reaches some unanalysed file, or with `"U of M files in this scope are not analysed, and the
+  counts read the analysed files only."` when none does, then names the files outside the active
+  workspace, which no analysis pass covers (only once the deep index has finished, and never with no
+  active workspace set), and the files whose analysis failed in the latest bulk pass (`parse_error`
+  or `unreadable`, the first three by sorted path, grouped by cause, then `and N more`); that each
+  file has one cause, the pass turned off, then outside, then failed; and that the advice is to open
+  the file, start a session whose active workspace covers it, or fix the failed file, never to run
+  `ivy_index`. Its `ivy_diagnostics` semantic-layer entry gives the three matching `layer_errors`
+  texts, the outside one only once the deep index has finished, and keeps today's for a file a pass
+  will still reach. `error-reference.md`'s `ivy_diagnostics` bullet and Recovery step 1 name the
+  three causes and their advice, and `timing-and-concurrency.md` no longer says a file left
+  unanalysed is analysed at the server's next start whatever the cause. The stdio MCP process gives
+  none of these.
+- **The toolkit's references say how `ivy_coverage` answers a protocol with no requirement to cover, and that `matrix` counts the resolved protocol's own requirements** (2026-10-26).
+  `skills/ivy-toolkit/references/tool-catalog.md`'s `ivy_coverage` entry gains a `Returns (no
+  requirement to cover)` row: on a protocol that resolves, whose folder exists under
+  `protocol-testing/` and none of whose requirements manifests lists a requirement, `stats` answers
+  VACUOUS `no_obligations` (next action `fix_scope`) with the detail `"<reading>, so there is no
+  requirement to cover: this is a fact about the protocol, not about coverage"`, `<reading>` being
+  the folder reading that ERROR `no_requirements` quotes; `total`, `judged` and `unjudged` read 0,
+  with neither the "Coverage cannot be computed" nor the judged-coverage warning, and no baseline
+  is stored; the reading comes behind the not-ready answers and the scope-read refusals and ahead
+  of the analysis window and the index-freshness readings; an analysed untagged path scope stays
+  VACUOUS `empty_scope` and an untagged path scope in the window stays INCOMPLETE
+  `still_computing`; `matrix` answers the same outcome as `stats` over an empty matrix; `gaps`
+  reads no RFC requirement, carries the detail as a warning and keeps its own outcome; a `protocol`
+  that names no folder is not such a protocol. The entry's judged-coverage, diff and analysed-files
+  rows name the exceptions on such a protocol (`judged` and `unjudged` 0 with no warning, no
+  baseline from a `no_obligations` run, no window advice for `stats` and `matrix` and `gaps`' own
+  INCOMPLETE outcome in the window); **When to use** no longer says `matrix` lists every protocol's
+  requirements whatever `protocol` says, but that it lists the resolved protocol's own requirements;
+  **Other parameters** says `protocol` selects the manifests `matrix` counts against too; and the
+  `no_requirements` error entry says only `diff` refuses such a protocol.
+  `skills/review-ops/SKILL.md`'s coverage step says the matrix lists the named protocol's own
+  requirements, cut at 50 rows, rather than every protocol's. `hooks/scripts/lib/outcome_contract.py`
+  is the engine's `outcome.py` byte for byte, gaining the `no_obligations` branch of
+  `compute_coverage_outcome` and its new self-hash.
+- **The toolkit's references say how long a tool waits for a model or graph build** (2026-10-26).
+  `skills/ivy-toolkit/references/timing-and-concurrency.md`'s model-dependency section says that a
+  tool needing the semantic model, finding it not built or its build queued behind the stored-index
+  load, requests the build and waits at most 5 s for it, during the load and after it, then answers
+  not ready while the build runs on (`ivy_coverage`: INCOMPLETE `still_computing`); that
+  `ivy_coverage` finding a build running, or queued behind another build, answers at once; that
+  every requirement-graph reader, `ivy_visualize`, `ivy_quality` and `ivy_coverage`'s gaps among
+  them, waits at most 5 s for the graph build it starts or finds running; that no build is
+  cancelled, the MCP server's start-up pre-warm still waits for its builds, and a Language Server's
+  sidecar route answers at once. The `still_computing` entries of `tool-catalog.md` and
+  `error-reference.md` no longer say the first build can take minutes: a protocol without a usable
+  stored index is rebuilt from its source files, in seconds for a small protocol and in more than
+  ten minutes for the largest.
+- **The tool catalog says which template placeholders a scaffold leaves unfilled** (2026-10-26).
+  `skills/ivy-toolkit/references/tool-catalog.md`'s `ivy_patterns` entry gives each scaffold file
+  `unfilled_placeholders: [{ name, description }]` in its Returns row. Its scaffold Parameters row
+  says that only the first element of `variant_names` fills `{variant_name}` and only the first of
+  `roles` fills `{role}`, and that an omitted one leaves its placeholder unfilled, with no default
+  fill. Its When-to-use line no longer calls the source ready to edit. It says the source is not
+  ready to use as is: each file's `unfilled_placeholders` names, in first-use order, the `{name}`
+  placeholders left in its `content`, each with the template header's description (or null), and
+  each must be filled before the file is used. No parameter, type or default changed.
+- The QUIC examples of `ivy-syntax`'s two references, the methodology's RFC-to-Ivy mapping and the
+  toolkit's LSP patterns name the requirements of QUIC's manifest by their named ids
+  (`rfc9000:12.3:no_packet_number_reuse`), the form every entry of that manifest now takes, and each
+  example is true: its tag names an entry exactly, its quoted RFC line is that entry's sentence as
+  served, and its `require` is one the QUIC model carries with that tag. The mapping's three
+  examples whose quoted lines were not RFC 9000 text (a MAX_STREAMS send limit, a Handshake packet
+  before the server's Initial, an ACK of the latest packet) are replaced by the model's packet
+  number reuse, CRYPTO-in-0-RTT and non-empty payload checks; the tag table gains the name
+  component; the manifest example is a real entry, its text and level agreeing; the LSP walkthrough
+  adds `rfc9000:7.3:cid_params_match_initial_cids`, which the model leaves uncovered.
+- The skills, agents and rules say "RFC tag" for a `# [rfcNNNN:X.Y]` label, as the engine's
+  glossary does, and stop prescribing a tag on every assertion: an assertion that checks a
+  requirement carries its RFC tag, one that only relates to a requirement carries none, and a
+  trivial one (`require true`) credits nothing even when tagged. `ivy-syntax`'s reference names its
+  sections "RFC Tag Annotations" and "RFC Tag Syntax"; the methodology's rationalisation table,
+  mistakes, checklist and quick reference, and the reference's workflow step and best practice,
+  say the same; the debugging table names only orphaned RFC tags on the `ivy-lsp-semantic` source,
+  the engine no longer hinting at a missing tag, and the scoring table no longer lists untagged
+  assertions; the debugging environment's gaps step writes or tags the assertion that checks each
+  uncovered requirement.
+- The tool catalog's `ivy_visualize` entry says which test scope a view takes, from the
+  request alone: `relative_path` scopes it when it names a test entry point or a
+  verification harness; `action_file` with no `relative_path` gives the file's own test
+  scope when it has one, and otherwise an unscoped view with every action's `direction`
+  null, never the scope of a test that includes the file (the entry said an arbitrary one
+  was taken); the active test scopes a view only when neither is given, and only the editor
+  sets one. It points to `ivy_analysis(mode="scope")` for the tests that hold a file and
+  their roles.
+- The tool catalog says an action or a state variable is named within its protocol: its
+  `id` in `ivy_visualize`'s `dependencies` and `state_machine` views is
+  `<protocol>/<qualified name>`, two protocols declaring one qualified name are two nodes or
+  rows, and every entry for one carries `protocol`, the directory directly under
+  `protocol-testing/` that holds its file (apt's system models belong to apt), while `label`,
+  `name`, `actionName` and `qualifiedName` stay bare. The `ivy_visualize` Returns rows and
+  Entries paragraph, the `ivy_quality` suggestions and `ivy_coverage`'s `gaps` entries name
+  the field, and `gaps` judges an orphan requirement against its own protocol's actions. The
+  documented parameters do not change.
+- The tool catalog's `ivy_analysis` entry says what `mode="scope"` returns for each kind of
+  file: a file with its own test scope gets that test scope's figures, named in
+  `test_scope`; a stack file gets the tests that hold it and their roles in `mirror_roles`,
+  and no single test's figures. It adds the ERROR `model_not_ready` refusal given when no
+  requirement graph is available, and an empty `endpoint_mirrors` now reads as "no test
+  scope holds the file" rather than "not a test entry point". The tool-selection table no
+  longer calls the mode "workspace scope".
+- The tool catalog's `ivy_visualize` entry says `action_file` keeps only the actions
+  whose own file is that file, compared as real paths, so a file of the same name in
+  another directory, such as a system model's, is another file; it no longer says the
+  match falls back to a basename or path suffix. The `ivy_visualize` and `ivy_quality`
+  Errors lists gain the ERROR `file_not_found` refusal of an `action_file` or a
+  suggestions `relative_path` that names no file, or names a directory, its detail
+  naming each place looked at, in order, and what is there.
+- **The tool catalog's `ivy_status` entry says what health reports while the stored indexes load**
+  (2026-10-24). The engine's MCP process registers its tools before its background thread has
+  loaded the stored indexes, and a model or graph build started in that window now waits for the
+  load to end instead of rebuilding every protocol from source. Two new rows name what health
+  shows meanwhile: `workspace_context` reads `loading (<s.s> s so far)` beside `loaded`,
+  `unavailable (<error>)` and `unavailable (not loaded)`, and `model_status` reads
+  `{ state: "queued", waiting_for: "stored_index_load", waited_s }`, where `waited_s` is the
+  seconds the stored-index load has run so far. `ivy_status` never waits for the load.
+- The tool catalog's `ivy_coverage` entry names the reply's `scope_reading`, how
+  `relative_path` was read (a test's test scope, a directory, one file, or the whole
+  model), `diff`'s two readings and the warning when they differ, and the new ERROR
+  `no_test_scope` refusal of a path placed and named as a test that holds no test
+  scope. Its scoping paragraph and the Coverage Tool Scoping table call what a test is
+  read as its test scope. The `_context` paragraph says `_context` is the workspace
+  metadata alone and that the banner's Scope part, read from `scope_reading`, replaces
+  the Mirror part. `outcome_contract.py` is the engine's copy with the new reason, and
+  the journal registry accepts it.
+- **The index freshness's copy of the stored-index format is 5, as the engine's** (2026-10-24).
+  The engine stores format 5: every line it takes from a declaration regex is the declaration's own
+  line, where a row stored at format 4 could name the blank line before it. `INDEX_FORMAT_VERSION`
+  in `lib/freshness.py` follows, and so does the manifest the wire-probe case
+  `card-index-dot-directory-rule.json` seeds. A stored index at format 4 reads `stale_major` on the
+  readiness gate, the SessionStart card's `Index:` line and the drift advisory until a build
+  rebuilds it.
+- **The tool catalog says how ivy-tools results count lines** (2026-10-23). Every ivy-tools result
+  now counts a line of an `.ivy` file from 1, in its structured fields and its rendered text alike,
+  as an editor and the `Read` tool do, and the catalog says so once, beside the workspace context:
+  a line of 0 means the item has no location; the two line inputs, `ivy_readback(mode="prepare")`
+  and `ivy_quality(mode="suggestions")`, take a line counted from 1; and a requirement or invariant
+  id of the form `<path>:<n>` in `ivy_visualize` and in the `orphanRequirements` of
+  `ivy_coverage(mode="gaps")` is a graph key that keeps the 0-based line it was built with, so the
+  row's `line` is the location. The `ivy_search` entry says its file:line id counts from 1, and
+  the `ivy_quality` parameters row says the same of `line`.
+- **Coverage is read for the protocol under review** (2026-10-23). The reviewer's skill, the tool
+  catalog and two toolkit walk-throughs, the methodology's quality-score table, the debugging
+  guide, the G3 test-spec gate's card, its critic rubric and verifier pattern #304 told a model to
+  read coverage from `ivy_coverage(mode="matrix")`. The matrix lists every protocol's requirements
+  in the model, cut at 50 rows, so in a checkout that holds several protocols a review of one
+  showed another's rows, and a G3 critic named a percentage over every protocol's requirements.
+  Each text now asks for the protocol under review. The reviewer calls `gaps` with `protocol`,
+  then `stats` with the protocol and the path under review, reports a result that is not `fresh`
+  as read with its `index_freshness` beside it, and on a test file that fails for want of a full
+  index repeats `stats` on the protocol directory. The G3 card gathers `stats` with the protocol
+  and the test file and `compact=False`, so the critics see every uncovered id; when the server
+  has no full index loaded it builds every protocol's index with `ivy_index()` and calls again,
+  and if that call fails the same way it uses the protocol directory and tells the critics the
+  figure is protocol-wide. The critics find an assertion's site by Grep for its tag. The catalog
+  now says that `protocol` selects the requirement manifests and does not narrow the tags, which
+  only the path does, and that an omitted `protocol` is inferred from the path or from the one
+  indexed protocol. The reviewer's manifest call names `mode="manifest"`, the parameter
+  `ivy_extract_requirements` has, in place of `output="manifest"`.
+- **The tool catalog says how `ivy_assumptions` compiles on a sidecar** (2026-10-23). Its
+  `Concurrency` row said the tool compiles only through the MCP process's own compile manager,
+  and its one no-manager error said "compiler manager". The row now names both routes: the MCP
+  process compiles through its own compile manager on the tool thread pool, and a call made on a
+  Language Server's sidecar compiles through a compile manager the sidecar builds for itself at
+  its first such call, with the same `compile_timeout`, `compile_cache_ttl`, `compile_workers` and
+  `compile_queue_timeout` keys, on its event loop's default thread pool, never through the
+  Language Server's own. The cache, the turn-taking of calls on one file and the queue budget are
+  the same on both. The error rows quote the MCP process's error as it now reads, "no compile
+  manager", and add the sidecar's two: no workspace index yet (nothing is built; call again once
+  the Language Server has started indexing) and a compile manager it could not build (nothing is
+  kept, the next call tries again, and the Language Server's log says why). The tool stays
+  `local_only`, and its parameters, budget and result are unchanged.
+- **The tool catalog says `ivy_assumptions` is answered from the compile cache** (2026-10-22).
+  Its `Concurrency` row said every call compiles fresh with no cache. The engine's compile cache
+  now keys each compile on the file's include closure by content, so a call is answered from the
+  cache while the file and every file its includes reach are byte-for-byte unchanged and the
+  entry is younger than `compile_cache_ttl` (default 600 s, `IVY_LSP_COMPILE_CACHE_TTL`), and
+  compiles afresh otherwise, whatever made the change. Same-file calls still take turns, calls on
+  different files still run at once, and the tool's parameters are unchanged.
+- **A wire probe's record says how its recording ended, and the judge reads it** (2026-10-21).
+  However a recording ends, `run.json` is rewritten with `returncode` (absent when the main
+  session never ran), `seconds`, `ended_at` and the messages actually sent, with `no_result`
+  naming a turn that got no result, and scratch is copied into the record. An error in the wire
+  probe's own work after the first session started (a `KILL:` or `ARM` line it could not perform,
+  a failed write, a bug) is kept as `recording_error`, its traceback printed on stderr, and the
+  record scored: `FAIL (recording error: <directive or kind> at message N: <text>)`, exit 1, where
+  it was a traceback before. A VOID cause still wins over it. An operator's Ctrl-C and a launched
+  recording with no `ended_at` are VOID; a one-shot run killed at its wall clock and a sent
+  message with no result are INCONCLUSIVE; a session that answered every message but would not
+  exit is FAIL; a seed that exits non-zero stops the run, FAIL. A `run.json` lacking a key the
+  judge needs is VOID instead of a `KeyError`. A `SLEEP:` line that is no number of seconds, and an
+  `arm.executable` entry nothing creates, are refused before launch. Scoring a saved record applies
+  the same reading, so a record left by an interrupted recording, once scored as a finished one,
+  is now VOID.
+- **A stale port file is removed only as it was read, and a refused sidecar port counts no
+  strike** (2026-10-21). The liveness check (`mcp/health.py`) removes this workspace's stale port
+  file only while it still holds the port and the mtime it was read with, so a new host of the
+  workspace that rewrote the file during the check's connect keeps it; `PortEvidence` now carries
+  that port and mtime (`port_number`, `mtime_ns`). A fresh port file whose port refuses, under a
+  Tier 1 that cannot decide, still records `down` with `tcp-unreachable`, but takes no strike
+  toward the breaker, since this session's MCP server then runs the call itself: the count is
+  left as it stands, neither bumped nor reset, and a count already at 3 still denies. The
+  `[ivy-health]` line reads `(tcp-unreachable; no strike for a refused port, N of 3 recorded)`,
+  and the model's hint says the call runs without the sidecar. The wire probe `mcp-health-deny`
+  is renamed `mcp-health-refused-port-no-strike` and asserts that every call is allowed; the new
+  `mcp-health-deny-after-failed-relaunch` reaches the deny on a dead server's strikes and then
+  over a refused port.
+- **A local engine tree's servers start from its Python 3.11 environment** (2026-10-21). With a
+  local engine tree, `scripts/start-ivy-server.sh` starts both servers, the MCP server and the
+  Language Server, from `<engine tree>/.venv-3.11/bin/ivy_lsp`, on Python 3.11, where it started
+  `.venv/bin/ivy_lsp` on Python 3.10. A tree without `.venv-3.11` goes to the local-source `uvx`,
+  even when it still holds the older `.venv`, which is no longer started. A running server keeps
+  its interpreter: the MCP server moves at its next `/mcp` reconnect, the Language Server at the
+  session's next start. The `force_reinstall` option's description and the README name
+  `.venv-3.11`.
+- **The references say how `ivy_assumptions` now runs** (2026-10-21). The engine made it
+  `local_only`: it is never delegated to a Language Server sidecar, and compiles the file in a
+  subprocess through the MCP process's own compile manager, in the file's own workspace layer,
+  fresh on every call; calls on one file take turns. The tool catalog's entry gives its new budget,
+  `compile_timeout` + 60 s (360 s at defaults) scaled by `tool_timeout_scale`, in place of 120 s,
+  splits its errors into a real compile error, a compile that produced no result
+  (`Could not build a module snapshot: <what happened>; nothing was audited.`), a process with no
+  compile manager, and a read failure, and says each axiom reads `[label] formula`. The timing
+  reference lists it among the local-only tools, notes that it is not fast, and gives it a row in
+  the timeout table. The G4 rubric no longer calls it the one tool that is not local-only (that is
+  `ivy_diagnostics`), and the G0 and G1 rubrics forbid any tool their `<allowed_tools>` block does
+  not list, in place of "any tool that spawns a subprocess outside the local_only set", which now
+  admitted it.
+- **One rule gives the `mcp` statusline section its value, and a dead MCP server is `died` on
+  every line** (2026-10-21). `hooks/scripts/lib/server_evidence.py` gains `mcp_section`, beside
+  `model_section` and `lsp_section`: the startup wait (`mcp/indexing-wait.py`) and the liveness
+  check (`mcp/health.py`) hand it what they read and record the value it returns. The liveness
+  check named a dead process by a token of its own where the startup wait said `died`; both now
+  say `died`, so the `[ivy-health]` line reads `liveness check FAILED: this session's MCP server
+  process is dead (died; strike N of 3)` and the recorded section's `last_error` follows. No other
+  value either hook records changes. "An `unknown` never replaces a recorded `down`" moves beside
+  the heal, in `lib/mcp_heal.py`, and a new test holds the rule's statuses to those the status bar
+  draws.
+- **The wire probe records a Probe case in one call, and its script is the command line only**
+  (2026-10-21). `scripts/probe/wire_probe/` now holds `record(case, out, *, overrides, roots,
+  session, timeout, dry_run)`: it loads and stages the case, builds and seeds the scratch tree,
+  runs the session through the `Session` port and drives it line by line (`SLEEP:`, `ARM`,
+  `KILL:`), puts the teardown files back, reaps the `{live_pid}` sleeper and writes the Probe
+  record. `scripts/probe/wire-probe.py` keeps every flag and its `run`, `score` and `list-cases`
+  commands, and is now only the command line over `record` and `judge`. For every shipped case the
+  command, environment, lines sent, run record and output are unchanged.
+- **The server blocks no longer blank `CLAUDE_SESSION_ID`, and the Language Server block sets no
+  workspace hint** (2026-10-20). Both env blocks of `.mcp.json` (ivy-tools and serena) set
+  `CLAUDE_SESSION_ID` to an empty string, which the session-id resolver skips, so the entries
+  changed no launch's id; they only hid a value the user's shell exports. They are gone: a
+  `CLAUDE_SESSION_ID` the shell exports now reaches both servers, and the one written order
+  (`hook_utils.session.resolve_session_id_with_source`) ranks it above Claude Code's own
+  `CLAUDE_CODE_SESSION_ID`. `.lsp.json` loses `IVY_LSP_WORKSPACE_HINT`: the launcher exports
+  `IVY_WORKSPACE_ROOT` on every launch and the engine's workspace detection reads that first, so
+  no launch read the hint. `tests/test_manifests.py` holds both files to the removals.
+- **A Probe case carrying a key the harness does not read is VOID** (2026-10-19).
+  `wire_probe.load` refuses, before anything is launched, a case file with a top-level key outside
+  `CASE_KEYS` or a key outside its block's list in `expect`, `setup`, `seed` or `arm`
+  (`BLOCK_KEYS`, both in `scripts/probe/wire_probe/_case_format.py`); `env` and `settings` stay
+  open. The refusal names the key and the keys allowed there. Until now such a key was ignored,
+  so a misspelt `max_turn` or `allowed_tool` ran a case other than the one written, and three keys
+  the run writes for itself (`add_dirs`, `settings_file`, `live_pid`) reached the run from a case
+  file; all nine of the run's own keys are now refused there. The 18 note keys 11 shipped cases
+  carried, which nothing read, are deleted; no shipped case changes behaviour. The probe README's
+  "Writing a case" lists the keys.
+- **`set_build` keeps the hand-kept blocks a write leaves out, and refuses a change to one**
+  (2026-10-12). `set_build` wrote the given state over the whole of `build-state.yaml`, so every
+  caller re-sent every key to keep the `decisions`, `layers`, `tracks` and `open_items` blocks. A
+  state that leaves one of those four out now keeps the block on disk exactly as written; a state
+  that changes one, or names one the file never had, is refused with nothing written, and the
+  refusal names each key. A file that cannot be read, or is not a mapping, is never written over.
+  Every other key is still written as given. The orchestrator's build-effort step, scaffold-ops'
+  build-state step, the tool catalog and the `state` field's description say to leave the four out;
+  pinned by `tests/test_build_blueprint_is_tickets.py`. Glossary: **Build state** in `CONTEXT.md`.
+- **The skill hook sees a skill or command the user types, and a bare name of the plugin's**
+  (2026-10-12). `record/skill-invocation.py` ran on a `Skill` tool call only, so a typed
+  `/panther-ivy-plugin:<name>` got no line and did not set the session-activity flag. It is now
+  also registered on `UserPromptExpansion` with the matcher `^panther-ivy-plugin:`: a typed skill,
+  command or `context: fork` skill gives `[ivy-skill] <name> typed by the user` and sets the flag,
+  and another plugin's typed name sets nothing. A command, typed or called through the tool, is
+  named `[ivy-skill] command <name> ...` and gets no reference load. A bare `Skill` name is the
+  plugin's when its own `skills/<name>/` or `commands/<name>.md` holds it: the runtime's
+  `commandName` is the name as sent. A preloaded skill and a `paths:` activation are still not
+  seen, and the hook's docstring says so.
+- **The exploration critic reads prior-session blockers from the build effort alone** (2026-10-12).
+  A home's pending `tracks` and `open_items` entries are migrated into tickets, and the blocks stay
+  only as history, so `skills/ivy/references/critic_prompts/g1_exploration.md` no longer reads
+  them: check 4 (prior-session blockers) reads the build effort's open tickets only, and check 5
+  (track status honesty, which read the `tracks` block) is gone. The inputs list says the legacy
+  blocks are history no check reads. Pinned by `tests/test_build_blueprint_is_tickets.py`.
+- **Three hook docstrings state the subset their tag or line reaches** (2026-10-12).
+  `prompt/style.py` and `lib/style_utils.py::compose_style` say that the `[ACTIVE SPECIALIST]`
+  tag marks a specialist only when its dispatch row is among the last 200 journal rows and no
+  older than the workflow's start, and only when the workflow's overlay has a section for it.
+  `journaling/contract-inject.py` says that its `[ivy-journal]` line names plugin agents only,
+  that a start it cannot identify gets an `[ivy-journal] ERROR` line, and that a non-plugin agent
+  gets only an `[ivy-noop]` line. `record/skill-invocation.py` no longer says the statusline
+  renderer reads an `active_skill` section; nothing in the plugin reads one. No behaviour changes.
+- **Only the user defers, and a deferred site is one `# DEFERRED t-<id>` line** (2026-10-12). Every
+  skill, rule and hook text that let the model "DEFERRED-promote" a `[GAP: #NN]` finding now says
+  to fix it or ask the user whether to defer it; on the answer the record action's `defer` act (or
+  `open_ticket` with `deferred`, when no ticket stands behind the defect) is written citing it, and
+  the site carries one `# DEFERRED t-<ticket id>` line naming the work ticket and nothing after the
+  id. The dated `// DEFERRED YYYY-MM-DD: <reason>` (Ivy reads only `#` as a comment), the bare
+  `// DEFERRED` and the claim table's `# DEFERRED(<date>)` are gone. The iron-law card, the G2
+  dispatch directive, the G4 rubric and verifier pattern #403 name the one line, and the session
+  summary counts only it as a deferral. On the lines rewritten, `// RESOLVED` and `// TODO` became
+  `#`. `tests/test_deferred_locator_form.py` keeps the other forms out of the skills, rules and
+  hooks. Glossary: **Standing** in `CONTEXT.md`.
+- **A `decision` row is a determination's pointer and nothing else** (2026-10-12). No skill, rule,
+  agent or hook text tells the model to append one any more: the record action, the question
+  recorder and the gate tally writer write it, each with the determination it points at, and
+  `determination_id` is now required on it in both registries (a row without one is still written,
+  with a warning). What the instructions used to journal there is a `progress` kind: a Knowledge
+  Gate's lesson is `candidate_learning`, the orchestrator's routing row is `classification` (its
+  keys unchanged), a skip, an abandon, a revert or a re-dispatch is `escalation`, and meta's and
+  reference-drift's notes are `work_note`. The knowledge-capture extractor reads
+  `candidate_learning` rows and no longer reads `decision` rows; a learning journalled as a
+  `decision` row before this change is not offered to it. The five ops-skills' "Decisions"
+  paragraph routes by who settles the choice: the model records a determination through the record
+  action, a choice the user must settle is returned to the loop to be asked as a framed question,
+  and a routing choice records nothing. G0b's UNSOUND override is an accept, journalled as the
+  hold's answer (`gate_verdict`, vote `user`), with nothing else appended. Glossary: **Knowledge
+  capture** in `CONTEXT.md`. Probe case `g0b-override-is-the-holds-answer`.
+- **A build's blueprint is the build effort's work tickets** (2026-10-11). Before it dispatches a
+  build, the orchestrator asks the user to open a build effort when the protocol has no open one,
+  reads the answer's row id from the session's `questions.jsonl`, writes `open_effort` citing it,
+  and names the effort in `build-state.yaml` as `effort`; a declined question dispatches no build.
+  scaffold-ops opens one work ticket per planned file in that effort, with build order as blockers,
+  claims each before writing it, compiles with `protocol` so the output is preserved, and closes it
+  done citing `.panther-ivy/preserved/<sub_kind>/<digest>` (or `abandoned`). The attempt counter's
+  key is the file's stem. A new build writes no `layers` and no `decisions`; every `set_build`
+  carries the keys already on disk through unchanged, so a block written before stays as written.
+  Resume, the build overlay's progress table and the G0, G1 and G2 critic rubrics read the effort's
+  tickets; G1 still reads a legacy `open_items` block as history. Glossary: **Build state** and
+  **Effort** in `CONTEXT.md`.
 - **The wire probe reaches `claude` through one port** (2026-10-11). `scripts/probe/wire_probe/`
   now holds `Session` and `Conversation`, the wire probe's port to the `claude` process, and
   `ClaudeCLI`, the adapter that starts the real command line. `run_case` takes a `session`
@@ -1061,6 +1928,67 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
   > **Names in the entries above are pre-rename and no longer resolve.** They are left as written because they describe what those changes did at the time, but do not copy a call site out of them: the mode-first rename that followed made `workflow-triage` → `triage-ops`, `verify` → `refine-ops` (split with `experiment-ops`), `build` → `scaffold-ops`, `review` → `review-ops`, and folded `navigate` into the `ivy` orchestrator. `reflection-patterns` no longer exists at all — the Reflection Gate is inlined into the ops-skills that use it. `track-workflow-skill.py` was removed (see the `.backup/2026-04-28/` line below), but its behaviour was later re-introduced as `hooks/scripts/record/skill-invocation.py`, so read that file rather than assuming the capability went with the name. Current names: `skills/README.md`.
 
 ### Removed
+- **`.lsp.json` no longer sets `IVY_MCP_PORT`** (2026-10-25). The engine dropped the variable and
+  its `--mcp-port` flag: a Language Server's sidecar binds a port the operating system picks, and
+  the hooks already read that port from the slot files. The tool catalog's `ivy_compile`
+  concurrency row now says a sidecar's MCP client connects to the port the slot file names.
+- **No ivy-tools tool takes `scope` any more** (2026-10-24). The engine retired `scope=` on
+  `ivy_coverage`, `ivy_verify`, `ivy_compile`, `ivy_diagnostics` and `ivy_analysis`: it resolved a
+  test's name to the first loaded protocol's test of that name, so a quic test's name reached apt's
+  mirror. A test is named by its path in `relative_path`. The hook table
+  (`lib/hook_utils/tool_params.py`) and the documented-parameters snapshot drop it, so a call that
+  still passes `scope` now gets the `[ivy-params]` warning. The tool catalog drops it from the five
+  parameter rows and from its scoping notes, and its `_context` paragraph no longer lists
+  `ivy_role` or `tests_role`, which no result carries now. G4's critic prompt no longer lists
+  `scope, scope_role` in `ivy_verify`'s return, and four PostToolUse fixtures drop their
+  `"scope": ""` input key.
+- **The side-state store no longer warns about a row's size** (2026-10-21).
+  `append_record` used to push `[ivy-side-state] <slot>: row exceeds 1 KB; O_APPEND atomicity is
+  not guaranteed` for any row over 1 KB, and it rode most failed `Bash` calls and every ivy-tools
+  result, because the observer's own caps sit above that bound. The row is still appended whole by
+  one unlocked write in append mode, with the lock taken for rotation alone; the comment beside the
+  append now says what was measured of concurrent appends, in place of an atomicity promise for
+  rows under 1 KB. Those runs' outcome end rows no longer carry `warnings: 1`, so the warned column
+  of `/panther-ivy-plugin:hook-outcomes` no longer counts them. The probe case
+  `hook-outcomes-warning-count` now triggers its warning with an `IVY_SESSION_FOLDERS_CAP_GB` that
+  is not a number, at session start.
+- **The hook library's three uncalled workflow-state writers are gone** (2026-10-21).
+  `lib/workflow_state` no longer has `set_active_workflow`, `update_workflow_phase` or
+  `set_scaffold_state`: the engine's `ivy_workflow_state` (`set`, `set_build`) writes the
+  active-workflow flag and `build-state.yaml`, and nothing outside the tests called the hook
+  copies. The hooks still read both files, and stamp and clear the flag. A test that needs a flag
+  seeds it through `tests/_active_workflow.py`, in the shape the engine's `set` writes.
+- **A workflow run with no summary template is left out of the Session summary, and a warning
+  says so** (2026-10-20). `render/summary/build.py` no longer renders such a run under a generic
+  `## <workflow> (<home>)` heading with its outcome: the run gets no section and is not counted,
+  and a `WARN:` on the turn-end and SessionEnd lines names the workflow, its home and the template
+  path it looked for, once per workflow and home. Only a workflow name outside the six known ones,
+  or a plugin root without `styles/summaries/<workflow>.md`, reaches it. `_FALLBACK_RUN_TEMPLATE`
+  is gone.
+- **An old `session_end` journal row is read as written** (2026-10-20). The hooks' read doors
+  (`get_journal_entries`, the `skip_if` precondition of `append_journal_event`, and the gate
+  tally's dispatch binding) and the engine's `ivy_workflow_state(action="get_journal")` no longer
+  report a row written under the turn-end row's old name, `session_end`, as `turn_end`; it comes
+  back exactly as written, as a row of a retired type always has. Only rows written before
+  2026-09-21 carry the old name, and no reader picks them out by type: the turn-end hook matches
+  its own session's rows. `alias_legacy_entry` and the engine's `_alias_legacy_entry` are gone.
+- **The observer's skip list and its two environment variables** (2026-10-13).
+  `observability/observe.py` no longer reads `IVY_OBSERVABILITY_SKIP_TOOLS` or
+  `IVY_OBSERVABILITY_ALL_TOOLS`. Its default list (Read, Grep, Glob, LS) never fired: the hook's
+  PreToolUse and PostToolUse registrations never deliver those tools, and its PostToolUseFailure
+  branch never consulted the list. Nothing in the plugin set either variable, and the event log's
+  rows do not change.
+- **PROJECT.md's `deferred_layers`, `progress{kind: defer_layer}` and `gate_dispatched.layer`**
+  (2026-10-12). A build's blueprint is work tickets, and a deferred layer is a work ticket marked
+  deferred, so PROJECT.md lists none: `PROJECT_MD_KEYS` has nine keys, and
+  `scripts/render-project-md.py` no longer reads `progress{kind: defer_layer}`, which nothing wrote.
+  A PROJECT.md rendered before still carries the key, and its loader refuses it until the renderer
+  writes the file again, at the protocol's next workflow `set` or `clear` or by running the script.
+  The G2 hook no longer resolves a layer from `build-state.yaml: layers`: its `gate_dispatched` row
+  carries no `layer`, which leaves both journal registries (a writer that still sends it is warned
+  and its row written), and its directive has no `Layer:` line. The `build-state-layer` wire-probe
+  case now checks the g2 row's methodology, and that no row names the layer beside a `layers` block
+  written before.
 - **The server launcher's `IVY_LSP_WORKSPACE` export** (2026-10-11). `start-ivy-server.sh` hands
   its server the detected root as `IVY_WORKSPACE_ROOT` alone; no engine has read the old name since
   the engine's workspace root took one name. A server already running keeps the variable it
@@ -1094,6 +2022,457 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
   `log_event._maybe_rotate`, `_retire_legacy_deny_counter`.
 
 ### Fixed
+- **The health hook counts log records, not lines that contain a word, and `/nct-health` Step 4
+  fails only on a CRITICAL record** (2026-10-29). A record of the engine's log is a timestamped
+  header line and the untimestamped lines under it, such as a traceback. `mcp/health.py` counts a
+  record once, and only at ERROR or CRITICAL: a CRITICAL record is a crash, and an ERROR record is a
+  timeout, a connection error or other by its header message's words, never by its traceback's.
+  DEBUG, INFO and WARNING records count nothing, so the MCP client's DEBUG dump of a sidecar reply
+  that quotes the tool catalog no longer reads `[ivy-health] 1 recent errors (1 crashes …)` over a
+  healthy server, and a `[SIDECAR-ERROR]` warning, after which the call runs locally, is no error.
+  Lines with no header above them in the tail count nothing, and the PID-start floor keeps or drops a
+  record whole, by its header's time. A record the launcher writes twice still counts twice. Step 4
+  of `skills/triage-ops/references/full-health-check.md` counts the Language Server log's records
+  whose level field is `CRITICAL`, the shutdown-noise filter kept: over the 885 Language Server logs
+  in the session folders the old count failed 11, all falsely, and the new one fails none.
+  `CONTEXT.md` defines **Log record**.
+- **The index freshness's copy of the stored-index format is 17, as the engine's, whose stored rows
+  now mark `synthetic` exactly when Ivy's parser invented the row's name** (2026-10-28). The monitors
+  of a library module's expansion (`after vector[t].get`) are no longer marked, an unlabelled
+  formula's counter name (`prop27`) is, and an unlabelled `invariant` expanded at an `instance` line
+  stores the keyword `invariant`, so a protocol's stored rows change. The engine stores format 17, so
+  `INDEX_FORMAT_VERSION` in `lib/freshness.py` follows, and so does the manifest the wire-probe case
+  `card-index-dot-directory-rule.json` seeds. A stored index built before, at format 16, reads
+  `stale_major` on the readiness gate, the SessionStart card's `Index:` line and the drift advisory
+  until a build rebuilds it.
+- **The index freshness's copy of the stored-index format is 16, as the engine's, whose stored
+  semantic model now gives every declaration row its own node** (2026-10-28). Two declarations of
+  one name on one line (an instance and the type its module declares as `this`, or two members of
+  one module instance) each keep a node, under an id of the row's file, line, qualified name and
+  class, and a replaced node leaves no stale entry, so a protocol's stored model changes. The engine
+  stores format 16, so `INDEX_FORMAT_VERSION` in `lib/freshness.py` follows, and so does the
+  manifest the wire-probe case `card-index-dot-directory-rule.json` seeds. A stored index built
+  before, at format 15, reads `stale_major` on the readiness gate, the SessionStart card's `Index:`
+  line and the drift advisory until a build rebuilds it.
+- **The index freshness's copy of the stored-index format is 15, as the engine's, whose stored
+  semantic model now takes each node's kind from its row's declaration keyword** (2026-10-27). A
+  monitor's or an `implement`'s own row no longer makes a node, and a function records its return
+  sort, so a protocol's stored model changes. The engine stores format 15, so
+  `INDEX_FORMAT_VERSION` in `lib/freshness.py` follows, and so does the manifest the wire-probe case
+  `card-index-dot-directory-rule.json` seeds. A stored index built before, at format 14, reads
+  `stale_major` on the readiness gate, the SessionStart card's `Index:` line and the drift advisory
+  until a build rebuilds it.
+- **The index freshness's copy of the stored-index format is 14, as the engine's, which records
+  each row's declaration keyword** (2026-10-27). Every row of a protocol's stored index now also
+  holds `decl_keyword`, the keyword its declaration is written with. The engine stores format 14,
+  so `INDEX_FORMAT_VERSION` in `lib/freshness.py` follows, and so does the manifest the wire-probe
+  case `card-index-dot-directory-rule.json` seeds. A stored index built before, at format 13, reads
+  `stale_major` on the readiness gate, the SessionStart card's `Index:` line and the drift advisory
+  until a build rebuilds it.
+- **The index freshness's copy of the stored-index format is 13, as the engine's, which keeps the
+  standard library's declarations apart** (2026-10-27). A protocol's stored index now also holds
+  the declarations Ivy places in the standard-library files of its include closure, such as the
+  rows of a `vector[X]` expansion, in a file of their own that only navigation reads, and its
+  manifest vouches for every library file of that closure, the library's own includes too. The
+  engine stores format 13, so `INDEX_FORMAT_VERSION` in `lib/freshness.py` follows, and so does
+  the manifest the wire-probe case `card-index-dot-directory-rule.json` seeds; `vouched_files`'
+  docstring names the wider vouch. A stored index built before, at format 12, reads `stale_major`
+  on the readiness gate, the SessionStart card's `Index:` line and the drift advisory until a
+  build rebuilds it.
+- **The index freshness's copy of the stored-index format is 12, as the engine's, which gives a
+  local variable no row** (2026-10-27). The engine's lexer scan, which reads a file Ivy's parser
+  cannot, gave a `var` inside an action's, a monitor's or an `implement`'s body a row, and named an
+  unlabelled `property`, `axiom`, `conjecture` or `invariant` by its formula's first name. It now
+  gives neither a row, and names an `invariant` or a `theorem` by its label, so a protocol's stored
+  lexer-read rows change. The engine stores format 12, so `INDEX_FORMAT_VERSION` in
+  `lib/freshness.py` follows, and so does the manifest the wire-probe case
+  `card-index-dot-directory-rule.json` seeds. A stored index built before, at format 11, reads
+  `stale_major` on the readiness gate, the SessionStart card's `Index:` line and the drift advisory
+  until a build rebuilds it.
+- **The index freshness's copy of the stored-index format is 11, as the engine's, which reads a
+  file on an include cycle once** (2026-10-27). A file whose includes lead back to itself was
+  parsed with a second copy of itself spliced in, so each of its own symbol and requirement rows
+  was stored twice in the protocol's stored index. The engine now reads such a file once, as
+  itself, so it stores each of those rows once. A file's stored rows also no longer hold a
+  standard-library expansion that the second copy had placed in it, such as the rows of a
+  `vector[X]`. The engine stores format 11, so `INDEX_FORMAT_VERSION` in `lib/freshness.py`
+  follows, and so does the manifest the wire-probe case `card-index-dot-directory-rule.json`
+  seeds. A stored index built before, at format 10, reads `stale_major` on the readiness gate, the
+  SessionStart card's `Index:` line and the drift advisory until a build rebuilds it.
+- **The tool catalog says a server's workspace files follow the disk** (2026-10-27).
+  `skills/ivy-toolkit/references/tool-catalog.md`'s `ivy_coverage` section gains a
+  **Returns (workspace files)** row (every tool call, and in a Language Server every open,
+  change and save, looks at the layer folders and reads the list again when one moved; a
+  Language Server analyses an added file unopened and forgets a removed one; the stdio MCP
+  process lists only), says that every reading credits RFC tags only from the workspace files
+  it counts, drops the one-file reading of a file outside the workspace (now refused), and
+  documents two refusals of `relative_path`: ERROR `file_not_found` for a path that names no
+  file and ERROR `no_files_matched` for a file that is no workspace file, with their texts, in
+  its Errors, Scoping paragraph and Coverage Tool Scoping table. `ivy_diagnostics`' Errors gain
+  the semantic layer's error for an `.ivy` file that is no workspace file and has no rows.
+  `ivy_index`'s **When to use** and its quick-reference row no longer say it lists a `.ivy` file
+  added since the server started: the next tool call does.
+- **The index freshness's copy of the stored-index format is 10, as the engine's, whose monitor
+  requirements name the declared target** (2026-10-26). Ivy's parser makes each `before`, `after`,
+  `around` or `implement` block a mixer action named after its target, and names the declared target
+  by a method the engine read as an attribute. So on a file Ivy parses, each monitor requirement
+  named its target by the mixer's own name: `path_attr_origin_handle` for
+  `before path_attr.origin.handle`, `a.other_x` for `before other.x` inside `object a`,
+  `vector[t].spec.set` for the vector library's monitor of `vector[t].set`. That served false
+  `ivy.action.noMonitor` and `ivy.monitor.orphanedHook` hints, as on bgp's speaker-behaviour file,
+  and requirement-graph action nodes nothing declares. Each now names the declared, fully qualified
+  target, as does each `mixee` of the `ivy/compiledModel` reply, which held a method's text. The
+  engine stores format 10, so `INDEX_FORMAT_VERSION` in `lib/freshness.py` follows, and so does the
+  manifest the wire-probe case `card-index-dot-directory-rule.json` seeds. A stored index built
+  before, at format 9, reads `stale_major` on the readiness gate, the SessionStart card's `Index:`
+  line and the drift advisory until a build rebuilds it.
+- **`ivy_readback`'s refusal where a server's tools hold no stored-index context carries ERROR
+  `no_stored_index`, in the vendored outcome contract, the journal's reasons and the tool catalog,
+  which gains an `ivy_readback` section** (2026-10-25). `hooks/scripts/lib/outcome_contract.py`
+  stays the engine's `outcome.py` byte for byte, now with `no_stored_index` in its ERROR set
+  (neither partial nor cacheable); `lib/workflow_state/context.py` lists it among the journal's
+  outcome reasons. The catalog's `ivy_coverage` entry says what `judged` and `unjudged` read when no
+  read-back index was consulted and where the warning's cause comes from; its new `ivy_readback`
+  section gives the three modes, their parameters and returns, and every refusal, with the four
+  `no_stored_index` texts by cause, none advising `ivy_index` where it would reload nothing. The
+  Quick Tool Reference lists `ivy_readback`.
+- **The pattern library reference names the pattern templates' real files and scaffolds one
+  pattern per call** (2026-10-25). `skills/specification-patterns/references/pattern-library-detail.md`
+  named the entity templates `*_template.ivy` where the files are `*_template.ivy.template`, and
+  documented `ivy_patterns(mode="scaffold", pattern="all")`, for which the catalog holds no pattern
+  ("Unknown pattern: all"). It now gives one scaffold call per pattern in the order of its
+  Composition Rules: variants, entity, serdes and shim, then the optional monitors and module. With
+  the corpus catalog now naming the real files, each of those calls returns its templates' content.
+- **The index freshness's copy of the stored-index format is 9, as the engine's, whose lexer scan
+  and regex tier give an export or import the rows Ivy's parser gives** (2026-10-25). Below Ivy's
+  parser, for a file it cannot parse (mid-edit, or through an include's syntax error), the engine
+  named the row of an `export action f` or `import action f` after the keyword `action` and gave
+  the action no row of its own, cut a dotted `export frame.ack.handle` to its first part, and at its
+  regex tier gave no export or import row at all. Both tiers now give the action's own row and the
+  export's or import's row, each named by the action, and a dotted export its whole or nested name,
+  as the parser does; hover reads an export's row as its statement and a lexer-scan action row as
+  the parser's. The engine stores format 9, so `INDEX_FORMAT_VERSION` in `lib/freshness.py`
+  follows, and so does the manifest the wire-probe case `card-index-dot-directory-rule.json` seeds.
+  A stored index built before, at format 8, reads `stale_major` on the readiness gate, the
+  SessionStart card's `Index:` line and the drift advisory until a build rebuilds it.
+- **The tool references say what a Language Server's coverage, diagnostics and verify answer while
+  its semantic model fills** (2026-10-25). The catalog's `ivy_coverage` entry gains the `analysed`
+  key every mode now carries and the window reply: INCOMPLETE `still_computing` with the counts
+  kept over the analysed files and one advice warning, quoted verbatim, told apart from the
+  model-building refusal that has `success: false` and no counts; a `stats` then stores no
+  baseline, and a `diff` answers "Coverage not compared" before its baseline lookup. The
+  `ivy_diagnostics` entry gives the semantic layer's "not analysed yet" error, and the `ivy_verify`
+  entry the fan-out skip reasons for a file whose includes are not analysed yet or whose analysis
+  record could not be read, neither of which is cached. `error-reference.md` §1 and
+  `timing-and-concurrency.md` follow, and a fast Language Server coverage reply is no longer
+  promised to be complete. The vendored `outcome_contract.py` is the engine's new `outcome.py`.
+- **`ivy_coverage`'s two diff refusals carry their own ERROR reasons, `no_requirements` and
+  `no_coverage_baseline`, in the vendored outcome contract, the journal's reasons and the tool
+  catalog** (2026-10-25). The engine no longer types them `internal_error`, the server's own
+  fault. `hooks/scripts/lib/outcome_contract.py` stays the engine's `outcome.py` byte for byte, now
+  with both reasons in its ERROR set (neither partial nor cacheable); `lib/workflow_state/context.py`
+  lists both among the journal's outcome reasons. The catalog's two `ivy_coverage` Errors entries
+  lead with their reasons and quote the new messages: `no_requirements` names where it looked (the
+  protocol's folder, or the workspace when no protocol resolves or the protocol names no folder),
+  and `no_coverage_baseline` says the baseline is held by the server process that answered the
+  statistics run. The message `No requirements found` is gone.
+- **The index freshness's copy of the stored-index format is 8, as the engine's, whose action
+  symbols sit on their declaration lines** (2026-10-25). The engine now puts every declared
+  action's symbol on its declaration line, the line of its own `action` or `method` keyword. It put
+  an action whose body is one statement on that statement's line, one to five lines lower, and an
+  object or variant member on the first same-named declaration in the file, so that every QUIC
+  frame variant's `handle` sat on one line. Mixer rows and instance expansions keep their lines. So
+  the outline, go-to-definition, the requirement graph's action nodes and the hints on them, and the
+  semantic model's `call` references name the declaration line. The engine stores format 8, so
+  `INDEX_FORMAT_VERSION` in `lib/freshness.py` follows, and so does the manifest the wire-probe case
+  `card-index-dot-directory-rule.json` seeds. A stored index built before, at format 7, reads
+  `stale_major` on the readiness gate, the SessionStart card's `Index:` line and the drift advisory
+  until a build rebuilds it.
+- **The Language Server Serena starts runs with the settings Claude Code's runs with**
+  (2026-10-25). Serena starts its Ivy Language Server with its own environment, so `.mcp.json`'s
+  `serena` block is all that server gets. The block now passes the `observability_enabled` and
+  `observability_log_level` options, `IVY_LSP_ACTIVITY_LEVEL=file`, `IVY_LSP_DEBUG_LOG=1` and
+  `IVY_LSP_DEBOUNCE_DELAY=0.15`, as `.lsp.json` does: that server's log carries the engine's DEBUG
+  lines, and its trace goes to the session's `debug-trace.log`. A test holds every `.lsp.json`
+  variable in the `serena` block with the same value, except `CLAUDE_PLUGIN_OPTION_FORCE_REINSTALL`,
+  which only the launcher's uvx branch reads.
+- **The tool catalog's `ivy_coverage` entry says what `diff` does with an empty scope**
+  (2026-10-25). The `Returns (diff)` row says every `stats` run stores its scope's baseline, an
+  empty scope's included, that `diff` compares an empty reading like any other, and gives the
+  warning each empty side adds. `"No requirements found"` now reads as the engine answers it: no
+  requirement manifest is loaded, answered before the baseline lookup, so a `stats` would not
+  help. `"No coverage baseline cached"` names its remaining cause: the process that answered holds
+  no `stats` for the scope, as when another session's server or a server since restarted
+  answered it.
+- **The tool catalog's `ivy_patterns` Errors list states what each mode returns** (2026-10-25).
+  Every line now matches a reply the tool gives. A `mode` outside the five is refused by the MCP
+  layer before the tool runs, so the old `"Unknown mode '<m>'"` line never applied; a protocol name
+  that is not a bare identifier is refused in every mode; analyze, validate and compare say
+  `"Protocol directory not found for '<p>'"` where check says `"Protocol directory not found:
+  protocol-testing/<p>"`; analyze returns `"Unknown pattern: <x>"` too, with no `available` and no
+  `did_you_mean`, where scaffold's carries both and `available` names all seven patterns,
+  `include_chain` among them; and compare's missing reference folder, scaffold's missing
+  `pattern`, its `"No templates found for pattern '<p>' with options"`, and its missing patterns
+  folder or catalog are listed. The "Template substitution failure" line goes, since no code path
+  gives it. Each line says which replies also carry `mode`.
+- **The tool catalog says `ivy_coverage`'s `diff` returns a refusal of the current coverage as
+  itself, before it looks for a baseline** (2026-10-25). The engine's `diff` now returns the current
+  computation's refusal unchanged whenever that computation refused (`success: false`): INCOMPLETE
+  `still_computing` while the model is not ready, whether the MCP process is still loading its
+  stored indexes or the model build waits behind another build; ERROR `model_not_ready` for a failed
+  build; the message `stats` gives for a `relative_path` that fails validation; and ERROR
+  `no_test_scope`, the only one returned ahead of the lookup before. The `ivy_coverage` entry's
+  **Errors** list now says that `"No coverage baseline cached"` means the model answered and no
+  `mode="stats"` result is held for that `relative_path` and `protocol`, and that it never stands
+  in for a refusal, which until now it did with advice that could not help.
+- **The tool catalog, error-reference.md and timing-and-concurrency.md stop promising a "Model is
+  still building" refusal, and say what each tool answers while the model or the requirement graph
+  is not ready** (2026-10-25). The three references no longer promise `"Model is still building"` →
+  retry in 30 s, or `retry_after_seconds`, which no tool ever sent: the engine's readiness gate never
+  fired and is removed, with the `needs_model` metadata key. Each tool's entry now states its own
+  answer. `ivy_coverage` answers INCOMPLETE `still_computing` ("Semantic model is currently
+  building", or "Semantic model build is queued, waiting for …", the stored-index load among the
+  waits) and ERROR `model_not_ready` ("Semantic model unavailable") when the build failed.
+  `ivy_diagnostics`'s semantic layer waits up to 5 s, then adds a `layer_errors` entry and returns
+  the other layers' diagnostics; structural mode needs no model. `ivy_analysis` scope mode answers
+  ERROR `model_not_ready`, `ivy_visualize` its empty shapes, and `ivy_quality` suggestions mode an
+  empty list with `context: null` and no marker, which does not prove there is nothing to suggest.
+  `ivy_propagation` reads only the files and never waits on either. error-reference.md section 1 and
+  timing-and-concurrency.md's model-dependency section are rewritten to match, and the Concurrency
+  rows that named `needs_model` read `standard`.
+- **The tool catalog says the requirements view's tag lists hold RFC tags only, and the index
+  freshness's copy of the stored-index format is 7, as the engine's** (2026-10-25). The engine now
+  keeps a bracket label only when it is an RFC tag, a document id and a section such as
+  `rfc9000:4.1`; a local requirement label, one that cites an item of a requirement list written in
+  a comment of the model such as `[8]`, is kept by neither store and credits nothing, so quic's
+  summary no longer credits two requirements through the local labels `[6]` and `[8]`. The
+  `ivy_visualize` entry's **Totals** now says that each action's `rfcTags` and each monitor entry's
+  `bracketTags` in `mode="requirements"` hold RFC tags only, coarse or unresolvable ones included,
+  never a local requirement label. The engine stores format 7, so `INDEX_FORMAT_VERSION` in
+  `lib/freshness.py` follows, and so does the manifest the wire-probe case
+  `card-index-dot-directory-rule.json` seeds. A stored index built before, at format 6, reads
+  `stale_major` on the readiness gate, the SessionStart card's `Index:` line and the drift
+  advisory until a build rebuilds it.
+- **The tool catalog names the tester role values, each the tester's own part, and the index
+  freshness's copy of the stored-index format is 6, as the engine's** (2026-10-24). The engine's
+  tester role is now the tester's own part in a test, as the behavior files the test includes name
+  it: a server test includes the client behavior, so its tester reads `client`, where every stored
+  client or server value named the implementation's part, and a BGP speaker test reads `peer`
+  where it read `unknown`. The `ivy_analysis` entry's scope keys name the values `client`,
+  `server`, `mim`, `peer` and `unknown` and what each means, for `mirror_roles` and for
+  `tester_role`, the same reading for the file's own test scope. The engine stores format 6, so
+  `INDEX_FORMAT_VERSION` in `lib/freshness.py` follows, and so does the manifest the wire-probe
+  case `card-index-dot-directory-rule.json` seeds. A stored index built before, at format 5, reads
+  `stale_major` on the readiness gate, the SessionStart card's `Index:` line and the drift
+  advisory until a build rebuilds it.
+- The tool catalog's `ivy_patterns` entry states the order validate lists its issues in: by
+  severity, then by the check that raised the issue, in the order the checks run, then by
+  `related`, then by message, then by file and line, the same in every run. The engine now sorts
+  them so; before, the order followed the process's string hash seed.
+- **The LSP reference no longer lists a diagnostics request that Claude Code never sends**
+  (2026-10-24). `skills/ivy-toolkit/references/lsp-coordination.md`'s LSP Operations table drops
+  its `textDocument/diagnostic` row, and its first sentence says the Ivy LSP's diagnostics reach
+  Claude Code by push. Claude Code's LSP tool has no diagnostics operation and its handshake
+  declares no pull capability, so the engine pushes a document's diagnostics to it; a client that
+  does pull, such as vscode-ivy, now gets them only by pull.
+- The tool catalog's `ivy_patterns` entry now states the reply each mode builds, as the engine's
+  tool description does. It no longer claims keys no reply carries (`total_patterns`,
+  `validation_summary`, `comparison`, `source`, `file_suggestion`): analyze lists its `summary` by
+  kind and its `patterns` rows, validate its `issues` and `issue_count`, compare each kind's two
+  counts and delta, check its 14-layer figures, and scaffold its generated `files`, with every
+  reply's `mode` and `outcome`, 1-based lines, and a completed validate run reading PASS whatever
+  its issues. Its validate line names the four checks the code runs, with their severities, in
+  place of checks it never ran.
+- **The index freshness reads an index stored in another format as out of date, as the engine does**
+  (2026-10-24). The engine loads a stored index only when its manifest's `version` is its
+  `INDEX_FORMAT_VERSION`, and its `check_status` reads any other `stale_major`, every file the
+  manifest vouches for counted as changed, so a build of all protocols rebuilds it.
+  `lib/freshness.py`'s `index_freshness` never read `version`, so after a format bump an index the
+  engine will not load read fresh for the readiness gate (`mcp/indexing-ready.py`), the
+  SessionStart card's `Index:` line and the drift advisory. It now reads an index stored in another
+  format, or with no format number, `stale_major` over every file the manifest vouches for, own and
+  foreign, walks nothing, and says why in its detail, which the card and the advisory print:
+  `Index: stale_major -- 26 of 26 files differ from the manifest (stored in index format 3; the
+  engine loads only format 4).` An empty or unreadable manifest stays `absent`, and an index at the
+  engine's format is graded by its files as before. The format number is a copy,
+  `INDEX_FORMAT_VERSION` in `lib/freshness.py` (a hook must not import the engine), which
+  `tests/test_freshness.py` pins to the engine's line by text; the test fixtures that write a
+  manifest import it, and the wire-probe case `card-index-dot-directory-rule.json` seeds it.
+- **The index freshness counts the files outside a protocol that its stored include graph names**
+  (2026-10-24). A stored index's manifest lists, under `foreign_files` beside `files`, every file of
+  another protocol or of the standard library that its stored include graph names, and the engine's
+  two staleness checks count both maps, in their changes and in their total. `lib/freshness.py`'s
+  `index_freshness` counted `files` only, so an edited quic file that apt's graph names left apt's
+  index stale for the engine and fresh for the readiness gate (`mcp/indexing-ready.py`), the
+  SessionStart card's `Index:` line and the drift advisory. It now counts both maps by the engine's
+  rule, joining a foreign key onto the protocol directory without lexical normalization, as the
+  engine does, and its total counts own and foreign files (bgp's 50 is 56). The walk for `.ivy`
+  files the manifest never saw stays over the protocol's own directory. `tests/test_freshness.py`
+  holds a removed, an edited and a malformed foreign entry to a change, an untouched one to
+  `fresh`, and a protocol directory reached through a symlink to the engine's reading.
+- **compact-sweep-scope's PID-file and denial-count checks can fail again** (2026-10-22). Both read
+  files no hook touches: a PID file seeded with an all-zero workspace hash in a scratch that was no
+  Workspace root, so the compaction's sweep walked nothing, and a `{scratch}/indexing-deny-count`
+  left from before the counter became the session's `INDEXING_DENY` slot. The case now seeds
+  `protocol-testing/.keep`, so scratch is the root and the sweep walks this session's own MCP
+  server PID file, and after the compaction it asserts the sweep's `PID file(s) kept: liveness
+  undetermined` line in `debug.txt`. Its `arm` block, not a model
+  turn, makes the fake `ps` executable and writes 4 into the session's denial-count slot after
+  startup; the case checks the count after the compaction, and
+  `tests/test_indexing_wait_final_verdict.py` pins the arm to the slot's file.
+  `health-liveness-unknown`'s description loses two cites of deleted case notes and a sentence
+  naming a slot that no longer exists. No hook changes.
+- **Five wire-probe cases read this session's statusline file where the hooks write it** (2026-10-22).
+  The session file is `statusline-session.json` at the top of the session's Session folder, and
+  five shipped cases still named the statusline cache's old per-session layout, which nothing
+  writes. The snapshots of `mcp-relaunch-fails-at-start` and `mcp-health-deny-after-failed-relaunch`
+  printed `session-file none` on every run, and the last turns of `mcp-pretooluse-after-mcp-death`
+  and `mcp-indexing-ready-indexing-deny` printed nothing; each now reads the file in the Session
+  folder, beside the session's PID files. Two checks could only miss and can pass again:
+  `mcp-indexing-ready-indexing-deny`'s stream check, which reads that last turn, and
+  `cache-shared-sections`' `debug.txt` check, which named the old file. No hook changes.
+- **A Language Server joins its session whatever the user's locale** (2026-10-21). The `.lsp.json`
+  launcher takes its session id from Claude Code's own record of its parent process only when the
+  record's `procStart` equals that process's start as `ps` prints it. `ps` printed it in the user's
+  locale, the day before the month under `en_NZ` and its like, against the record's month-first
+  form, so no record ever matched: every Language Server took its id from the shared hint, and
+  wrote no PID file, heartbeat or pointer. `ps` now runs in the C locale
+  (`lib/hook_utils/session.py::process_start_utc`).
+- **No rule, glossary entry or docstring says an old `session_end` journal row is read as
+  `turn_end`** (2026-10-21). Eight texts still described the read alias that the Removed entry
+  for `alias_legacy_entry` took away: `journaling-contract.md` §1, `journaling-writers.md` §3,
+  `journaling-internals.md` §4.2, `output-style.md`'s `[ivy-session]` row, the tool catalog's
+  `turn_end` row, **Turn end** in `CONTEXT.md`, `append_journal_event`'s `skip_if` docstring and
+  one test's docstring. Each now says an old row is read back as written, under its own name.
+- **The plugin root is the plugin when `CLAUDE_PLUGIN_ROOT` is unset** (2026-10-21).
+  `lib/style_utils.py::resolve_plugin_root()` now falls back to the directory holding
+  `.claude-plugin/plugin.json` when the variable is unset or blank. Since the module moved into
+  `hooks/scripts/lib/` it had fallen back to `hooks/`, one level short, so a hook started without
+  the variable composed no style overlay, left every workflow out of the Session summary and named
+  no skill an agent file preloads. Claude Code sets the variable for every hook, so no session
+  under it reached the fallback.
+- **A hook run whose outcome record could not be set up or started says so** (2026-10-21).
+  Every hook run builds its outcome record and writes the record's start row before the hook's
+  own work begins. A failure of either was written to stderr alone, which nobody sees for a hook
+  that exits 0, so a run left unrecorded, or without the start row that is a timeout's only
+  trace, looked like any other. Each failure is still noted on stderr and still never stops the
+  hook, and the run's user line now leads with `WARN: [ivy-hook] outcome record failed while
+  being set up (<Type>: <text>); this run is not recorded`, or `… failed at its start row
+  (<Type>: <text>); a timeout of this run would leave no trace`. A failed end row, written
+  after the line, stays a stderr note.
+- **The style overlay says when it could not read the journal** (2026-10-21).
+  `prompt/style.py` reads the workflow journal twice at each prompt: for the return-shape
+  violations not yet surfaced to the model, and for the specialist whose section it marks active.
+  A failed read of either was swallowed, so a lost violation notice or a lost highlight looked the
+  same as a journal with nothing to report. Each read still falls back and the overlay still
+  composes, but the run's user line now carries `[ivy-style] <function>: the journal was not read
+  (<Type>: <exc>); …`, naming what was not done. A PyYAML with no C parser still reaches the crash
+  guard.
+- **The retry card no longer says triage hands control back with `pending_dispatch`**
+  (2026-10-21). The first of the three options `mcp/retry.py` offers after a second failure now
+  says that when triage returns, the work continues at the current phase, as
+  `.claude/rules/mcp-tool-reliability.md` does. It said triage "emits
+  pending_dispatch(<caller>, reason='post-triage-repair')", a row no triage writes, for an event
+  both registries have retired.
+- **A gate tally files in the home of the dispatch it answers** (2026-10-19). The orchestrator
+  drains a G1–G5 gate when its specialist returns, and the specialist has cleared its workflow flag
+  by then, so a tally that looked up the live flag for its home kept no reply and wrote no
+  `gate_verdict`, determination or ticket at that drain. Now the first critic's dispatch binds the
+  gate's tally to the `gate_dispatched` row the fan-out answers: the row whose `event_id` the
+  critics' `description` names (`G4 critic 1 (dispatch <event_id>)`), else this session's one
+  unpaired, still-owed dispatch of that gate across every home (`bind_dispatch` in
+  `lib/workflow_state/owed_gates.py`). The binding is kept beside the entries in the gate's
+  `GATE_TALLY` value, which is now one object (the side-state TALLY kind admits an object as well
+  as a list). Every preserved reply, the §6.2 violation row, the `gate_verdict` (which now carries
+  `dispatch_event_id`) and the gate tally writer's records go to that row's home with its
+  `workflow` and `phase`, whatever flag is live, for G0b, G1–G5 and G6. A fan-out bound to nothing
+  writes nothing and its lines say why, ending `no record written (no dispatch row bound: <why>)`.
+  G0, G7 and G8 file by the flag as before. `skills/ivy/SKILL.md` Phase 1.4 names the dispatch row's
+  `event_id` in each critic's description, and its fallback `gate_verdict` carries
+  `dispatch_event_id`, `workflow` and `phase` in its payload. `newest_dispatch` is gone: the gate
+  tally writer takes the bound row. Glossary: **Gate fan-out** in `CONTEXT.md`.
+- **A determination written under a session snapshot names the snapshot's commit** (2026-10-19).
+  A session launched through `ivy-claude` runs an export of one plugin commit under
+  `<PANTHER root>/.plugin-snapshots/<sha>/`, which is no checkout, so `git` run there named the
+  repository around it: the AI stamp's `plugin_commit` was PANTHER's commit, marked dirty. A new
+  reader, `lib/plugin_snapshot.py`, recognises a snapshot by its path and reads its commit from the
+  `.session-snapshot.json` the export writes (or the directory's name when that file is absent),
+  without running `git`. The AI stamp then names that commit and `plugin_dirty: false`; a
+  plugin-topic source stamp names it at `plugins/panther-ivy-plugin`, clean; and a snapshot whose
+  commit cannot be read names none, and the hook's line says why. The card's `Plugin:` line reads
+  the same reader, and says `identity not read` where an unreadable manifest used to stop it. The
+  engine keeps its own copy, `ivy_lsp/mcp/tools/plugin_snapshot.py`, for its plugin-topic source
+  stamp and the dossier's `Plugin:` line, which reads `<sha> (snapshot, clean)`; a test holds the
+  names both copies read equal to the ones the export writes. A root that is not a snapshot is
+  stamped as before.
+- **A framed question answered through Remote Control is framed from its input as issued** (2026-10-19).
+  `record/askuserquestion.py` now also runs on PreToolUse (`--event PreToolUse`, matcher
+  `AskUserQuestion`, 5 s), before the tool runs, and keeps every question call's `questions`, and
+  its `metadata` when the call has that key, in a new side-state slot, `ISSUED_QUESTIONS`, under the
+  call's `tool_use_id`. It never decides whether the question is asked, and its `[ivy-question]`
+  line says what it kept or why not. When an answer arrives without a `metadata` key, the recorder
+  reads that kept input first (`framing read from the call as issued, kept at PreToolUse`), and the
+  call's transcript row only when none was kept or the one kept cannot be read; the line names which
+  it read. A kept input without metadata is an ordinary unframed question, and no row is read. A
+  live Remote Control answer has been seen framed this way, so a framed question may be answered in
+  the local terminal or through Remote Control; the framing reference, the `[ivy-question]` row of
+  `output-style.md` and the decision-provenance spec now say so.
+- **An answer that arrives without its framing says why it is unframed** (2026-10-19).
+  A remote client hands the question tool's answer back with an input rebuilt from what it
+  rendered, without the call's `metadata`, so such an answer is recorded as an ordinary question.
+  `record/askuserquestion.py` now looks for the framing and the questions in the call's own
+  transcript row (`lib/ai_stamp.py::find_call_input`) whenever the answer carries no `metadata`
+  key, and frames the call from it when the row is there, saying
+  `framing read from the call's transcript row`. Otherwise its `[ivy-question]` line says why the
+  call is unframed: the row carries no metadata either (an ordinary unframed question), the row was
+  not found within 1 s, or the hook input names no transcript row. On a Remote Control answer the
+  row has been seen not to be readable yet when the hook runs, so such an answer still writes no
+  determination; answer a framed question in the local terminal. A `metadata` key that is present
+  is read as before.
+- **The observer says when its MCP failure check did not finish, and a raising event-log write is a crash** (2026-10-13).
+  `observability/observe.py` counts each failed ivy-tools call and, at the third in a row, warns
+  that the MCP server may have crashed. A failure inside that check was swallowed, so a dying server
+  could go unreported with no trace. The check still falls back, and the run's user line now
+  carries `[ivy-obs] _handle_mcp_health_circuit_breaker: the MCP failure check did not finish
+  (<Type>: <exc>); this failure may be uncounted and a server-may-be-crashed warning lost`. A
+  failure inside the warning's own emit, once it has begun, leaves no line to ride and is counted on
+  the outcome record's end row alone: a second envelope on that stream is what the single-envelope
+  tests exist to catch. The `try` around the event-log write is gone: `log_event` catches its own
+  failures and never raises, so a raise there now reaches the crash guard as
+  `[ivy-hook] ERROR observe: …` instead of a silent `not logged`.
+- **The statusline cache says when a hook's read of its session file fails** (2026-10-13).
+  `read_session_section_from_hook` still reads a session file it cannot open as an absent
+  section, and the run's user line now carries `[ivy-statusline] read_session_section_from_hook:
+  the <section> section was not read (<Type>: <exc>); treated as absent`. The helper that names a
+  write's sections for the unread-write check now catches only the `TypeError` of a call its
+  writer's declared signature rejects; any other error reaches the crash guard instead of reading
+  as `?`.
+- **The G0 dispatch says when it could not read the approved plan** (2026-10-13).
+  `record/agent-dispatch.py` records a G0 critic fan-out as `gate_dispatched`, with the
+  `plan_file` of the last `plan_approved` row as its `artifact`. A failed read of that row was
+  swallowed, so the row's null `artifact` looked the same as a plan that names no file. The read
+  still falls back and the row is still written, but the run's user line now carries
+  `[ivy-dispatch] _journal_gate_dispatched: the last plan_approved row was not read (<Type>:
+  <exc>); gate_dispatched g0 written with no plan file`. A PyYAML with no C parser still reaches
+  the crash guard.
+- **A dispatch that names no agent type is named by the default agent** (2026-10-13).
+  Two `[ivy-noop]` lines about an `Agent` call with no `subagent_type` now name `general-purpose`, the
+  agent Claude Code starts for it, as the dispatch hook's own lines already did: `record/prompt-capture.py`
+  read `prompt not preserved (an unnamed is a absent agent; …)` and now reads `prompt not preserved
+  (general-purpose is a non-plugin agent; …)`, and `render/workflow-aware-annotation.py` read
+  `non-plugin agent dispatch (unspecified)`, or `(   )` for a blank type, and now reads
+  `non-plugin agent dispatch (general-purpose)`. One helper, `lib.hook_utils.called_agent_type`, applies
+  the default before the type is classified; what either hook keeps or writes is unchanged.
+- **Every wire-probe case keeps its statusline cache in scratch, and no shipped case repeats a
+  harness default** (2026-10-12). The harness now sets `PANTHER_IVY_STATUSLINE_CACHE_ROOT` to
+  `{scratch}/statusline-cache` for every case that does not name it, live cwd included: a live-cwd
+  probe inherited the variable, so its SessionStart `workspace` write landed in the live cache
+  every live session's bar reads. 47 shipped cases lose the lines that repeated a default -- the
+  runtime directory with its `run/.keep` seed (the harness now makes `run/` for them), the
+  workspace root under a scratch cwd, the cache root, and a blank `IVY_SESSION_ID` (the session now
+  gets none rather than a blank one, which every reader treats alike) -- and their descriptions say
+  the harness gives them. `tests/test_wire_probe_cli.py` fails on a shipped case that repeats one,
+  and `scripts/probe/README.md` lists what the harness sets for every case.
 - **The index freshness verdict's walk has a budget** (2026-10-11).
   `lib/freshness.py::index_freshness` decides whether a protocol's `.ivy-index/` still
   describes the tree, and counted the `.ivy` files on disk its manifest never saw with an

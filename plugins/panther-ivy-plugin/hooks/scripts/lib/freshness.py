@@ -75,6 +75,14 @@ FingerprintKey = Tuple[str, Optional[str], Optional[str], int]
 #: differently -- one word set, one rule, two readers.
 STALE_MINOR_RATIO = 0.10
 
+#: The stored-index format the engine loads. Copied from the engine's
+#: ``INDEX_FORMAT_VERSION`` (``ivy_lsp/lsp/index_builder.py``), which a hook
+#: cannot import; ``tests/test_freshness.py`` pins the copy to that line. The
+#: engine never loads a manifest recording any other format and rebuilds it
+#: whole, so :func:`index_freshness` reads one ``stale_major``, as the engine's
+#: ``check_status`` does.
+INDEX_FORMAT_VERSION = 18
+
 #: Tolerance on an mtime comparison before the hash is consulted, matching the
 #: engine's. Filesystems and archive tools perturb mtimes by sub-second amounts
 #: that say nothing about content.
@@ -223,17 +231,63 @@ def _include_changed(path: Path, expected_mtime: float) -> bool:
     return _mtime(path) != expected_mtime
 
 
+def _vouched_files(manifest: dict) -> Dict[str, Any]:
+    """Every file a stored index's manifest vouches for, by protocol-relative path.
+
+    Mirrors the engine's ``vouched_files`` (``ivy_lsp/core/workspace/context.py``),
+    whose entries both of its staleness checks count: the protocol's own files
+    (``files``), then under ``foreign_files`` (keyed ``../quic/...``) the other
+    protocols' files its stored include graph names and every standard-library
+    file of its include closure. A removed or changed file of either kind makes
+    the stored index out of date.
+
+    Args:
+        manifest: A stored index's manifest.
+
+    Returns:
+        The entries of both maps, own files first. A map that is missing or not
+        a mapping contributes nothing.
+    """
+    vouched: Dict[str, Any] = {}
+    for key in ("files", "foreign_files"):
+        entries = manifest.get(key)
+        if isinstance(entries, dict):
+            vouched.update(entries)
+    return vouched
+
+
+def _other_format_detail(stored_format: Any) -> str:
+    """Say which format a manifest records, beside the one the engine loads.
+
+    Args:
+        stored_format: The manifest's ``version``, None when it has none.
+
+    Returns:
+        ``stored in index format <v>; the engine loads only format <N>``, the
+        stored value as JSON writes it, so a number stored as text reads
+        quoted; "stored with no index format number" when there is none.
+    """
+    if stored_format is None:
+        stored = "stored with no index format number"
+    else:
+        stored = f"stored in index format {json.dumps(stored_format)}"
+    return f"{stored}; the engine loads only format {INDEX_FORMAT_VERSION}"
+
+
 def index_freshness(protocol_dir: Path) -> Freshness:
     """Does ``<protocol_dir>/.ivy-index/`` still describe the files on disk?
 
     Reads the manifest the index builder writes and re-runs the engine's own
-    comparison over it, then counts ``.ivy`` files present on disk that the
-    manifest never saw -- a new file is a change to what the index covers,
-    and the engine's `check_status` misses it because it iterates the
-    manifest.
+    comparison over every file it vouches for (:func:`_vouched_files`), then
+    counts ``.ivy`` files present in the protocol directory that the manifest
+    never saw -- a new file is a change to what the index covers, and the
+    engine's `check_status` misses it because it iterates the manifest.
 
-    Args:
-        protocol_dir: ``protocol-testing/<protocol>/``.
+    **An index stored in another format is ``stale_major`` whatever its files
+    say.** The engine loads only a manifest whose ``version`` is
+    `INDEX_FORMAT_VERSION` and rebuilds any other whole, so, as its
+    `check_status` does, every file the manifest vouches for counts as changed
+    and in the total, nothing is walked, and the detail names both formats.
 
     The walk for those files is :func:`walk_ivy_files` under
     `INDEX_WALK_BUDGET_S`, so a dot-directory or ``__pycache__`` file is not
@@ -248,12 +302,14 @@ def index_freshness(protocol_dir: Path) -> Freshness:
         protocol_dir: ``protocol-testing/<protocol>/``.
 
     Returns:
-        A `Freshness` whose ``total`` is the manifest's file count. ``absent``
-        when there is no manifest, when it cannot be parsed, or when it
-        records no files at all -- an empty manifest describes nothing, and
-        calling that ``fresh`` would certify a tree nobody indexed -- and,
-        with a detail saying so, when the walk was cut short before it proved
-        ``stale_major``.
+        A `Freshness` whose ``total`` counts every file the manifest vouches
+        for, own and foreign. ``absent`` when there is no manifest, when it
+        cannot be parsed, or when it records no files of its own -- an empty
+        manifest describes nothing, and calling that ``fresh`` would certify a
+        tree nobody indexed -- and, with a detail saying so, when the walk was
+        cut short before it proved ``stale_major``. ``stale_major`` with every
+        vouched file changed when the manifest records a format other than the
+        engine's.
     """
     manifest_path = protocol_dir / _INDEX_DIR_NAME / _MANIFEST_NAME
     try:
@@ -264,11 +320,28 @@ def index_freshness(protocol_dir: Path) -> Freshness:
     if not isinstance(files, dict) or not files:
         return Freshness(ABSENT)
 
+    vouched = _vouched_files(manifest)
+    stored_format = manifest.get("version")
+    # The engine's own comparison, ``!=`` and nothing looser: a missing key or a
+    # number stored as text differs, while the same number stored as a float
+    # does not.
+    if stored_format != INDEX_FORMAT_VERSION:
+        return Freshness(
+            STALE_MAJOR,
+            len(vouched),
+            len(vouched),
+            detail=_other_format_detail(stored_format),
+        )
+
     changed = 0
-    for rel_path, record in files.items():
+    for rel_path, record in vouched.items():
         if not isinstance(record, dict):
             changed += 1
             continue
+        # A foreign key is joined as the engine joins it, with no lexical
+        # normalization: the builder wrote it relative to the protocol dir's
+        # real path, so the filesystem must resolve its ``..`` from where the
+        # directory physically is, which ``os.path.normpath`` would not.
         if _index_file_changed(
             protocol_dir / rel_path,
             float(record.get("mtime") or 0.0),
@@ -280,7 +353,7 @@ def index_freshness(protocol_dir: Path) -> Freshness:
     on_disk = {str(path.relative_to(protocol_dir)) for path in paths}
     unindexed = len(on_disk - set(files))
 
-    total = len(files)
+    total = len(vouched)
     verdict = grade(changed + unindexed, total)
     if cut_short and verdict != STALE_MAJOR:
         return Freshness(

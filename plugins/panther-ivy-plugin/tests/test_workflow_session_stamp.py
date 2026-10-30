@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._active_workflow import seed_active_workflow
+
 pytestmark = pytest.mark.unit
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -50,7 +52,7 @@ def _read_state(protocol_dir):
 class TestStampWorkflowSession:
     def test_adds_session_id_without_disturbing_other_fields(self, tmp_path):
         mod = _import_module()
-        mod.set_active_workflow(str(tmp_path), "refine", "compile")
+        seed_active_workflow(str(tmp_path), "refine", "compile")
         before = _read_state(tmp_path)
 
         assert mod.stamp_workflow_session(str(tmp_path), "sess-abc") is True
@@ -63,7 +65,7 @@ class TestStampWorkflowSession:
     def test_context_exposes_the_stamp(self, tmp_path):
         """A field the dataclass drops would be invisible to every consumer."""
         mod = _import_module()
-        mod.set_active_workflow(str(tmp_path), "refine", "compile")
+        seed_active_workflow(str(tmp_path), "refine", "compile")
         mod.stamp_workflow_session(str(tmp_path), "sess-abc")
 
         state = mod.get_active_workflow(str(tmp_path))
@@ -87,7 +89,7 @@ class TestStampWorkflowSession:
         ``os.replace`` and no truncated state was ever visible at this path.
         """
         mod = _import_module()
-        mod.set_active_workflow(str(tmp_path), "refine", "compile")
+        seed_active_workflow(str(tmp_path), "refine", "compile")
         path = Path(tmp_path) / ".panther-ivy" / "active-workflow"
         before = path.stat().st_ino
 
@@ -106,7 +108,7 @@ class TestStampWorkflowSession:
         match every other one -- the leak this stamp exists to close.
         """
         mod = _import_module()
-        mod.set_active_workflow(str(tmp_path), "refine", "compile")
+        seed_active_workflow(str(tmp_path), "refine", "compile")
         assert mod.stamp_workflow_session(str(tmp_path), bad) is False
         assert "session_id" not in _read_state(tmp_path)
 
@@ -131,8 +133,7 @@ class TestWorkflowSessionHook:
     def _seed(self, tmp_path):
         protocol_dir = tmp_path / "protocol-testing"
         protocol_dir.mkdir(exist_ok=True)
-        mod = _import_module()
-        mod.set_active_workflow(str(protocol_dir), "refine", "compile")
+        seed_active_workflow(str(protocol_dir), "refine", "compile")
         return protocol_dir
 
     def test_set_stamps_the_calling_session(self, tmp_path):
@@ -183,7 +184,7 @@ class TestWorkflowSessionHook:
         mod = _import_module()
         for name in ("bgp", "quic"):
             (root / name).mkdir(parents=True, exist_ok=True)
-            mod.set_active_workflow(str(root / name), "refine", "compile")
+            seed_active_workflow(str(root / name), "refine", "compile")
         assert mod.stamp_workflow_session(str(root / "bgp"), "sess-hook")
 
         result = self._run(
@@ -230,8 +231,8 @@ class TestWorkflowSessionHook:
         mod = _import_module()
         (root / "bgp").mkdir(parents=True, exist_ok=True)
         (root / "quic").mkdir(parents=True, exist_ok=True)
-        mod.set_active_workflow(str(root / "bgp"), "refine", "compile")
-        mod.set_active_workflow(str(root / "quic"), "build", "init")
+        seed_active_workflow(str(root / "bgp"), "refine", "compile")
+        seed_active_workflow(str(root / "quic"), "build", "init")
         assert mod.stamp_workflow_session(str(root / "bgp"), "peer")
         payload = {
             "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",

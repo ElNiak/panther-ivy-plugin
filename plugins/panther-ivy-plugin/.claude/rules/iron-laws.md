@@ -68,7 +68,7 @@ plan is approved and the workflow re-activates at Phase 1.5.
   - The `ivy-debugging-methodology` pre-fix research workflow.
   - Hypothesis generation, root-cause analysis, naming candidate edit sites.
   - Reading code, running `ivy_diagnostics`, looking up symbols via LSP.
-  - Comment-only edits and RFC bracket-tag annotations that don't change
+  - Comment-only edits and RFC-tag annotations that don't change
     `before`/`after`/`invariant`/`require`/`ensure` logic.
   </branch>
 
@@ -189,11 +189,12 @@ Each iron law applied to a real artifact, so the abstract `<instructions>` block
 
 ```text
 Turn N    : ivy_verify(quic_server_test_handshake.ivy, protocol="quic")
-            → {"status":"FAIL","counterexample":{...},"started_at":"…14:02Z"}
+            → **Outcome**: FAIL, **Reason**: check_failed, and a
+              ### Counterexample section (called at …14:02Z)
 Turn N+1  : ivy-refiner-agent proposes  + require initial_received(scid);
             (allowed — upstream activity, not a claim)
 Turn N+2  : Edit applied. Iron law BINDS — no resolution claim yet.
-Turn N+3  : ivy_verify rerun → {"status":"OK","started_at":"…14:08Z"}
+Turn N+3  : ivy_verify rerun → **Outcome**: PASS (called at …14:08Z)
             → "verification passed" claim is now licensed.
 ```
 
@@ -205,8 +206,8 @@ Direct CLI alternative `ivy_check quic_server_test_handshake.ivy` is warned by `
 Author wants: Write quic_8.ivy (a new layer on top of quic_7.ivy).
 Iron law:     Run ivy_diagnostics(mode=structural) on quic_7.ivy first.
               → SOUND. Write quic_8.ivy is licensed.
-              → ERROR diagnostics. Fix quic_7.ivy or DEFERRED-promote
-                each finding before authoring quic_8.ivy.
+              → ERROR diagnostics. Fix quic_7.ivy, or ask the user to defer
+                each finding (only the user defers), before authoring quic_8.ivy.
 ```
 
 Patches to existing layer files (bug fixes, refactors) are out of scope — the rule binds new-layer authoring only.
@@ -216,7 +217,8 @@ Patches to existing layer files (bug fixes, refactors) are out of scope — the 
 ```text
 Reviewer wants to claim: "Coverage looks good for RFC 9000 §17.2".
 Iron law:                cite a fresh ivy_coverage / ivy_quality output.
-            → ivy_coverage(relative_path=…) returns {gaps:[], covered:42/42}.
+            → ivy_coverage(relative_path=…) replies **Outcome**: PASS,
+              its body covering 42 of 42 requirements with no gap.
             → "Coverage SOUND for §17.2" claim now licensed; cite the
               tool result by timestamp.
 ```

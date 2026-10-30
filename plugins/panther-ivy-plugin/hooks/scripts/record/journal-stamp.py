@@ -3,9 +3,9 @@
 
 Fires on ``mcp__.*ivy_workflow_state`` and on the ``ivy_(verify|...)`` family
 (the two engine tools that write journal rows). The second registration is the
-six-tool matcher it shares with the two hooks that parse those results
-(``PARSED_TOOLS``, ``lib/hook_utils/parsed_tools.py``); of the six, only
-``ivy_verify`` writes journal rows, so on the other five this hook finds no
+eight-tool matcher it shares with the two hooks that parse those results
+(``PARSED_TOOLS``, ``lib/hook_utils/parsed_tools.py``); of the eight, only
+``ivy_verify`` writes journal rows, so on the other seven this hook finds no
 ``event_id`` to stamp and ends on an ``[ivy-noop]`` line. Every journal row carries a
 ``session_id`` in its envelope (journal map ticket 02, landed by 14): hook
 writers fill it from their own payload, but the engine is handed no session
@@ -38,7 +38,11 @@ writes a determination, ticket or effort file with this session's fields null --
 claim's session, the author of a note, a history entry or a citation, a
 determination's session and AI stamp -- and returns the act's one timestamp
 (``at``). The hook fills the null fields carrying that timestamp, under the home's
-record lock, before it touches the journal (``lib/record_stamp.py``). For a
+record lock, before it touches the journal (``lib/record_stamp.py``). The
+records a determination act wrote besides its own are stamped in the same hold,
+from the ids its result names: each determination a supersession names
+(``superseded_ids``) and the question ticket a withdrawal reopened
+(``question_ticket_id``; a ticket it opened has no session field). For a
 determination it also computes the AI stamp from this session's transcript
 (``lib/ai_stamp.py``). A note, an amendment or an effort act returns no journal
 row, so the record branch does not wait on one.
@@ -69,7 +73,7 @@ from lib.hook_utils import (  # noqa: E402
     unwrap_tool_response,
 )
 from lib.hook_utils.session import payload_session_id  # noqa: E402
-from lib.hook_utils.rendered_result import structured_object  # noqa: E402
+from lib.hook_utils.rendered_result import reply_header  # noqa: E402
 from lib.record_stamp import (  # noqa: E402
     RecordStamp,
     RecordStampError,
@@ -93,7 +97,7 @@ def event_ids_from_response(data: dict | None) -> list[str]:
     """The journal rows a tool response says it wrote, in response order.
 
     Args:
-        data: The parsed ``structuredContent`` dict, or None when the response
+        data: The reply header's values, or None when the response
             carried none.
 
     Returns:
@@ -159,6 +163,8 @@ class RecordAct(NamedTuple):
         state_dir: The home's state directory, ``<home>/.panther-ivy``.
         home: The home the call named, a protocol or ``plugin``; ``None`` when it named none.
         ticket_id: The ticket, on a ticket act; ``None`` otherwise.
+        also: The other records the act wrote, as its result names them: the determinations
+            a supersession named, the question ticket a withdrawal reopened or opened.
     """
 
     act: str
@@ -167,13 +173,26 @@ class RecordAct(NamedTuple):
     state_dir: Path
     home: str | None
     ticket_id: str | None
+    also: tuple[str, ...] = ()
+
+
+def _other_records(data: dict, record_id: str) -> tuple[str, ...]:
+    """The records besides ``record_id`` a determination act's result names, once each."""
+    named = data.get("superseded_ids")
+    ids = list(named) if isinstance(named, list) else []
+    ids.append(data.get("question_ticket_id"))
+    others: list[str] = []
+    for other in ids:
+        if isinstance(other, str) and other and other != record_id and other not in others:
+            others.append(other)
+    return tuple(others)
 
 
 def record_act(data: dict | None, tool_input: Any) -> RecordAct | None:
     """The record act a successful response reports, or ``None`` for any other response.
 
     Args:
-        data: The parsed ``structuredContent`` dict.
+        data: The reply header's values.
         tool_input: The call's input, for the home.
 
     Returns:
@@ -205,6 +224,7 @@ def record_act(data: dict | None, tool_input: Any) -> RecordAct | None:
         state_dir=Path(journal_path(str(protocol_dir))).parent,
         home=home if isinstance(home, str) and home else None,
         ticket_id=ticket_id if isinstance(ticket_id, str) and ticket_id else None,
+        also=_other_records(data, record_id),
     )
 
 
@@ -218,22 +238,28 @@ def _stamp_the_record(
         computed = ai_stamp.compute_ai_stamp(hook_input, ai_stamp.plugin_root())
         stamp, gaps = computed.stamp, computed.gaps
     try:
-        result = stamp_record(act.state_dir, act.record_id, act.at, session_id, ai_stamp=stamp)
+        result = stamp_record(
+            act.state_dir, act.record_id, act.at, session_id, ai_stamp=stamp, also=act.also
+        )
     except RecordStampError as exc:
         push_warning(f"[ivy-stamp] {act.act} record {act.record_id} not stamped: {exc}")
         return None, f"{act.record_id} not stamped"
-    if not result.sites:
-        return result, ""
-    clause = (
-        f"session_id: {session_id[:8]} (was: null) on {', '.join(result.sites)} "
-        f"in {result.path}"
-    )
+    for entry in result.unresolved:
+        push_warning(f"[ivy-stamp] {act.act} record {act.record_id} cites the user's answer unresolved at {entry}")
+    for other_id, why in result.skipped:
+        push_warning(f"[ivy-stamp] {act.act} record {other_id} not stamped: {why}")
+    clauses = [
+        f"session_id: {session_id[:8]} (was: null) on {', '.join(record.sites)} "
+        f"in {record.path}"
+        for record in (result, *result.also)
+        if record.sites
+    ]
     if "ai_stamp" in result.sites and stamp is not None:
         models = ", ".join(stamp["models"]) or "none read"
-        clause += f"; ai_stamp: models {models} (was: null)"
+        clauses[0] += f"; ai_stamp: models {models} (was: null)"
         if gaps:
-            clause += f", partial: {'; '.join(gaps)}"
-    return result, clause
+            clauses[0] += f", partial: {'; '.join(gaps)}"
+    return result, "; ".join(clauses)
 
 
 def _claim_clauses(act: RecordAct, record: RecordStamp | None, session_id: str) -> list[str]:
@@ -265,7 +291,7 @@ def main() -> int:
         emit_noop("PostToolUse", "no session id in the hook payload; rows and records stay null")
         return 0
 
-    data = structured_object(unwrap_tool_response(hook_input.get("tool_response", "")))
+    data = reply_header(unwrap_tool_response(hook_input.get("tool_response", "")))
     act = record_act(data, hook_input.get("tool_input"))
     clauses: list[str] = []
     quiet: list[str] = []

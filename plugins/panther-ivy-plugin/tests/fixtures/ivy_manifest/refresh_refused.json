@@ -1,0 +1,1 @@
+{"success":false,"message":"rfc_source is required for mode='refresh'","outcome":{"contract_version":"1.0.0","tool":"ivy_manifest","status":"ERROR","reason":"internal_error","detail":"rfc_source is required for mode='refresh'","evidence":{"kind":"none","evaluated":0,"discharged":0,"refuted":0,"skipped":0,"subjects":[],"unevaluated":[],"witness":{}},"partial":false}}

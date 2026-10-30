@@ -103,8 +103,8 @@ RECORD_SCHEMA: dict[str, dict[str, tuple[str, ...]]] = {
         "optional": ("note", "payload_copy", "unresolved"),
     },
     "certification_check": {
-        "required": ("check", "result", "runner", "access", "method", "pointer"),
-        "optional": ("missing", "anomaly", "diagnosis", "names"),
+        "required": ("check", "result"),
+        "optional": ("runner", "access", "method", "pointer", "missing", "anomaly", "diagnosis", "names"),
     },
     "history_entry": {
         "required": ("kind", "at", "by", "reason"),
@@ -194,6 +194,41 @@ RECORD_VALUE_ENUMS: dict[str, tuple[str, ...]] = {
     ),
     "ticket.kind": ("question", "research", "work"),
     "close.word": ("done", "out of scope", "abandoned"),
+}
+
+
+#: Who may run each certification check. A check claimed by any other runner is written as
+#: :data:`FORBIDDEN_RUNNER`, its claimed result dropped.
+CERTIFICATION_RUNNERS: dict[str, tuple[str, ...]] = {
+    "b1": ("tool",),
+    "b2": ("user", "gate", "model", "tool"),
+    "b3": ("user", "gate", "model", "tool"),
+    "b4": ("user",),
+    "b5": ("tool",),
+}
+
+#: The reading of a check that carries no outcome: the start of every "not verified" result,
+#: its reason after the colon.
+NOT_VERIFIED = "not verified: "
+
+#: The reading of a check with no outcome at the settling moment.
+NOT_RUN_AT_SETTLING = NOT_VERIFIED + "not run at settling"
+
+#: The reading of a check claimed by a runner its check does not allow.
+FORBIDDEN_RUNNER = NOT_VERIFIED + "{runner} may not run {check}"
+
+
+#: Each citation kind a writer takes: its pointer's required and optional keys. Whether a
+#: pointer resolves is the readers' check, not the writer's. A ``certification_check`` is not
+#: in the table: its pointer is the check itself, checked against ``RECORD_SCHEMA``. The engine
+#: keeps the same table in its record action (``record.py``), and
+#: ``tests/test_record_writer.py`` holds the two equal.
+CITATION_POINTER_KEYS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "journal_row": (frozenset({"home", "event_id"}), frozenset()),
+    "question_record": (frozenset({"row_id"}), frozenset({"log", "home"})),
+    "determination": (frozenset({"home", "id"}), frozenset()),
+    "file": (frozenset({"path"}), frozenset({"commit", "lines", "dirty", "digest"})),
+    "preserved_output": (frozenset({"digest", "size", "sub_kind"}), frozenset()),
 }
 
 

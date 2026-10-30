@@ -13,7 +13,8 @@ consult `cross-cutting-completion-gate` cannot, and improvises instead. That is
 the failure this guards.
 
 Scope is every doc surface a model reads — the two READMEs, `skills/`, and
-`.claude/rules/` — because the previously unguarded surfaces were the stale ones.
+`.claude/rules/` — because the previously unguarded surfaces were the stale ones,
+and the user guide in `docs/`, whose reader types the names it gives.
 
 Two checks, deliberately different in kind:
 
@@ -101,6 +102,7 @@ def _doc_files():
         ("agents", "*.md"),
         ("hooks", "*.md"),
         ("hooks", "*.py"),
+        ("docs", "*.md"),
     )
     seen = set()
     for subdir, glob in surfaces:

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._active_workflow import seed_active_workflow
+
 pytestmark = pytest.mark.unit
 
 _HOOK_SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent / "hooks" / "scripts")
@@ -57,15 +59,15 @@ class TestWorkflowContextCurrent:
         monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         mod = _import_module()
-        mod.set_active_workflow(str(protocol_dir), "build", "modeling")
+        seed_active_workflow(str(protocol_dir), "build", "modeling")
         ctx = mod.WorkflowContext.current(protocol="bgp")
         assert ctx is not None
         assert ctx.protocol_dir == str(protocol_dir)
         assert ctx.workflow == "build"
         assert ctx.phase == "modeling"
-        assert ctx.started is not None  # Set by set_active_workflow
-        # Regression guard: last_activity is written by set_active_workflow
-        # (active.py) and must survive WorkflowContext's field filter. If
+        assert ctx.started is not None  # Written by the engine's set, seeded here
+        # Regression guard: last_activity is written by the engine's set (seeded
+        # here in its shape) and must survive WorkflowContext's field filter. If
         # _WORKFLOW_CONTEXT_FIELDS and the dataclass field ever drift apart
         # again, this either goes back to None (frozenset missing the key,
         # so it's filtered out before construction) or the whole call raises

@@ -1,5 +1,5 @@
 {
-  "session_id": "135acf24-0000-0000-0000-000000000000",
+  "session_id": "00000000-0000-4000-8000-000000000003",
   "hook_event_name": "PostToolUse",
   "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_quality",
   "tool_input": {
@@ -9,9 +9,50 @@
   "tool_response": [
     {
       "type": "text",
-      "text": "## Quality Gate: FAILED (basic)\n**Protocol**: `bgp`\n1/2 checks passed\n\n- [X] **coverage** (basic): below 50%\n- [+] **layering** (basic): ok"
+      "text": "**Outcome**: FAIL\n**Reason**: gate_failed\n**Detail**: 1 of 2 gate check(s) failed at level basic: coverage\n**Evidence**: checks, 2 evaluated, 1 discharged, 1 refuted, 0 skipped\n**Subjects**: `bgp`\n**Contract**: 1.0.0\n**Protocol**: bgp\n\n## Quality Gate: FAILED (basic)\n**Protocol**: `bgp`\n1/2 checks passed\n\n- [X] **coverage** (basic): below 50%\n- [+] **layering** (basic): ok"
     }
   ],
-  "_provenance": "ivy-lsp formatters, 2026-09-04",
-  "_provenance_note": "Produced by running ivy-lsp's real format_tool_result on a successful ivy_quality result dict (IVY_LSP_NO_CONTEXT_BANNER=1). Success results are NOT routed to format_error, so this is the shape the wire actually carries for ivy_quality."
+  "_provenance": "ivy-lsp _format_result, 2026-10-29",
+  "_provenance_note": "tool_response is the reply the engine renders for _result, a text-block list as Claude Code delivers it to a hook since the engine sends no structuredContent on stdio. _result is a result dict reconstructed field by field from the rendered markdown this fixture held before (ivy-lsp formatters, 2026-09-04); an outcome it lacked was computed by the engine's own function for this tool. Regenerate it by rendering _result with ivy-lsp's _format_result; never edit the reply by hand.",
+  "_result": {
+    "protocol": "bgp",
+    "gate_level": "basic",
+    "passed": false,
+    "checks_passed": 1,
+    "checks_total": 2,
+    "checks": [
+      {
+        "check": "coverage",
+        "level": "basic",
+        "passed": false,
+        "detail": "below 50%"
+      },
+      {
+        "check": "layering",
+        "level": "basic",
+        "passed": true,
+        "detail": "ok"
+      }
+    ],
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_quality",
+      "status": "FAIL",
+      "reason": "gate_failed",
+      "detail": "1 of 2 gate check(s) failed at level basic: coverage",
+      "evidence": {
+        "kind": "checks",
+        "evaluated": 2,
+        "discharged": 1,
+        "refuted": 1,
+        "skipped": 0,
+        "subjects": [
+          "bgp"
+        ],
+        "unevaluated": [],
+        "witness": {}
+      },
+      "partial": false
+    }
+  }
 }

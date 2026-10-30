@@ -60,10 +60,13 @@ _UNWRAP_MODULES = {"lib.hook_utils", "lib.hook_utils.io"}
 # Hand-verified 2026-09-04; see the fix report for the per-file evidence.
 #
 # permanent:
-#   record/askuserquestion.py (1, 0) -- AskUserQuestion is a BUILT-IN tool; its
+#   record/askuserquestion.py (1, 2) -- AskUserQuestion is a BUILT-IN tool; its
 #     tool_response really is a dict (`answers`, `annotations`), not content
 #     blocks. Unwrapping it to text would destroy the structure the hook reads.
-#     It calls no json.loads at all, so only Rule A applies to it.
+#     Both its json.loads are Rule B false positives, and neither touches a
+#     tool_response: one reads its own questions.jsonl back to find a dismissed
+#     call's row, the other reads back the call's input it kept as issued at
+#     PreToolUse (the side-state slot ISSUED_QUESTIONS).
 #   observability/observe.py (1, 1) -- records the RAW tool_response verbatim
 #     (capped) so the next session captures the wire shape; unwrapping would
 #     defeat the capture, which exists precisely because the shape is
@@ -81,11 +84,10 @@ _UNWRAP_MODULES = {"lib.hook_utils", "lib.hook_utils.io"}
 # `_parse_tool_result` -- the helpers that carried their json.loads one frame
 # down -- are gone rather than merely bypassed.
 _KNOWN_UNWRAP_OFFENDERS: dict[str, tuple[int, int]] = {
-    "hooks/scripts/record/askuserquestion.py": (1, 0),
+    "hooks/scripts/record/askuserquestion.py": (1, 2),
     "hooks/scripts/lib/ticket_claim.py": (1, 0),
-    # Imports unwrap_tool_response since 2026-09-10 (ticket 07 of the
-    # hook-tool-contract map: it records `outcome` and `_context` through
-    # `rendered_result.structured_object`); the one json.loads left reads its
+    # Imports unwrap_tool_response to record `outcome` and `banner` through
+    # `rendered_result.reply_header`; the one json.loads left reads its
     # own hook-events.jsonl back at SessionEnd, not a tool_response.
     "hooks/scripts/observability/observe.py": (0, 1),
 }

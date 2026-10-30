@@ -24,9 +24,12 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
+from typing import Literal
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 from tests import _parity
 from tests.test_documented_tool_params import _TOOL_PARAMS as DOCUMENTED_PARAMS
@@ -37,6 +40,11 @@ from tests.test_hooks_json_contract import (
     _registered_events_by_script,
     _script_path_from_command,
 )
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # Python 3.10
+    import tomli as tomllib
 
 pytestmark = pytest.mark.unit
 
@@ -385,18 +393,18 @@ def test_the_error_bearing_statuses_are_the_contracts():
     )
 
 
-def test_every_status_word_the_heading_reads_has_an_outcome():
-    """The rendered-result heading pattern is built from these keys, so a status
-    missing here is a heading the parser no longer recognises. ``SUCCESS`` and
-    ``NOT_RUN`` are older words a result can still carry."""
+def test_every_status_the_header_states_has_an_outcome():
+    """The reply header's ``**Outcome**`` is classified by these keys, so a
+    status missing here reads ``unknown``. The older words ``SUCCESS`` and
+    ``NOT_RUN`` went with the markdown heading and the JSON path."""
     where = "hooks/scripts/lib/hook_utils/rendered_result.py"
     module = _load("lib/hook_utils/rendered_result.py", "parity_rendered_result")
     _parity.assert_members(
         "_STATUS_OUTCOMES",
         where,
         module._STATUS_OUTCOMES,
-        _statuses() | {"SUCCESS", "NOT_RUN"},
-        source="the outcome contract's STATUSES, SUCCESS and NOT_RUN",
+        _statuses(),
+        source="the outcome contract's STATUSES",
         relation="equal",
         edit=where,
     )
@@ -622,3 +630,403 @@ def test_the_tool_hooks_are_registered_on_their_tool(script, event, matcher):
     assert matcher in _matchers_for(
         script, event
     ), f"{script} is not registered on {event} for {matcher!r}. Edit hooks/hooks.json."
+
+
+# -------------------------------------------------------- the claim kinds
+
+
+CLAIM_DOC = "skills/verification-failures/references/verification-claim.md"
+CLAIM_KINDS_FILE = "hooks/scripts/render/summary/helpers.py"
+_PREFIX_HEADER = "| Prefix | Meaning |"
+# One value for each placeholder of the prefix column, as an author fills it in.
+_PLACEHOLDER_SAMPLES = {"{date}": "2026-01-01", "{ticket id}": "0123456789ab"}
+_PLACEHOLDER = re.compile(r"\{[^}]*\}")
+
+
+def _claim_kinds() -> Mapping[str, tuple[re.Pattern[str], str]]:
+    """The session summary's one table of claim kinds: kind to (pattern, label)."""
+    return importlib.import_module("render.summary.helpers").CLAIM_KINDS
+
+
+def _documented_prefixes(doc: Path) -> list[str]:
+    """The prefixes the claim document's table lists.
+
+    The first cell of each row of the one table whose header line is
+    ``| Prefix | Meaning |``, without its backticks.
+    """
+    lines = doc.read_text().splitlines()
+    headers = [i for i, line in enumerate(lines) if line.strip() == _PREFIX_HEADER]
+    assert len(headers) == 1, (
+        f"{len(headers)} tables in {CLAIM_DOC} have the header line "
+        f"{_PREFIX_HEADER!r}; the guard reads the one table that has it. Edit "
+        f"{CLAIM_DOC} so that one table has it."
+    )
+    prefixes = []
+    for line in lines[headers[0] + 1 :]:
+        if not line.startswith("|"):
+            break
+        cell = line.strip().strip("|").split("|")[0].strip()
+        if not set(cell) <= set("-: "):
+            prefixes.append(cell.strip("`"))
+    return prefixes
+
+
+def _as_written(prefix: str) -> str:
+    """The prefix as an author writes it in a ``.ivy`` file.
+
+    Those are the files the summary counts claims in: each placeholder is
+    filled in, after the ``#`` comment marker.
+    """
+    unknown = sorted(set(_PLACEHOLDER.findall(prefix)) - set(_PLACEHOLDER_SAMPLES))
+    assert not unknown, (
+        f"The documented prefix {prefix!r} ({CLAIM_DOC}) has a placeholder the "
+        f"guard has no sample value for: {unknown}. Add one to "
+        "_PLACEHOLDER_SAMPLES in tests/test_parity_guard.py."
+    )
+    for placeholder, value in _PLACEHOLDER_SAMPLES.items():
+        prefix = prefix.replace(placeholder, value)
+    return f"# {prefix}"
+
+
+def _check_claim_kinds(
+    doc: Path, kinds: Mapping[str, tuple[re.Pattern[str], str]]
+) -> None:
+    """Hold the claim kinds to the prefixes the claim document lists.
+
+    Each documented prefix, as an author writes it, is counted by exactly one
+    kind, and every kind counts a documented prefix.
+    """
+    documented = _documented_prefixes(doc)
+    counted: set[str] = set()
+    counting: set[str] = set()
+    for prefix in documented:
+        sample = _as_written(prefix)
+        matched = sorted(
+            kind for kind, (pattern, _label) in kinds.items() if pattern.search(sample)
+        )
+        assert len(matched) <= 1, (
+            f"The documented prefix {prefix!r} ({CLAIM_DOC}) is counted by "
+            f"{len(matched)} kinds of CLAIM_KINDS ({CLAIM_KINDS_FILE}): {matched}. "
+            f"Edit {CLAIM_KINDS_FILE} so that one kind counts it, or {CLAIM_DOC}."
+        )
+        if matched:
+            counted.add(prefix)
+        counting.update(matched)
+    # A kind that counts none of the documented prefixes is named on the table's
+    # side, so the document dropping a kind reads as Extra.
+    uncounting = {
+        f"{kind} (counts no documented prefix)"
+        for kind in kinds
+        if kind not in counting
+    }
+    _parity.assert_members(
+        "CLAIM_KINDS",
+        CLAIM_KINDS_FILE,
+        counted | uncounting,
+        documented,
+        source=f"the prefixes {CLAIM_DOC} lists, each as an author writes it",
+        relation="equal",
+        edit=f"{CLAIM_KINDS_FILE} or {CLAIM_DOC}",
+    )
+
+
+def _claim_doc_copy(tmp_path: Path) -> Path:
+    copy = tmp_path / "verification-claim.md"
+    shutil.copyfile(_parity.PLUGIN_ROOT / CLAIM_DOC, copy)
+    return copy
+
+
+def _replace_row(doc: Path, starts: str, new_row: str) -> None:
+    """Replace the one line of ``doc`` that starts with ``starts``."""
+    lines = doc.read_text().splitlines(keepends=True)
+    (index,) = [i for i, line in enumerate(lines) if line.startswith(starts)]
+    lines[index] = new_row
+    doc.write_text("".join(lines))
+
+
+def test_the_claim_kinds_count_the_prefixes_the_claim_document_lists():
+    """The summary counts each marker the claim document tells an author to write."""
+    _check_claim_kinds(_parity.PLUGIN_ROOT / CLAIM_DOC, _claim_kinds())
+
+
+def test_a_kind_the_document_no_longer_lists_fails(tmp_path):
+    """A kind the document no longer lists is named as Extra."""
+    doc = _claim_doc_copy(tmp_path)
+    _replace_row(doc, "| `KNOWN_DEVIATION(", "")
+    with pytest.raises(
+        AssertionError, match=r"Extra .*known_deviation \(counts no documented prefix\)"
+    ):
+        _check_claim_kinds(doc, _claim_kinds())
+
+
+def test_a_documented_form_no_kind_counts_fails(tmp_path):
+    """A documented form no pattern counts is Missing, though its kind word stands."""
+    doc = _claim_doc_copy(tmp_path)
+    _replace_row(doc, "| `DEFERRED t-", "| `DEFERRED {ticket id}` | Deferred |\n")
+    with pytest.raises(AssertionError, match=r"Missing .*'DEFERRED \{ticket id\}'"):
+        _check_claim_kinds(doc, _claim_kinds())
+
+
+def test_the_prefixes_are_read_from_the_one_table_with_their_header(tmp_path):
+    """A second table with the prefix header fails rather than being read past."""
+    doc = _claim_doc_copy(tmp_path)
+    doc.write_text(doc.read_text() + f"\n{_PREFIX_HEADER}\n|---|---|\n| `X` | x |\n")
+    with pytest.raises(AssertionError, match="2 tables in"):
+        _check_claim_kinds(doc, _claim_kinds())
+
+
+def test_a_prefix_two_kinds_count_fails():
+    """A documented prefix that two kinds count fails."""
+    kinds = {**_claim_kinds(), "confirmed_again": (re.compile(r"RESOLVED\("), "again")}
+    with pytest.raises(AssertionError, match="counted by 2 kinds"):
+        _check_claim_kinds(_parity.PLUGIN_ROOT / CLAIM_DOC, kinds)
+
+
+def test_a_placeholder_with_no_sample_value_fails(tmp_path):
+    """A placeholder with no sample value fails, and the message names it."""
+    doc = _claim_doc_copy(tmp_path)
+    _replace_row(doc, "| `N/A(", "| `N/A({author})` | Not applicable |\n")
+    with pytest.raises(AssertionError, match=r"no sample value for: \['\{author\}'\]"):
+        _check_claim_kinds(doc, _claim_kinds())
+
+
+# ------------------------------------------------------ the finding kinds
+
+
+TREE_CHECK_FILE = "hooks/scripts/lib/hook_utils/tree_check.py"
+TREE_CHECK = _parity.PLUGIN_ROOT / TREE_CHECK_FILE
+
+
+def _finding_kinds() -> tuple[str, ...]:
+    """Return ``FINDING_KINDS`` as the tree check defines it."""
+    return _load("lib/hook_utils/tree_check.py", "parity_tree_check").FINDING_KINDS
+
+
+def _kinds_built(tree_check: Path) -> set[str]:
+    """Read the kind each ``Finding(...)`` call in ``tree_check`` passes.
+
+    A kind is the call's second positional argument, or its ``kind`` keyword. It
+    is read as written, so each must be a string literal: a kind computed at run
+    time fails here rather than being left out.
+    """
+    import ast
+
+    built: set[str] = set()
+    for node in ast.walk(ast.parse(tree_check.read_text())):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "Finding"
+        ):
+            continue
+        if len(node.args) > 1:
+            kind = node.args[1]
+        else:
+            kind = next((k.value for k in node.keywords if k.arg == "kind"), None)
+        assert isinstance(kind, ast.Constant) and isinstance(kind.value, str), (
+            f"{TREE_CHECK_FILE}:{node.lineno} passes Finding(...) a kind that is not "
+            "a string literal, so the guard cannot read it. Write the kind as a "
+            f"literal in {TREE_CHECK_FILE}."
+        )
+        built.add(kind.value)
+    return built
+
+
+def _check_finding_kinds(tree_check: Path, finding_kinds: tuple[str, ...]) -> None:
+    """Hold ``finding_kinds`` equal to the kinds ``tree_check`` builds findings with."""
+    _parity.assert_members(
+        "FINDING_KINDS",
+        TREE_CHECK_FILE,
+        finding_kinds,
+        _kinds_built(tree_check),
+        source=f"the kinds {TREE_CHECK_FILE} passes to Finding(...)",
+        relation="equal",
+        edit=TREE_CHECK_FILE,
+    )
+
+
+def _tree_check_copy(tmp_path: Path, line: str) -> Path:
+    """Copy the tree check into ``tmp_path`` with ``line`` added at its end."""
+    copy = tmp_path / "tree_check.py"
+    copy.write_text(f"{TREE_CHECK.read_text()}\n{line}\n")
+    return copy
+
+
+def test_finding_kinds_are_the_kinds_the_tree_check_builds():
+    """FINDING_KINDS holds every kind a finding is built with, and only those.
+
+    The ``kind`` field's docstring says it is one of ``FINDING_KINDS``; this holds
+    it to that. It is a test and not a check at run time, because a raise inside
+    the tree check would be a hook crash.
+    """
+    _check_finding_kinds(TREE_CHECK, _finding_kinds())
+
+
+def test_a_kind_no_finding_is_built_with_fails():
+    """A member of FINDING_KINDS that no Finding(...) passes is named as Extra."""
+    with pytest.raises(AssertionError, match=r"Extra .*'never_built'"):
+        _check_finding_kinds(TREE_CHECK, (*_finding_kinds(), "never_built"))
+
+
+def test_kinds_finding_kinds_lacks_fail(tmp_path):
+    """Kinds passed to Finding(...) that FINDING_KINDS lacks are named as Missing.
+
+    The two added calls pass their kinds in the forms no call in the file uses:
+    second of only two positional arguments, and by keyword.
+    """
+    copy = _tree_check_copy(
+        tmp_path,
+        'Finding("x", "new_kind", detail="d")\n'
+        'Finding("y", kind="other_kind", detail="d")',
+    )
+    with pytest.raises(AssertionError, match=r"Missing .*'new_kind', 'other_kind'"):
+        _check_finding_kinds(copy, _finding_kinds())
+
+
+def test_a_kind_that_is_not_a_literal_fails(tmp_path):
+    """A kind the guard cannot read as written fails rather than being left out."""
+    copy = _tree_check_copy(tmp_path, 'Finding("x", kind_name, "d")')
+    with pytest.raises(AssertionError, match="not a string literal"):
+        _check_finding_kinds(copy, _finding_kinds())
+
+
+# --------------------------------------------------------- the z3-solver pin
+
+
+LAUNCHER_FILE = "scripts/start-ivy-server.sh"
+LAUNCHER = _parity.PLUGIN_ROOT / LAUNCHER_FILE
+ENGINE_PYPROJECT = "pyproject.toml"
+Z3_SOLVER = "z3-solver"
+
+
+def _names_z3_solver(requirement: str) -> bool:
+    return canonicalize_name(Requirement(requirement).name) == Z3_SOLVER
+
+
+def _launcher_z3_solver_arguments(launcher: Path) -> list[str]:
+    """Read the z3-solver requirement each ``exec uvx`` line of the launcher passes.
+
+    A requirement is the word after a ``--with``, split as the shell splits the
+    line, and parsed, so a bare name reads as a requirement with no version.
+    """
+    found = []
+    for line in launcher.read_text().splitlines():
+        if not line.strip().startswith("exec uvx "):
+            continue
+        words = shlex.split(line)
+        for flag, value in zip(words, words[1:]):
+            if flag == "--with" and _names_z3_solver(value):
+                found.append(str(Requirement(value)))
+    return found
+
+
+def _engine_z3_solver_requirement(pyproject: Path) -> str:
+    """Return the one z3-solver requirement among the engine's dependencies."""
+    project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+    found = [
+        str(Requirement(d)) for d in project["dependencies"] if _names_z3_solver(d)
+    ]
+    assert len(found) == 1, (
+        f"The engine's {ENGINE_PYPROJECT} declares {len(found)} z3-solver "
+        "requirements among its dependencies; the guard reads the one it declares. "
+        f"Edit {ENGINE_PYPROJECT} in the sibling repository ivy-lsp so that one "
+        "dependency names z3-solver."
+    )
+    return found[0]
+
+
+def _check_z3_solver_pin(launcher: Path, pyproject: Path) -> None:
+    """Hold the launcher's z3-solver arguments equal to the engine's requirement."""
+    _parity.assert_members(
+        "--with z3-solver",
+        LAUNCHER_FILE,
+        _launcher_z3_solver_arguments(launcher),
+        {_engine_z3_solver_requirement(pyproject)},
+        source=f"the z3-solver requirement of the engine's {ENGINE_PYPROJECT}",
+        relation="equal",
+        edit=LAUNCHER_FILE,
+    )
+
+
+def _engine_pin() -> str:
+    return _engine_z3_solver_requirement(_parity.require_engine(ENGINE_PYPROJECT))
+
+
+def _copy_with(
+    tmp_path: Path,
+    source: Path,
+    old: str,
+    new: str,
+    which: Literal["first", "last", "every"],
+) -> Path:
+    """Copy ``source`` into ``tmp_path``, replacing ``which`` occurrence of ``old``."""
+    text = source.read_text()
+    assert old in text, f"precondition: {old!r} is written in {source.name}"
+    if which == "first":
+        text = text.replace(old, new, 1)
+    elif which == "last":
+        head, _, tail = text.rpartition(old)
+        text = f"{head}{new}{tail}"
+    else:
+        text = text.replace(old, new)
+    copy = tmp_path / source.name
+    copy.write_text(text)
+    return copy
+
+
+def test_the_launchers_z3_solver_pin_is_the_engines():
+    """A ``uvx`` launch installs the z3-solver the engine pins.
+
+    A z3 release can change what Ivy proves, so every line that names the solver
+    names it as the engine does.
+    """
+    _check_z3_solver_pin(LAUNCHER, _parity.require_engine(ENGINE_PYPROJECT))
+
+
+def test_a_launcher_line_naming_another_version_fails(tmp_path):
+    """Another version on the last line that names z3-solver is named as Extra."""
+    pin = _engine_pin()
+    other = f"{pin}.1"
+    copy = _copy_with(tmp_path, LAUNCHER, pin, other, "last")
+    with pytest.raises(AssertionError, match=rf"Extra .*{re.escape(repr(other))}"):
+        _check_z3_solver_pin(copy, _parity.require_engine(ENGINE_PYPROJECT))
+
+
+def test_an_unpinned_launcher_line_fails(tmp_path):
+    """A bare ``--with z3-solver`` on the first line that names it is Extra."""
+    pin = _engine_pin()
+    copy = _copy_with(
+        tmp_path, LAUNCHER, f"--with {pin}", f"--with {Z3_SOLVER}", "first"
+    )
+    with pytest.raises(AssertionError, match=rf"Extra .*\['{Z3_SOLVER}'\]"):
+        _check_z3_solver_pin(copy, _parity.require_engine(ENGINE_PYPROJECT))
+
+
+def test_a_launcher_that_names_no_z3_solver_fails(tmp_path):
+    """A launcher with no z3-solver argument does not pass by having none."""
+    pin = _engine_pin()
+    copy = _copy_with(tmp_path, LAUNCHER, f" --with {pin}", "", "every")
+    with pytest.raises(AssertionError, match=rf"Missing .*{re.escape(repr(pin))}"):
+        _check_z3_solver_pin(copy, _parity.require_engine(ENGINE_PYPROJECT))
+
+
+def test_an_engine_pin_the_launcher_does_not_name_fails(tmp_path):
+    """When the engine moves its pin, the new one is Missing and the old one Extra."""
+    pin = _engine_pin()
+    moved = f"{pin}.1"
+    engine = _parity.require_engine(ENGINE_PYPROJECT)
+    copy = _copy_with(tmp_path, engine, f'"{pin}"', f'"{moved}"', "every")
+    both = rf"(?s)Missing .*{re.escape(repr(moved))}.*Extra .*{re.escape(repr(pin))}"
+    with pytest.raises(AssertionError, match=both):
+        _check_z3_solver_pin(LAUNCHER, copy)
+
+
+def test_an_engine_that_declares_two_z3_solver_requirements_fails(tmp_path):
+    """A second engine requirement fails rather than one of the two being read."""
+    pin = _engine_pin()
+    engine = _parity.require_engine(ENGINE_PYPROJECT)
+    copy = _copy_with(
+        tmp_path, engine, f'"{pin}",', f'"{pin}",\n    "{Z3_SOLVER}",', "every"
+    )
+    with pytest.raises(AssertionError, match="declares 2 z3-solver requirements"):
+        _check_z3_solver_pin(LAUNCHER, copy)

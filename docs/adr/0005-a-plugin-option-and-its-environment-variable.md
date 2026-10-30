@@ -7,10 +7,11 @@ date: 2026-10-03
 
 The plugin declares boolean options in `plugin.json` `userConfig` — `enable_serena`,
 `force_reinstall`, `observability_enabled`, `injection_mirror`, `enable_knowledge_capture`,
-`enable_ticket_claim`, `enable_rfc_offline` — and
+`enable_ticket_claim`, `enable_rfc_offline`, `enable_prewarm_model`, `enable_prewarm_graph` — and
 each one also has an older environment variable that developers and tests set
 (`PANTHER_IVY_ENABLE_SERENA`, `IVY_LSP_FORCE_REINSTALL`, `IVY_OBSERVABILITY_ENABLED`,
-`IVY_INJECTION_MIRROR`, `IVY_DISPATCH_G6`, `PANTHER_IVY_TICKET_CLAIM`, `IVY_LSP_RFC_OFFLINE`). Until this
+`IVY_INJECTION_MIRROR`, `IVY_DISPATCH_G6`, `PANTHER_IVY_TICKET_CLAIM`, `IVY_LSP_RFC_OFFLINE`,
+`IVY_LSP_PREWARM_MODEL`, `IVY_LSP_PREWARM_GRAPH`). Until this
 decision the options reached almost nothing. The plugin's own `settings.json` mapped all eight onto
 those variables through `${user_config.*}`, and Claude Code honours only `agent` and
 `subagentStatusLine` in a plugin `settings.json`, so the block was inert. No consumer read

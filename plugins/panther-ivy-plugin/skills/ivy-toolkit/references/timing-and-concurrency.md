@@ -24,7 +24,9 @@ step.
 - `ivy_diagnostics` is fast only when the semantic model is warm; it falls
   back to structural analysis immediately without the model.
 - `ivy_coverage` is slow on first call, fast on subsequent calls once
-  `ivy_verify` has warmed the model.
+  `ivy_verify` has warmed the model. On a Language Server a fast coverage
+  reply can still be INCOMPLETE while its scope's files are being analysed:
+  read its `analysed`.
 - `ivy_rfc` is fast when the RFC is cached locally; a cold fetch may add a few seconds.
 
 ---
@@ -57,6 +59,7 @@ forever.
 |------|-----------------|--------------------------|
 | `ivy_verify` | 600 | `IVY_LSP_TOOL_TIMEOUT_IVY_VERIFY` |
 | `ivy_compile` | 360 | `IVY_LSP_TOOL_TIMEOUT_IVY_COMPILE` |
+| `ivy_assumptions` | `compile_timeout` + 60 (360 at the default 300) | `IVY_LSP_TOOL_TIMEOUT_IVY_ASSUMPTIONS` |
 | `ivy_index` | 300 | `IVY_LSP_TOOL_TIMEOUT_IVY_INDEX` |
 | `ivy_iut_test` | 180 | `IVY_LSP_TOOL_TIMEOUT_IVY_IUT_TEST` |
 | `ivy_diagnostics` | 120 | `IVY_LSP_TOOL_TIMEOUT_IVY_DIAGNOSTICS` |
@@ -104,27 +107,76 @@ compile-worker slot internally.
 
 ### Model-dependency wait behavior
 
-Tools with `needs_model: True` in `_TOOL_METADATA` check semantic model
-readiness before acquiring the semaphore. If the model is still in `pending`
-or `building` state, the tool returns immediately with:
+No tool is checked for model readiness before it acquires the semaphore. A tool
+that reads the semantic model or the requirement graph asks for it in its own
+handler and answers there:
 
-```json
-{
-  "success": false,
-  "message": "Model is still building (~30s remaining). Use ivy_diagnostics(mode='structural') for immediate results, or retry this tool in 30 seconds.",
-  "retry_after_seconds": 30
-}
-```
+- A tool that needs the semantic model and finds it not built, or its build
+  queued behind the stored-index load, requests the build and waits for it at
+  most 5 s (`STORED_INDEX_LOAD_WAIT_SECONDS`), during the stored-index load and
+  after it. A build that lands inside the 5 s is answered in that same call;
+  otherwise the call answers not ready while the build runs on. For
+  `ivy_coverage` the not-ready answer is INCOMPLETE `still_computing`. A model
+  whose build failed transiently and whose cooldown has passed is requested and
+  waited for in the same way, by the next call that reads it.
+- `ivy_coverage` that finds the model build already running, or queued behind
+  another build, answers INCOMPLETE `still_computing` at once, without waiting.
+  A failed build inside its cooldown, or a permanent failure, is answered at
+  once as well.
+- On a Language Server, a model that is built is still filling: it starts
+  empty and adds one analysed file at a time (an open, a change, a save, the
+  background bulk pass, the deep index on a test entry point, or a stored
+  index that vouches for the file). Until every workspace file of its scope is
+  analysed, typically until the bulk pass ends, `ivy_coverage` answers
+  INCOMPLETE `still_computing` with its counts kept and `analysed.files <
+  analysed.of`, `diff` compares nothing, and `stats` stores no baseline. A
+  file still unanalysed once no pass is running is analysed when it is
+  opened, or at the server's next start if a pass there reaches it. No pass
+  reaches it while the server's analysis pass is turned off
+  (`IVY_LSP_BULK_ANALYSIS=0`), when it lies outside the active workspace and
+  the files its tests include, or, until it changes, when it failed its
+  analysis; the reply's warning says which case applies. The stdio MCP
+  process builds its model whole and has no such window.
+- `ivy_diagnostics`'s semantic layer waits up to 5 s for the model, then reports
+  a `layer_errors` entry and returns the other layers' diagnostics. On a
+  Language Server it also reports a `layer_errors` entry, and skips the
+  orphaned-tag check, for a workspace file the server has not analysed yet.
+- Every tool that reads the requirement graph (`ivy_search`, `ivy_analysis`,
+  `ivy_model_info` without an isolate, `ivy_diagnostics`' coverage layer,
+  `ivy_coverage`'s extraction tiers and scope reading, `ivy_visualize`,
+  `ivy_quality` and `ivy_coverage`'s gaps) reads the graph's build status
+  first, as the model's readers do. A graph that is not built, whose build is
+  queued behind the stored-index load, or whose transient failure is past its
+  cooldown is requested, and the call waits at most 5 s for the build it
+  starts. A graph build already running, or queued behind another build, is
+  answered at once, without waiting, as the model's readers answer it; so is a
+  failure inside its cooldown or a permanent one. The not-ready answer has the
+  model path's two reasons: INCOMPLETE `still_computing` while the graph is not
+  built, queued or building, ERROR `model_not_ready` when its build failed or
+  no graph is held. `ivy_visualize`, `ivy_quality` and `ivy_coverage`'s gaps
+  read the graph this way too, and keep their own not-ready shapes; where
+  their not-ready shape has a `modelReady` field, it reads `false`.
+- No build is cancelled: it runs on past the answer. The MCP server's start-up
+  pre-warm is not bounded and still waits for its builds. On a Language
+  Server's sidecar route the model and the graph are the Language Server's own,
+  so those calls answer at once. The graph's status there reads `building`
+  while the server initialises, so a graph reader answers INCOMPLETE
+  `still_computing` at once rather than read the empty or partial graph; once
+  initialisation has ended it reads `ready`, and the readers answer at once
+  with the server's graph, or a permanent failure (`the Language Server has no
+  workspace indexer`) when it ended with no indexer.
 
-Model-dependent tools: `ivy_diagnostics`, `ivy_coverage`, `ivy_visualize`,
-`ivy_analysis(mode="scope")`, `ivy_propagation` (all modes), `ivy_quality`.
+See each tool's entry in tool-catalog.md and error-reference.md §1.
 
 ### Local-only tools
 
 Tools with `local_only: True` skip sidecar delegation and execute in the MCP
-server process directly. These are always instant or fast:
-`ivy_status` (modes: capabilities/health), `ivy_workspace`, `ivy_workflow_state`,
-`ivy_rfc`.
+server process directly: `ivy_status` (modes: capabilities/health),
+`ivy_workspace`, `ivy_workflow_state`, `ivy_rfc` and `ivy_assumptions`. The
+first four are instant or fast; `ivy_assumptions` compiles the file in a
+subprocess, so it takes as long as a compile, unless the compile cache
+answers it (the file and everything it includes unchanged since an earlier
+compile, within `compile_cache_ttl`), in which case it returns at once.
 
 ### User-supplied timeout extension
 
@@ -149,6 +201,10 @@ callers to extend blocking operations without bypassing the per-tool base.
    successfully, `ivy_coverage`, `ivy_visualize` (including mode="summary"),
    and `ivy_analysis` will complete in their fast range (seconds) rather than
    their slow range (30+ s) because the semantic model is already loaded.
+   `ivy_verify` does not build that model for its own isolate detection,
+   which reads it only once it is built; and on a Language Server a fast
+   coverage reply can still be INCOMPLETE while its scope's files are being
+   analysed (read `analysed`).
 
 4. **Do not dispatch 4 blocking tools in parallel.** The global semaphore limit
    is 4. Dispatching 4 blocking tools simultaneously occupies every slot for

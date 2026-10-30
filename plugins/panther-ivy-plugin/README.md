@@ -8,24 +8,62 @@ Provides Ivy LSP (diagnostics, navigation), MCP tools (verification, compilation
 
 The hooks need a PyYAML built with its C parser (libyaml); the PyPI wheels include it. Where it is missing, every hook that reads or appends to a workflow journal stops with an error naming the cause and the fix. A session that touched Ivy then records no turn end and no Session summary, and while a workflow is active no hook writes a journal row, no style overlay is composed and PROJECT.md is not regenerated. Hooks that touch no journal, and the ivy-tools server's own journal writes, keep working.
 
-## Layout (post-F.1, v0.11.0)
+Developing the plugin's hooks also needs `pyflakes` (`pip install pyflakes`): the SessionStart tree check requires it, and reports the hooks tree BROKEN when it is absent rather than checking less.
 
-| Component | Count | Location |
-|---|---|---|
-| Orchestrator skill (single entry point) | 1 | `skills/ivy/` |
-| Workflow ops-skills (preloaded by specialist agents) | 6 | `skills/{scaffold,refine,experiment,review,triage,meta-self-mod}-ops/` |
-| Cross-cutting knowledge skills (thin SKILL.md + on-demand `references/`) | 7 | `skills/{ivy-toolkit,ivy-syntax,methodology,verification-failures,specification-patterns,propagation-patterns,apt-attack-patterns}/` |
-| Maintainer self-audit skill | 1 | `skills/reference-drift/` |
-| Workflow specialist agents | 6 | `agents/ivy-{builder,refiner,experimenter,reviewer,triage,meta}-agent.md` |
-| Gate-critic agents | 3 | `agents/g-{plan,fidelity,knowledge}-critic.md` |
-| Hook scripts | 35 distinct (50 commands / 39 matchers across 12 events) | `hooks/scripts/` |
-| Slash commands | 5 | `commands/{nct-iut-test,nct-health,set-workspace,clear-workspace,injections}.md` |
-| Output style | 1 | `output-styles/ivy-guided.md` |
-| `.claude/rules/` files | 13 | `.claude/rules/*.md` |
+## Developing the plugin in a shared checkout
+
+**Sessions run a snapshot of the plugin (maintainers only).** Start sessions with
+`scripts/launch/ivy-claude [claude args]` from this directory, run by path, instead of
+`claude --plugin-dir <live plugin dir>`. It exports the committed `HEAD` into
+`<PANTHER root>/.plugin-snapshots/<sha>/` and runs the session from there, so a peer's half-finished
+edit never reaches it. A session that lands hook changes uses `IVY_PLUGIN_LIVE=1 …/ivy-claude`. The
+`[ivy-workspace]` card's `Plugin:` line says which one a session runs. It needs no shell
+configuration, and an installed plugin never uses it. Never run `git clean -fdx` at the PANTHER
+worktree root, because running sessions execute those snapshots. See
+[ADR 0004](../../docs/adr/0004-sessions-run-a-pinned-session-snapshot.md).
+
+**Engine code reaches a server only once it is committed (maintainers only).** With a local engine
+tree, each server the plugin starts exports that tree's current commit to
+`<PANTHER root>/.engine-snapshots/<sha>/` and runs the export for its whole life, so a peer's
+uncommitted engine edit never reaches it. Commit an engine change, then restart the server (`/mcp`
+for the MCP server, a fresh session for the Language Server). A session that lands engine code and
+must run its own uncommitted edits starts with `IVY_ENGINE_LIVE=1`. Each server's log names the
+commit it runs. The same rule about `git clean -fdx` holds: running servers execute those
+snapshots. See [ADR 0008](../../docs/adr/0008-each-server-runs-an-engine-snapshot.md).
+
+## Components
+
+Counts below are computed by `scripts/inventory_counts.py`. Update the script's output and this table together when components change.
+
+| Component | Count | Description | Details |
+|-----------|-------|-------------|---------|
+| Agents | 10 (7 specialist + 3 critic) | Specialists (`ivy-builder`, `ivy-experimenter`, `ivy-meta`, `ivy-refiner`, `ivy-reviewer`, `ivy-triage`) handle workflow execution, and `ivy-readback-auditor` renders blind read-backs of tagged assertions; critics (`g-plan`, `g-fidelity`, `g-knowledge`) run adversarial-vote gates | [agents/](agents/) |
+| Commands | 6 (shortcuts) | `/nct-health` (9-step diagnostic runbook), `/nct-iut-test` (IUT experiment via PANTHER), `/set-workspace` and `/clear-workspace` (verification scope), `/injections` (what the hooks put in front of the model), `/hook-outcomes` (how every hook run ended, and how long each takes) | [commands/](commands/) |
+| Skills | 15 (1 orchestrator + 6 ops + 8 knowledge) | Orchestrator (`ivy`) routes intent; ops skills (`scaffold-ops`, `refine-ops`, `experiment-ops`, `review-ops`, `triage-ops`, `meta-self-mod-ops`) own workflow procedures; knowledge skills (`methodology`, `specification-patterns`, `propagation-patterns`, `ivy-syntax`, `ivy-toolkit`, `verification-failures`, `apt-attack-patterns`, `reference-drift`) provide domain references | [skills/](skills/) |
+| Hooks | 73 commands / 48 matchers across 13 events | PreToolUse, PostToolUse, PostToolUseFailure, SessionStart/End, Stop, SubagentStart/Stop, PreCompact, UserPromptSubmit, UserPromptExpansion, Notification, PermissionRequest | [hooks/](hooks/) |
+| Rules | 13 | Auto-loaded `.claude/rules/` files (iron-laws, agent-dispatch, journaling-contract, journaling-writers, journaling-internals, gate-verdicts, plan-mode, output-style, mcp-tool-reliability, postuse-hook-ordering, gap-markers, skill-conventions, orchestrator-entry) | [.claude/rules/](.claude/rules/) |
+
+The output style, `output-styles/ivy-guided.md`, shapes the main conversation (see Style System below).
+
+## Tooling Architecture
+
+The plugin relies on one MCP server plus native LSP support:
+
+| Component | Role | Capabilities | Source |
+|-----------|------|--------------|--------|
+| **Native Ivy LSP** | Language intelligence for `.ivy` files | Diagnostics, go-to-definition, find-references, hover | [ivy-lsp](https://github.com/ElNiak/ivy-lsp) (configured via `.lsp.json`) |
+| **ivy-tools MCP** | Verification, analysis, and visualization | `ivy_verify`, `ivy_compile`, `ivy_model_info`, `ivy_diagnostics`, `ivy_coverage`, `ivy_rfc`, `ivy_visualize`, `ivy_quality`, `ivy_patterns` | [ivy-lsp](https://github.com/ElNiak/ivy-lsp) (configured via `.mcp.json`) |
+| **Claude's native tools** | Code navigation and editing | `Read`, `Edit`, `Write`, `Grep`, `Glob`, `Bash` | Built into Claude Code |
+
+A **PreToolUse hook** (`hooks/scripts/pretooluse/block-direct-ivy.py`) intercepts Bash tool calls and warns about direct invocations of `ivy_check`, `ivyc`, `ivy_show`, and `ivy_to_cpp`, suggesting the corresponding MCP tool. This encourages all Ivy operations to go through the MCP server for consistent behavior and structured output.
+
+A **PostToolUse hook** (`hooks/scripts/posttooluse/lint/ivy.py`) runs fast structural checks on `.ivy` files a subagent writes or edits, reporting missing `#lang` headers or unbalanced braces to that subagent, which receives no Language Server diagnostics for its own edits. The main session gets the Language Server's diagnostics instead.
+
+A **SessionStart hook** (`hooks/scripts/workspace/detect.py`) detects the Ivy workspace root and injects context for Claude, including the path to protocol models and MCP server scope.
 
 ## Workflow Routing
 
-Runtime routing lives in the orchestrator skill at `skills/ivy/SKILL.md`. The orchestrator is the single entry point: every panther-ivy-plugin session loads it first, and it routes to one of the six specialist agents (builder, refiner, experimenter, reviewer, triage, meta) or reads its own `references/` for knowledge questions. There is no `routing-rules.json` and no `route-user-prompt.py` hook anymore; activation is driven by the orchestrator's description matching the user's request.
+Runtime routing lives in the orchestrator skill at `skills/ivy/SKILL.md`. The orchestrator is the entry point for every request made in prose or as `/ivy`: a session loads it first, and it routes to one of the six specialist agents (builder, refiner, experimenter, reviewer, triage, meta) or reads its own `references/` for knowledge questions. The shortcut commands below run without it. Activation is driven by the orchestrator's description matching the user's request.
 
 ### Routing Rules
 1. If a workflow is already active (check `<protocol-directory>/.panther-ivy/active-workflow`), stay in it unless the user explicitly asks to switch.
@@ -47,8 +85,8 @@ Read `.panther-ivy/active-workflow` on every turn to know your current workflow 
 
 **Active-workflow flag** (`<protocol-dir>/.panther-ivy/active-workflow`):
 ```yaml
-workflow: verify
-phase: compile
+workflow: refine
+phase: "2"
 started: "2026-04-28T14:30:00Z"
 ```
 
@@ -87,7 +125,7 @@ For parameters, timeouts, error handling, and rendering details, see the **ivy-t
 
 ### Available Workflows
 
-The orchestrator (`skills/ivy/SKILL.md`) is the single user-facing entry point. It routes natural-language requests to one of six specialist agents, each preloaded with its matching ops-skill:
+The orchestrator (`skills/ivy/SKILL.md`) routes natural-language requests and `/ivy` forms to one of six specialist agents, each preloaded with its matching ops-skill:
 
 | Specialist agent | Ops-skill | Purpose |
 |---|---|---|
@@ -100,7 +138,7 @@ The orchestrator (`skills/ivy/SKILL.md`) is the single user-facing entry point. 
 
 ### Shortcut Commands
 
-Direct tool access (bypass orchestrator):
+These commands run on their own, without the orchestrator's routing:
 
 - `/nct-iut-test <protocol> <test> <iut>` — runs an IUT test via `panther run`
 - `/nct-health` — 9-step MCP/LSP diagnostic runbook
@@ -142,7 +180,7 @@ Workspace management is exclusively via the `ivy_workspace` MCP tool (the table 
 - Calling `ivy_workspace(action='clear')` removes all restrictions
 
 ### Available Workspaces
-`quic`, `apt`, `apt_quic`, `minip`, `bgp`, `coap`, `scaffolds`
+The groups are those the workspace root's `.ivyworkspace` defines: `ivy_workspace(action="list")` returns them, and the session-start card lists them when no workspace is set.
 
 ### MCP Tool
 `ivy_workspace` — programmatic workspace management:
@@ -230,7 +268,7 @@ and its writers, see [`scripts/statusline/README.md`](scripts/statusline/README.
 
 ## Environment Variables
 
-Most settings are **plugin options**, set in Claude Code's plugin configuration (`/plugin`; declared in `plugin.json` `userConfig`). A hook receives each one as `CLAUDE_PLUGIN_OPTION_<KEY>` (the key upper-cased), and the MCP and LSP servers also get it by placeholder in `.mcp.json` / `.lsp.json`. Each boolean option keeps an environment-variable twin that still works: **a value that moves the behaviour away from its default wins from either name** — on for a default-off option, off for a default-on one — and both names accept `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off` ([ADR 0005](../../docs/adr/0005-a-plugin-option-and-its-environment-variable.md)). A numeric option has no such rule: `session_folders_cap_gb` is read by the session-start hook alone, and its variable, when set, decides before the stored option. Neither has `startup_wait_seconds`, which has no twin: it can only shorten the startup wait, and `IVY_LSP_INDEX_TIMEOUT`, when set, decides before it and may lengthen the wait up to 25 s. Nor has `starting_workspace`, a free string: `IVY_STARTING_WORKSPACE`, when it is set and not blank, decides before the stored option ([ADR 0007](../../docs/adr/0007-each-session-keeps-its-own-active-workspace.md)). Nor has `performance_profile`, a closed choice: the launchers expand `low` or `high` into the engine's own per-count variables, and a count already set in its own variable keeps its value ([ADR 0009](../../docs/adr/0009-a-choice-option-is-a-preset-the-launcher-expands-into-the-old-variables.md)). Nor has `tool_timeout_scale`, a number that can only stretch the tool budgets: the launchers hand a value above 1 to the engine as `IVY_LSP_TOOL_TIMEOUT_SCALE`, which, when already set, decides before it, and the option decides before `.ivy-lsp.yaml` (the same record). `enable_rfc_offline` follows the boolean rule through the launchers: when either name says on they export `IVY_LSP_RFC_OFFLINE=1` to every server, and otherwise nothing. A few internal variables are set at runtime by the SessionStart hooks and consumed by later hooks and the MCP servers.
+Most settings are **plugin options**, set in Claude Code's plugin configuration (`/plugin`; declared in `plugin.json` `userConfig`). A hook receives each one as `CLAUDE_PLUGIN_OPTION_<KEY>` (the key upper-cased), and the MCP and LSP servers also get it by placeholder in `.mcp.json` / `.lsp.json`. Each boolean option keeps an environment-variable twin that still works: **a value that moves the behaviour away from its default wins from either name** — on for a default-off option, off for a default-on one — and both names accept `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off` ([ADR 0005](../../docs/adr/0005-a-plugin-option-and-its-environment-variable.md)). A numeric option has no such rule: `session_folders_cap_gb` is read by the session-start hook alone, and its variable, when set, decides before the stored option. Neither has `startup_wait_seconds`, which has no twin: it can only shorten the startup wait, and `IVY_LSP_INDEX_TIMEOUT`, when set, decides before it and may lengthen the wait up to 25 s. Nor has `starting_workspace`, a free string: `IVY_STARTING_WORKSPACE`, when it is set and not blank, decides before the stored option ([ADR 0007](../../docs/adr/0007-each-session-keeps-its-own-active-workspace.md)). Nor has `performance_profile`, a closed choice: the launchers expand `low` or `high` into the engine's own per-count variables, and a count already set in its own variable keeps its value ([ADR 0009](../../docs/adr/0009-a-choice-option-is-a-preset-the-launcher-expands-into-the-old-variables.md)). Nor has `tool_timeout_scale`, a number that can only stretch the tool budgets: the launchers hand a value above 1 to the engine as `IVY_LSP_TOOL_TIMEOUT_SCALE`, which, when already set, decides before it, and the option decides before `.ivy-lsp.yaml` (the same record). `enable_rfc_offline` follows the boolean rule through the launchers: when either name says on they export `IVY_LSP_RFC_OFFLINE=1` to every server, and otherwise nothing. `enable_prewarm_model` and `enable_prewarm_graph` follow it the other way round, being on by default: when either name says off they export `IVY_LSP_PREWARM_MODEL=0` or `IVY_LSP_PREWARM_GRAPH=0`, and otherwise nothing. A few internal variables are set at runtime by the SessionStart hooks and consumed by later hooks and the MCP servers.
 
 ### Plugin options
 
@@ -238,7 +276,7 @@ Most settings are **plugin options**, set in Claude Code's plugin configuration 
 |---|---|---|---|
 | `log_level` | `IVY_LSP_LOG_LEVEL` | `INFO` | LSP / MCP log verbosity (`DEBUG` / `INFO` / `WARN` / `ERROR`) |
 | `enable_serena` | `PANTHER_IVY_ENABLE_SERENA` | off | Launch the Serena MCP server (requires the `panther-serena` submodule) |
-| `force_reinstall` | `IVY_LSP_FORCE_REINSTALL` | off | Force `uvx` to reinstall `ivy-lsp` on every server start (useful during local `ivy-lsp` development). Acts only on the local-source `uvx` path: no effect when the `ivy-lsp` tree has its own `.venv`, or when it comes from the remote git URL |
+| `force_reinstall` | `IVY_LSP_FORCE_REINSTALL` | off | Force `uvx` to reinstall `ivy-lsp` on every server start (useful during local `ivy-lsp` development). Acts only on the local-source `uvx` path: no effect when the `ivy-lsp` tree has its own `.venv-3.11`, or when it comes from the remote git URL |
 | `observability_enabled` | `IVY_OBSERVABILITY_ENABLED` | on | Emit JSONL observability events to the session log. The engine's own default is on too since journal map ticket 18 (2026-09-22), decoupled from `IVY_LSP_DEBUG_LOG`, so a server spawned with no environment (Serena's `IvyLanguageServer`) writes its events as well; off from either name disables both surfaces |
 | `observability_log_level` | `IVY_OBSERVABILITY_LOG_LEVEL` | `WARNING` | The level at which the engine mirrors its Python log records into `events.jsonl` (`DEBUG` / `INFO` / `WARNING` / `ERROR`). DEBUG and INFO stay in `ivy-lsp.log`, which `IVY_LSP_DEBUG_LOG=1` keeps at full verbosity; the structured `mcp` and `analysis` rows are unaffected (journal map ticket 17) |
 | `injection_mirror` | `IVY_INJECTION_MIRROR` | off | Echo the full text of every hook injection into the terminal, not only its size; run `/panther-ivy-plugin:injections` to read the ledger back |
@@ -250,6 +288,8 @@ Most settings are **plugin options**, set in Claude Code's plugin configuration 
 | `performance_profile` | none (each count's own variable wins for that count) | `balanced` | How much parallel work each server the plugin starts may do: `low`, `balanced` or `high`. The launchers turn `low` or `high` into the engine's per-count variables, in the order `IVY_LSP_FAST_INDEX_WORKERS` / `IVY_LSP_PARSE_WORKERS` / `IVY_LSP_BULK_WORKERS` / `IVY_LSP_COMPILE_WORKERS` / `IVY_LSP_MAX_CONCURRENT_TOOLS`. `low`: 2 / 2 / 2 / 1 / 2. `high`: 8 / 8 / 6 / 2 / 6. `balanced` sets none of them, so the engine's `.ivy-lsp.yaml` and then its own defaults decide. A count already set in its own variable keeps its value under every member. Each launcher logs a value outside the three and treats it as `balanced`. A change applies from the next session start |
 | `tool_timeout_scale` | none (`IVY_LSP_TOOL_TIMEOUT_SCALE` decides first) | `1` | The tool budget scale: how many times longer every ivy-tools call may run before its server stops it, from 1 to 10, fractions allowed. Every tool's budget is multiplied by it (`ivy_verify` 900 s, `ivy_compile` and `ivy_iut_test` 360 s, `ivy_index` 300 s, the rest 10 to 120 s), except a tool given its own `IVY_LSP_TOOL_TIMEOUT_<TOOL>`. 1 sets nothing, so `IVY_LSP_TOOL_TIMEOUT_SCALE` or the `tool_timeout_scale` key in `.ivy-lsp.yaml` decides. The launchers hand any other value to every server: the language server, whose sidecar serves delegated calls, the MCP tool server and Serena's engine child. Each launcher logs a value that is not a number from 1 to 10 and hands nothing. A change applies at each server's next start; until every server has restarted, a server may warn that another serves different tool budgets. It does not change the 120 s a default `ivy_verify` call is given, which is the call's own `timeout` |
 | `enable_rfc_offline` | `IVY_LSP_RFC_OFFLINE` | off | RFC offline mode: no server fetches an RFC from the network. Every ivy-tools call that needs an RFC's text or record (`ivy_rfc`, `ivy_extract_requirements`, `ivy_manifest(mode="refresh")`) is served from the cache in `.ivy-cache/rfc/`, whatever the cached copy's age, or from a local RFC file; an RFC in neither is refused with `environment_missing` and a sentence that names the mode, and `ivy_rfc`'s search is refused the same way. When either name says on, the launchers export `IVY_LSP_RFC_OFFLINE=1` to every server: the language server, the MCP tool server and Serena's engine child; off, they export nothing. A change applies at each server's next start |
+| `enable_prewarm_model` | `IVY_LSP_PREWARM_MODEL` | on | Model pre-warm: each server builds its semantic model in the background at start, before any ivy-tools call asks for it. Off, the engine logs `[INDEX-MODEL-SKIPPED]`, the status bar reads `model:off`, and the first ivy-tools call that needs the model starts its build, then waits for it or is asked to retry. When either name says off, the launchers export `IVY_LSP_PREWARM_MODEL=0` to every server: the language server, whose sidecar reads it, the MCP tool server and Serena's engine child; on, they export nothing, so an inherited variable, then `.ivy-lsp.yaml`, decides. A change applies at each server's next start |
+| `enable_prewarm_graph` | `IVY_LSP_PREWARM_GRAPH` | on | Graph pre-warm: the MCP tool server builds its requirement graph in the background at start. Off, the engine logs `[INDEX-GRAPH-SKIPPED]`, and the first ivy-tools call that needs the graph starts its build. Only the MCP server pre-warms a graph; the launchers export `IVY_LSP_PREWARM_GRAPH=0` to every server when either name says off, and the language server has no graph to skip. With both stages off the MCP server logs `[MCP-PREWARM-SKIPPED]`. A change applies at the next server start |
 
 ### Runtime-set (populated by SessionStart hooks)
 
@@ -284,9 +324,68 @@ Set these in your shell environment before starting Claude Code if you need to o
 | `CLAUDE_ENV_FILE` | Path the harness reads after each hook run to propagate exported env vars to later tool calls |
 | `CLAUDE_SESSION_ID` / `CLAUDE_CODE_SESSION_ID` | Claude Code's own session identifiers, lines 3 and 4 of the one written order every resolver follows (journal map ticket 11, landed by 19): the hook payload's `session_id`, then `IVY_SESSION_ID`, then these two, then the bootstrap hint `/tmp/ivy-session-<hash of the resolved workspace root>.id`, else unresolved — never the string `unknown` as an id. The order is written once, in `hook_utils.session.resolve_session_id_with_source`'s docstring; the engine's `get_session_id` mirrors it and both launchers delegate to it (`tests/test_session_id_order_parity.py`) |
 
+## Directory Structure
+
+The plugin repository, from its root:
+
+```
+panther-ivy-plugin/
+├── .claude-plugin/
+│   └── marketplace.json     # Marketplace metadata
+├── CONTEXT.md               # The glossary
+├── docs/
+│   └── adr/                 # Decision records
+├── plugins/
+│   └── panther-ivy-plugin/
+│       ├── .claude-plugin/
+│       │   └── plugin.json  # Plugin manifest (name, version, plugin options)
+│       ├── .mcp.json        # ivy-tools MCP server configuration
+│       ├── .lsp.json        # Native Ivy LSP configuration
+│       ├── agents/          # 10 agents: 7 specialist (ivy-*) + 3 critic (g-*)
+│       │   ├── ivy-builder-agent.md, ivy-experimenter-agent.md, ivy-meta-agent.md
+│       │   ├── ivy-refiner-agent.md, ivy-reviewer-agent.md, ivy-triage-agent.md
+│       │   ├── ivy-readback-auditor.md   # blind read-back; not a gate critic
+│       │   └── g-plan-critic.md, g-fidelity-critic.md, g-knowledge-critic.md
+│       ├── commands/        # 6 shortcut commands
+│       │   ├── README.md
+│       │   ├── nct-health.md, nct-iut-test.md
+│       │   ├── set-workspace.md, clear-workspace.md
+│       │   └── injections.md, hook-outcomes.md
+│       ├── docs/
+│       │   └── user-guide.md   # The user guide
+│       ├── evals/           # Routing and optimisation harnesses
+│       ├── hooks/
+│       │   ├── hooks.json   # 73 commands / 48 matchers across 13 events
+│       │   └── scripts/     # Hook implementations (Python) and their shared library
+│       ├── output-styles/   # The Ivy Guided output style
+│       ├── skills/          # 15 skills: 1 orchestrator + 6 ops + 8 knowledge
+│       │   ├── README.md
+│       │   ├── ivy/                     # ORCHESTRATOR — session entry, warm resume, intent routing, gate-critic dispatch
+│       │   ├── scaffold-ops/            # OPS — protocol model construction (NCT/NACT/NSCT scaffolding)
+│       │   ├── refine-ops/              # OPS — Ivy spec verification (compile -> verify -> diagnose -> fix loop)
+│       │   ├── experiment-ops/          # OPS — IUT execution + 9-step trace analysis
+│       │   ├── review-ops/              # OPS — RFC coverage audit, quality scoring, traceability
+│       │   ├── triage-ops/              # OPS — MCP/LSP/Serena health repair (9-step runbook)
+│       │   ├── meta-self-mod-ops/       # OPS — plugin source modifications (skills, agents, hooks, rules)
+│       │   ├── methodology/             # KNOWLEDGE — NCT / NACT / NSCT methodology reference
+│       │   ├── specification-patterns/  # KNOWLEDGE — the layer template + scaffolding patterns
+│       │   ├── propagation-patterns/    # KNOWLEDGE — type-change impact analysis + Ivy-to-C++ encoding
+│       │   ├── ivy-syntax/              # KNOWLEDGE — Ivy 1.7 syntax + module system + RFC annotation
+│       │   ├── ivy-toolkit/             # KNOWLEDGE — the MCP tool catalog + Serena semantic tools
+│       │   ├── verification-failures/   # KNOWLEDGE — verifier-pattern catalog + counterexample interpretation
+│       │   ├── apt-attack-patterns/     # KNOWLEDGE — NACT 6-stage attack lifecycle + around-block monitors
+│       │   └── reference-drift/         # KNOWLEDGE — cross-reference audit (Skill/Agent calls, _KNOWN_* sets)
+│       ├── styles/          # Workflow overlays and session-summary templates
+│       ├── scripts/         # Server launchers, the status bar, inventory and maintenance scripts
+│       ├── tests/           # Plugin test suite
+│       ├── CHANGELOG.md
+│       └── README.md        # This file
+└── README.md                # The repository's landing page
+```
+
 ## Quick Reference
 
-**Orchestrator**: `skills/ivy/SKILL.md` — single entry point; routes to specialist agents.
+**Orchestrator**: `skills/ivy/SKILL.md` — routes every request made in prose or as `/ivy` to a specialist agent.
 **Specialist agents**: ivy-builder-agent, ivy-refiner-agent, ivy-experimenter-agent, ivy-reviewer-agent, ivy-triage-agent, ivy-meta-agent.
 **Gate-critic agents**: g-plan-critic, g-fidelity-critic, g-knowledge-critic.
 **Shortcuts**: /nct-iut-test, /nct-health, /set-workspace, /clear-workspace.

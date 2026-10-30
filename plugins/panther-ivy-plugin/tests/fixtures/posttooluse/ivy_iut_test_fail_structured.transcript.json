@@ -9,7 +9,49 @@
     "config_path": "experiment-config/protocols/bgp/experiment_config_bgp_update_only.yaml",
     "timeout": 330
   },
-  "tool_response": "{\"verdict\": \"fail\", \"test_name\": \"bgp_speaker_test_update\", \"iut_name\": \"frr_bgp\", \"protocol\": \"bgp\", \"test_stdout\": \"ivy_tester: 3 events sent\\n\", \"test_stderr\": \"\", \"iut_logs\": \"\", \"duration_seconds\": 235.99, \"output_dir\": \"\", \"experiment_summary\": null, \"error\": null, \"outcome\": {\"contract_version\": \"1.0.0\", \"tool\": \"ivy_iut_test\", \"status\": \"FAIL\", \"reason\": \"check_failed\", \"detail\": \"bgp_speaker_test_update failed against frr_bgp\", \"evidence\": {\"kind\": \"checks\", \"evaluated\": 1, \"discharged\": 0, \"refuted\": 1, \"skipped\": 0, \"subjects\": [\"bgp_speaker_test_update\"], \"unevaluated\": [], \"witness\": {\"granularity\": \"test_run\", \"output_dir\": \"\", \"experiment_summary\": {}}}, \"partial\": false}}",
-  "_provenance": "the envelope of a recorded ivy_iut_test PostToolUse payload, with the result dict's outcome taken from the engine's FAIL branch",
-  "_provenance_note": "No failed ivy_iut_test payload had been recorded when this seed was written. The envelope (tool_name, tool_input) and the outcome block's shape are those of a recorded passing run, whose tool_response the observability record had cut at 4096 bytes while it kept the outcome block whole. The outcome is what ivy_lsp/mcp/tools/iut_testing.py::_verdict_outcome builds for verdict 'fail': status FAIL, reason check_failed, detail '<test> failed against <iut>', evidence 'checks' with one run refuted, witness granularity 'test_run'. The result dict carries the handler's keys in its order; error is null because the handler fills it only for the error and timeout verdicts. test_stdout, test_stderr and iut_logs are short stand-ins for the run's captured logs. The response is the bare JSON string the runtime hands a hook."
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "**Outcome**: FAIL\n**Reason**: check_failed\n**Detail**: bgp_speaker_test_update failed against frr_bgp\n**Evidence**: checks, 1 evaluated, 0 discharged, 1 refuted, 0 skipped\n**Subjects**: `bgp_speaker_test_update`\n**Contract**: 1.0.0\n**Duration**: 235.99s\n**Protocol**: bgp\n**Test**: bgp_speaker_test_update\n**IUT**: frr_bgp\n**Verdict**: fail\n\n## IUT Test: fail\n\n### Test output (tail)\n```\nivy_tester: 3 events sent\n\n```"
+    }
+  ],
+  "_provenance": "ivy-lsp _format_result, 2026-10-29",
+  "_provenance_note": "tool_response is the reply the engine renders for _result, a text-block list as Claude Code delivers it to a hook since the engine sends no structuredContent on stdio. _result is the wire dict this fixture captured (the envelope of a recorded ivy_iut_test PostToolUse payload, with the result dict's outcome taken from the engine's FAIL branch); an outcome it lacked was computed by the engine's own function for this tool. Regenerate it by rendering _result with ivy-lsp's _format_result; never edit the reply by hand.",
+  "_result": {
+    "verdict": "fail",
+    "test_name": "bgp_speaker_test_update",
+    "iut_name": "frr_bgp",
+    "protocol": "bgp",
+    "test_stdout": "ivy_tester: 3 events sent\n",
+    "test_stderr": "",
+    "iut_logs": "",
+    "duration_seconds": 235.99,
+    "output_dir": "",
+    "experiment_summary": null,
+    "error": null,
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_iut_test",
+      "status": "FAIL",
+      "reason": "check_failed",
+      "detail": "bgp_speaker_test_update failed against frr_bgp",
+      "evidence": {
+        "kind": "checks",
+        "evaluated": 1,
+        "discharged": 0,
+        "refuted": 1,
+        "skipped": 0,
+        "subjects": [
+          "bgp_speaker_test_update"
+        ],
+        "unevaluated": [],
+        "witness": {
+          "granularity": "test_run",
+          "output_dir": "",
+          "experiment_summary": {}
+        }
+      },
+      "partial": false
+    }
+  }
 }

@@ -46,7 +46,7 @@ def _ts(offset_seconds: int = 0) -> str:
 
 @pytest.fixture
 def journal_with_candidates() -> list[dict]:
-    """Journal with fix_attempt, decision, error, and unsound gate_verdict entries."""
+    """Journal with fix_attempt, candidate_learning, error, and unsound gate_verdict entries."""
     return [
         {"ts": _ts(0), "type": "session_start", "payload": {}},
         {
@@ -61,8 +61,12 @@ def journal_with_candidates() -> list[dict]:
         },
         {
             "ts": _ts(20),
-            "type": "decision",
-            "payload": {"summary": "Use timestamps for correlation", "context": "F-C1"},
+            "type": "progress",
+            "payload": {
+                "kind": "candidate_learning",
+                "summary": "Use timestamps for correlation",
+                "context": "F-C1",
+            },
         },
         {
             "ts": _ts(30),
@@ -85,8 +89,12 @@ def test_extract_candidates_returns_four_kinds(kc, journal_with_candidates):
     cands = kc.extract_candidates(
         journal_with_candidates, since_ts=_ts(0), until_ts=_ts(50)
     )
-    kinds = {c["source_event_type"] for c in cands}
-    assert kinds == {"progress", "decision", "error", "gate_verdict"}
+    assert [c["summary"] for c in cands] == [
+        "Catch deser_err",
+        "Use timestamps for correlation",
+        "stale_pid",
+        "g4 unsound: #321",
+    ]
 
 
 def test_extract_candidates_skips_sound_gate_verdict(kc, journal_with_candidates):
@@ -124,7 +132,7 @@ def _classification(ts: str) -> dict:
     """The row the loop appends when it shows a prose turn its typed twin."""
     return {
         "ts": ts,
-        "type": "decision",
+        "type": "progress",
         "payload": {
             "kind": "classification",
             "summary": "prose → /ivy refine bgp",
@@ -146,17 +154,36 @@ def test_a_classification_row_is_never_a_candidate(kc):
     assert kc.extract_candidates(journal, since_ts=_ts(0), until_ts=_ts(50)) == []
 
 
-def test_a_decision_of_another_kind_is_still_a_candidate(kc):
-    """Only the classification kind is left out, not every decision that carries one."""
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"summary": "kept the tcp framing", "determination_id": "d-0123456789ab"},
+        {"summary": "kept the tcp framing", "context": "a free note"},
+    ],
+    ids=["pointer", "free-note"],
+)
+def test_a_decision_row_is_never_a_candidate(kc, payload):
+    """A `decision` row points at a determination; its gist is not a learning.
+
+    A row written as a free note before the pointer existed is not read
+    either: what a phase taught is a `candidate_learning` progress row.
+    """
+    journal = [{"ts": _ts(10), "type": "decision", "payload": payload}]
+    assert kc.extract_candidates(journal, since_ts=_ts(0), until_ts=_ts(50)) == []
+
+
+def test_only_the_candidate_learning_kind_of_progress_is_read_as_a_learning(kc):
+    """A progress row of another kind (an escalation, a work note) is not a candidate."""
     journal = [
         {
             "ts": _ts(10),
-            "type": "decision",
-            "payload": {"kind": "scope", "summary": "kept the tcp framing", "context": "c"},
-        },
+            "type": "progress",
+            "payload": {"kind": kind, "summary": kind, "context": "c"},
+        }
+        for kind in ("candidate_learning", "escalation", "work_note")
     ]
     cands = kc.extract_candidates(journal, since_ts=_ts(0), until_ts=_ts(50))
-    assert [c["summary"] for c in cands] == ["kept the tcp framing"]
+    assert [c["summary"] for c in cands] == ["candidate_learning"]
 
 
 def test_extract_candidates_includes_summary_and_evidence(kc, journal_with_candidates):
@@ -172,8 +199,7 @@ def test_extract_candidates_respects_window(kc, journal_with_candidates):
     cands = kc.extract_candidates(
         journal_with_candidates, since_ts=_ts(15), until_ts=_ts(35)
     )
-    types = {c["source_event_type"] for c in cands}
-    assert types == {"decision", "error"}
+    assert [c["summary"] for c in cands] == ["Use timestamps for correlation", "stale_pid"]
 
 
 # ------------------------------------------- the window compares instants, not strings
@@ -184,13 +210,18 @@ def test_extract_candidates_respects_window(kc, journal_with_candidates):
 # string order gets wrong. It reuses `owed_gates._parse`, which accepts `Z`.
 
 
-def _decision(ts: str, summary: str = "d") -> dict:
-    return {"ts": ts, "type": "decision", "payload": {"summary": summary}}
+def _learning(ts: str, summary: str = "d") -> dict:
+    """A candidate learning at `ts`; the window tests need one row G6 reads."""
+    return {
+        "ts": ts,
+        "type": "progress",
+        "payload": {"kind": "candidate_learning", "summary": summary},
+    }
 
 
 def test_the_lower_bound_is_an_instant(kc):
     """`.123400+00:00` is after `.123Z`, though it sorts before it as a string."""
-    journal = [_decision("2026-05-05T12:00:00.123400+00:00")]
+    journal = [_learning("2026-05-05T12:00:00.123400+00:00")]
     cands = kc.extract_candidates(
         journal, since_ts="2026-05-05T12:00:00.123Z", until_ts="2026-05-05T12:01:00Z"
     )
@@ -199,7 +230,7 @@ def test_the_lower_bound_is_an_instant(kc):
 
 def test_the_upper_bound_is_an_instant(kc):
     """`12:00:00.250+00:00` is after `12:00:00Z`, though it sorts before it as a string."""
-    journal = [_decision("2026-05-05T12:00:00.250+00:00")]
+    journal = [_learning("2026-05-05T12:00:00.250+00:00")]
     cands = kc.extract_candidates(
         journal, since_ts="2026-05-05T11:59:00Z", until_ts="2026-05-05T12:00:00Z"
     )
@@ -208,7 +239,7 @@ def test_the_upper_bound_is_an_instant(kc):
 
 def test_another_offset_is_the_same_instant(kc):
     """`14:00+02:00` is `12:00Z`, inside a window the string `14:...` is not."""
-    journal = [_decision("2026-05-05T14:00:00+02:00")]
+    journal = [_learning("2026-05-05T14:00:00+02:00")]
     cands = kc.extract_candidates(
         journal, since_ts="2026-05-05T11:59:00+00:00", until_ts="2026-05-05T12:01:00+00:00"
     )
@@ -217,9 +248,8 @@ def test_another_offset_is_the_same_instant(kc):
 
 def test_an_empty_since_is_the_window_start(kc, journal_with_candidates):
     cands = kc.extract_candidates(journal_with_candidates, since_ts="", until_ts=_ts(50))
-    assert {c["source_event_type"] for c in cands} == {
-        "progress", "decision", "error", "gate_verdict",
-    }
+    assert len(cands) == 4
+    assert {c["source_event_type"] for c in cands} == {"progress", "error", "gate_verdict"}
 
 
 @pytest.mark.parametrize(
@@ -229,12 +259,12 @@ def test_an_empty_since_is_the_window_start(kc, journal_with_candidates):
 )
 def test_a_bound_that_is_not_a_timestamp_places_nothing(kc, since_ts, until_ts):
     """Nothing can be placed in a window whose bound is not an instant."""
-    journal = [_decision("2026-05-05T12:00:00+00:00")]
+    journal = [_learning("2026-05-05T12:00:00+00:00")]
     assert kc.extract_candidates(journal, since_ts=since_ts, until_ts=until_ts) == []
 
 
 def test_a_row_whose_ts_is_not_a_timestamp_is_skipped(kc):
-    journal = [_decision("", "no ts"), _decision("2026-05-05T12:00:00Z", "stamped")]
+    journal = [_learning("", "no ts"), _learning("2026-05-05T12:00:00Z", "stamped")]
     cands = kc.extract_candidates(journal, since_ts="", until_ts="2026-05-05T12:01:00Z")
     assert [c["summary"] for c in cands] == ["stamped"]
 
@@ -257,13 +287,13 @@ def test_compute_candidate_id_is_deterministic(kc):
 
 def test_compute_candidate_id_collapses_whitespace_and_case(kc):
     cand_a = {
-        "source_event_type": "decision",
+        "source_event_type": "progress",
         "source_event_ts": _ts(0),
         "summary": "Use Timestamps",
         "evidence_paths": [],
     }
     cand_b = {
-        "source_event_type": "decision",
+        "source_event_type": "progress",
         "source_event_ts": _ts(99),
         "summary": "use   timestamps",
         "evidence_paths": [],
@@ -321,7 +351,7 @@ def test_apply_dedup_drops_already_captured_candidates(kc):
 def test_apply_dedup_returns_input_unchanged_when_no_prior_captures(kc):
     cands = [
         {
-            "source_event_type": "decision",
+            "source_event_type": "progress",
             "source_event_ts": _ts(0),
             "summary": "z",
             "evidence_paths": [],

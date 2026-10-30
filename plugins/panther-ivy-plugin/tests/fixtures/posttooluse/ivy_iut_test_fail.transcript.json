@@ -1,5 +1,5 @@
 {
-  "session_id": "135acf24-0000-0000-0000-000000000000",
+  "session_id": "00000000-0000-4000-8000-000000000003",
   "hook_event_name": "PostToolUse",
   "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_iut_test",
   "tool_input": {
@@ -9,9 +9,52 @@
   "tool_response": [
     {
       "type": "text",
-      "text": "```json\n{\n  \"verdict\": \"fail\",\n  \"test_name\": \"bgp_server_test_session\",\n  \"iut_name\": \"frr_bgp\",\n  \"protocol\": \"bgp\",\n  \"test_stdout\": \"ivy_tester: 3 events sent\\n\",\n  \"test_stderr\": \"\",\n  \"iut_logs\": \"bgpd: NOTIFICATION sent\\n\",\n  \"duration_seconds\": 12.5,\n  \"output_dir\": \"outputs/ivy-iut-run-001\",\n  \"experiment_summary\": {\n    \"test_passed\": false,\n    \"iut_crashed\": false\n  },\n  \"error\": null\n}\n```"
+      "text": "**Outcome**: FAIL\n**Reason**: check_failed\n**Detail**: bgp_server_test_session failed against frr_bgp\n**Evidence**: checks, 1 evaluated, 0 discharged, 1 refuted, 0 skipped\n**Subjects**: `bgp_server_test_session`\n**Contract**: 1.0.0\n**Duration**: 12.50s\n**Protocol**: bgp\n**Test**: bgp_server_test_session\n**IUT**: frr_bgp\n**Verdict**: fail\n**Output dir**: outputs/ivy-iut-run-001\n**Experiment summary**: `outputs/ivy-iut-run-001/experiment_summary.json`\n\n## IUT Test: fail\n\n### Experiment summary\n**test_passed**: False\n**iut_crashed**: False\n\n### Test output (tail)\n```\nivy_tester: 3 events sent\n\n```\n\n### IUT logs (tail)\n```\nbgpd: NOTIFICATION sent\n\n```"
     }
   ],
-  "_provenance": "ivy-lsp _format_generic, 2026-09-04",
-  "_provenance_note": "Produced by running ivy-lsp's real _format_generic on an ivy_iut_test result dict whose keys are the ones ivy_lsp/mcp/tools/iut_testing.py:372-383 actually returns. It is the formatter's output, NOT an observed wire capture. ivy_iut_test has no entry in _FORMATTERS and its result carries no 'success' key, so format_tool_result falls through to _format_generic and the JSON fence is the only path back to a dict. The log blobs (test_stdout / test_stderr / iut_logs) are trimmed here; a real run caps them at 5000 / 2000 / 3000 chars against a max_result_chars default of 8000, so a real fence is frequently truncated -- which is the case tests/test_gate_hooks.py pins separately."
+  "_provenance": "ivy-lsp _format_result, 2026-10-29",
+  "_provenance_note": "tool_response is the reply the engine renders for _result, a text-block list as Claude Code delivers it to a hook since the engine sends no structuredContent on stdio. _result is a result dict reconstructed field by field from the rendered markdown this fixture held before (ivy-lsp _format_generic, 2026-09-04); an outcome it lacked was computed by the engine's own function for this tool. Regenerate it by rendering _result with ivy-lsp's _format_result; never edit the reply by hand.",
+  "_result": {
+    "verdict": "fail",
+    "test_name": "bgp_server_test_session",
+    "iut_name": "frr_bgp",
+    "protocol": "bgp",
+    "test_stdout": "ivy_tester: 3 events sent\n",
+    "test_stderr": "",
+    "iut_logs": "bgpd: NOTIFICATION sent\n",
+    "duration_seconds": 12.5,
+    "output_dir": "outputs/ivy-iut-run-001",
+    "experiment_summary": {
+      "test_passed": false,
+      "iut_crashed": false
+    },
+    "error": null,
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_iut_test",
+      "status": "FAIL",
+      "reason": "check_failed",
+      "detail": "bgp_server_test_session failed against frr_bgp",
+      "evidence": {
+        "kind": "checks",
+        "evaluated": 1,
+        "discharged": 0,
+        "refuted": 1,
+        "skipped": 0,
+        "subjects": [
+          "bgp_server_test_session"
+        ],
+        "unevaluated": [],
+        "witness": {
+          "granularity": "test_run",
+          "output_dir": "outputs/ivy-iut-run-001",
+          "experiment_summary": {
+            "test_passed": false,
+            "iut_crashed": false
+          }
+        }
+      },
+      "partial": false
+    }
+  }
 }

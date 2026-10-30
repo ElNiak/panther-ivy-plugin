@@ -21,6 +21,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -29,6 +30,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests import _parity
 from tests._selection import write_selection
 
 pytestmark = pytest.mark.unit
@@ -37,6 +39,11 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 INDEXING_READY = PLUGIN_ROOT / "hooks" / "scripts" / "mcp" / "indexing-ready.py"
 INDEXING_WAIT = PLUGIN_ROOT / "hooks" / "scripts" / "mcp" / "indexing-wait.py"
 
+if str(PLUGIN_ROOT / "hooks" / "scripts") not in sys.path:
+    sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
+
+from lib.freshness import INDEX_FORMAT_VERSION  # noqa: E402
+
 #: The session every hook run below is. Since Statusline Repair ticket 20 both hooks read only the
 #: payload session's evidence -- its logs under ``$IVY_OBSERVABILITY_DIR/sessions/<sid>/`` and its
 #: ``mcp-<wshash>-<sid>-<pid>.pid`` files -- which ``conftest.py``'s ``server_evidence_seeds`` writes.
@@ -44,9 +51,9 @@ SID = "mcp-indexing-test"
 
 
 def _load_indexing_wait_module():
-    """Import indexing-wait.py fresh so ``_MAX_WAIT_S`` and ``_START`` -- its two
-    import-time values -- reflect the test. Its log and PID paths are resolved at
-    call time by ``lib/server_evidence.py`` since ticket 21.
+    """Import indexing-wait.py fresh, so the start it reads as it loads is this test's.
+
+    Its log and PID paths are resolved at call time by ``lib/server_evidence.py``.
     """
     spec = importlib.util.spec_from_file_location("b4_indexing_wait", INDEXING_WAIT)
     assert spec and spec.loader
@@ -68,13 +75,20 @@ def _base_env(tmp_path: Path) -> dict[str, str]:
     return env
 
 
-def _seed_workspace_with_offline_index(cwd: Path, *, manifest: str | None = None) -> Path:
+def _seed_workspace_with_offline_index(
+    cwd: Path,
+    *,
+    manifest: str | None = None,
+    stored_format: int = INDEX_FORMAT_VERSION,
+) -> Path:
     """Seed a workspace whose bgp protocol carries an offline index.
 
     The manifest describes a real file by default, because ticket 11 R4 made signal 2 grade
     the index rather than merely notice it: an empty ``{}`` manifest -- what this helper wrote
     until then -- now reads as ``absent`` and does not certify readiness. Pass ``manifest`` to
-    seed a degenerate one on purpose.
+    seed a degenerate one on purpose. The default manifest records ``stored_format``, the
+    engine's format unless a test asks for another: an index in any other format reads
+    ``stale_major``, since the engine will not load it.
     """
     workspace_root = (
         cwd / "panther" / "plugins" / "services" / "testers" / "panther_ivy"
@@ -93,6 +107,7 @@ def _seed_workspace_with_offline_index(cwd: Path, *, manifest: str | None = None
     (index_dir / "manifest.json").write_text(
         json.dumps(
             {
+                "version": stored_format,
                 "files": {
                     "bgp_connection.ivy": {
                         "mtime": stat.st_mtime,
@@ -180,6 +195,7 @@ OPTION = "CLAUDE_PLUGIN_OPTION_STARTUP_WAIT_SECONDS"
 OPTION_LABEL = "the plugin option startup_wait_seconds"
 
 
+@pytest.mark.usefixtures("pinned_workspace_root")
 class TestTheWaitBudget:
     """The startup wait's budget: the variable, then the plugin option, then 10 s.
 
@@ -188,62 +204,114 @@ class TestTheWaitBudget:
     traceback the runtime discards. The variable may lengthen the wait up to 25 s, which keeps the
     hook 5 s under its 30 s registration with the LSP's wait charged inside the budget; the option
     can only shorten it. A value not used as written is warned about at every start.
+
+    Each case starts a resume with no server of this session's, whose grace is the whole budget, so
+    the time the hook waited is the budget it used.
     """
 
-    def _budget(self, environ: dict[str, str]):
-        return _load_indexing_wait_module()._wait_budget(environ)
+    def _budget(self, monkeypatch, capsys, environ: dict[str, str]) -> tuple[float, str, str]:
+        """Run under ``environ``: how long the hook waited, its user line, and the model's text.
 
-    def test_the_default_is_10_and_says_nothing(self):
+        The user line is the one emitted, so the warnings that lead it are on it.
+        """
+        for name in (VARIABLE, OPTION):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in environ.items():
+            monkeypatch.setenv(name, value)
+        clock = _FakeClock()
+        out = _run_the_wait(
+            monkeypatch, capsys, clock, payload={"source": "resume", "session_id": SID}
+        )
+        context = out["hookSpecificOutput"]["additionalContext"]
+        return clock.elapsed, out["rawSystemMessage"], context
+
+    @staticmethod
+    def _used(seconds: str, name: str, reason: str) -> str:
+        """What the model is told when a value was not used as written."""
+        return f"[ivy-indexing] The startup wait used {seconds} s ({name}), not the value set: {reason}."
+
+    def test_the_default_is_10_and_says_nothing(self, monkeypatch, capsys):
         """Most starts end on the deadline because the semantic model takes minutes to build."""
-        assert tuple(self._budget({})) == (10, "", [])
+        waited, line, context = self._budget(monkeypatch, capsys, {})
 
-    def test_a_blank_value_is_unset(self):
-        assert tuple(self._budget({VARIABLE: "  ", OPTION: ""})) == (10, "", [])
+        assert waited == 10
+        assert "appeared within 10s" in line, line
+        assert "[ivy-indexing] " + OPTION_LABEL not in line and VARIABLE not in line, line
+        assert "The startup wait used" not in context, context
 
-    def test_the_option_shortens_the_wait_and_may_be_fractional(self):
-        assert tuple(self._budget({OPTION: "7.5"})) == (7.5, OPTION_LABEL, [])
+    def test_a_blank_value_is_unset(self, monkeypatch, capsys):
+        waited, line, context = self._budget(monkeypatch, capsys, {VARIABLE: "  ", OPTION: ""})
 
-    def test_zero_is_a_value_that_switches_the_wait_off(self):
-        assert tuple(self._budget({OPTION: "0"})) == (0, OPTION_LABEL, [])
-        assert tuple(self._budget({VARIABLE: "0", OPTION: "4"})) == (0, VARIABLE, [])
+        assert waited == 10
+        assert "is not a wait" not in line, line
+        assert "The startup wait used" not in context, context
 
-    def test_the_option_cannot_lengthen_the_wait(self):
-        assert tuple(self._budget({OPTION: "15"})) == (
-            10,
-            OPTION_LABEL,
-            [f"[ivy-indexing] {OPTION_LABEL}=15 is above 10: the wait is 10 s"],
-        )
+    def test_the_option_shortens_the_wait_and_may_be_fractional(self, monkeypatch, capsys):
+        waited, line, context = self._budget(monkeypatch, capsys, {OPTION: "7.5"})
 
-    def test_the_variable_decides_first_and_may_exceed_10(self):
-        assert tuple(self._budget({VARIABLE: "20", OPTION: "3"})) == (20, VARIABLE, [])
+        assert waited == 7.5
+        assert "appeared within 7.5s" in line, line
+        assert "The startup wait used" not in context, context
 
-    def test_the_variable_is_clamped_to_25(self):
-        assert tuple(self._budget({VARIABLE: "100"})) == (
-            25,
-            VARIABLE,
-            [f"[ivy-indexing] {VARIABLE}=100 is above 25: the wait is 25 s"],
-        )
+    def test_zero_is_a_value_that_switches_the_wait_off(self, monkeypatch, capsys):
+        waited, line, _ = self._budget(monkeypatch, capsys, {OPTION: "0"})
 
-    def test_a_non_number_is_no_opinion_and_is_said(self):
-        assert tuple(self._budget({OPTION: "abc"})) == (
-            10,
-            "",
-            [f"[ivy-indexing] {OPTION_LABEL}='abc' is not a wait: using the default, 10 s"],
-        )
+        assert waited == 0
+        assert f"[ivy-indexing] wait off by {OPTION_LABEL}=0: one look" in line, line
 
-    def test_a_negative_is_no_opinion_and_the_next_name_decides(self):
-        assert tuple(self._budget({VARIABLE: "-3", OPTION: "4"})) == (
-            4,
-            OPTION_LABEL,
-            [f"[ivy-indexing] {VARIABLE}=-3 is not a wait: using the stored option, 4 s"],
-        )
+        waited, line, _ = self._budget(monkeypatch, capsys, {VARIABLE: "0", OPTION: "4"})
 
-    def test_the_hook_reads_no_budget_at_import(self, monkeypatch):
-        """An unparsable value must not reach a cast outside the crash guard."""
-        monkeypatch.setenv(OPTION, "7.5")
-        monkeypatch.setenv(VARIABLE, "ten")
-        mod = _load_indexing_wait_module()
-        assert not hasattr(mod, "_MAX_WAIT_S")
+        assert waited == 0
+        assert f"[ivy-indexing] wait off by {VARIABLE}=0: one look" in line, line
+
+    def test_the_option_cannot_lengthen_the_wait(self, monkeypatch, capsys):
+        waited, line, context = self._budget(monkeypatch, capsys, {OPTION: "15"})
+
+        said = f"{OPTION_LABEL}=15 is above 10: the wait is 10 s"
+        assert waited == 10
+        assert line.startswith("WARN: ") and f"[ivy-indexing] {said}" in line, line
+        assert self._used("10", OPTION_LABEL, said) in context, context
+
+    def test_the_variable_decides_first_and_may_exceed_10(self, monkeypatch, capsys):
+        waited, line, context = self._budget(monkeypatch, capsys, {VARIABLE: "20", OPTION: "3"})
+
+        assert waited == 20
+        assert "appeared within 20s" in line, line
+        assert "The startup wait used" not in context, context
+
+    def test_the_variable_is_clamped_to_25(self, monkeypatch, capsys):
+        waited, line, context = self._budget(monkeypatch, capsys, {VARIABLE: "100"})
+
+        said = f"{VARIABLE}=100 is above 25: the wait is 25 s"
+        assert waited == 25
+        assert line.startswith("WARN: ") and f"[ivy-indexing] {said}" in line, line
+        assert self._used("25", VARIABLE, said) in context, context
+
+    def test_a_non_number_is_no_opinion_and_is_said(self, monkeypatch, capsys):
+        waited, line, context = self._budget(monkeypatch, capsys, {OPTION: "abc"})
+
+        said = f"{OPTION_LABEL}='abc' is not a wait: using the default, 10 s"
+        assert waited == 10
+        assert line.startswith("WARN: ") and f"[ivy-indexing] {said}" in line, line
+        assert self._used("10", "the default", said) in context, context
+
+    def test_a_negative_is_no_opinion_and_the_next_name_decides(self, monkeypatch, capsys):
+        waited, line, context = self._budget(monkeypatch, capsys, {VARIABLE: "-3", OPTION: "4"})
+
+        said = f"{VARIABLE}=-3 is not a wait: using the stored option, 4 s"
+        assert waited == 4
+        assert line.startswith("WARN: ") and f"[ivy-indexing] {said}" in line, line
+        assert self._used("4", OPTION_LABEL, said) in context, context
+
+    def test_the_hook_loads_under_an_unparsable_budget(self, monkeypatch, capsys):
+        """An unparsable value must not reach a cast outside the crash guard: the budget is read
+        when the wait begins, so loading the hook never casts it, and the start says what it made
+        of the value.
+        """
+        waited, line, _ = self._budget(monkeypatch, capsys, {OPTION: "7.5", VARIABLE: "ten"})
+
+        assert waited == 7.5
+        assert f"[ivy-indexing] {VARIABLE}='ten' is not a wait: using the stored option" in line
 
 
 # Where a session's PID files are read (its Session folder) is ``lib/server_evidence.py``'s, and
@@ -259,42 +327,9 @@ class TestTheWaitBudget:
 # previous session's MCP died -- the exact case the wait exists for -- the
 # readiness check silently disabled itself.
 #
-# These tests drive `main()` in-process so the wait itself can be stubbed. Since
-# Statusline Repair ticket 20 the guard reads THIS session's log and PID files,
+# These tests drive `main()` in-process, its own waits on a clock that moves only when the hook
+# sleeps. Since Statusline Repair ticket 20 the guard reads THIS session's log and PID files,
 # so the payload names the session and the PID files carry its id.
-
-
-def _load_module_with_guard_reachable(monkeypatch):
-    """Import indexing-wait with the skip guard reachable and cheap to run.
-
-    The session's log directory is under this test's observability root and
-    starts empty, so the guard's first conjunct (no log) holds until a test
-    seeds one.
-    """
-    mod = _load_indexing_wait_module()
-    monkeypatch.setattr(mod, "read_stdin", lambda: {"source": "startup", "session_id": SID})
-    # Side effects irrelevant to the guard: the statusline cache lives under
-    # ~/.claude, and _workspace_info walks the real tree above cwd.
-    _stub_statusline_write(monkeypatch, mod)
-    monkeypatch.setattr(mod, "_workspace_info", lambda _hook_input: "")
-    return mod
-
-
-def _stub_statusline_write(monkeypatch, mod) -> None:
-    """Replace the hook's one statusline write with a no-op that reports as one.
-
-    The hook composes its line from the write's outcome (Statusline Repair
-    ticket 12), so the stub returns a real ``WriteOutcome`` rather than
-    ``None``; "no workspace root" is the outcome of a run whose write never
-    began.
-    """
-    from lib.statusline_cache import WriteOutcome
-
-    monkeypatch.setattr(
-        mod,
-        "_statusline_update_sections",
-        lambda *a, **k: WriteOutcome(path=None, written=False, reason="no workspace root"),
-    )
 
 
 def _emitted(capsys) -> dict:
@@ -303,22 +338,79 @@ def _emitted(capsys) -> dict:
     return json.loads(out)
 
 
-def _instant_clock(monkeypatch, mod) -> list[float]:
-    """Give the hook a clock that moves only when it sleeps; return the sleeps it made.
+class _FakeClock:
+    """A monotonic clock that moves only when the hook sleeps.
 
-    The startup grace (Statusline Repair ticket 27) polls up to 5 s for this session's server to
-    appear, so a run with nothing seeded would otherwise sleep for real.
+    It starts at ``START``, not at 0, so a deadline the hook counted from anything but its own
+    start would miss by ``START``. ``events`` maps an offset from the start to a callable run once
+    the clock reaches it, so a test can make this session's server appear at a chosen moment.
     """
-    now = [0.0]
-    slept: list[float] = []
 
-    def sleep(seconds: float) -> None:
-        slept.append(seconds)
-        now[0] += seconds
+    START = 1000.0
 
-    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
-    monkeypatch.setattr(mod, "_START", 0.0)
-    return slept
+    def __init__(self, events: dict | None = None) -> None:
+        self.t = self.START
+        self.slept: list[float] = []
+        self._events = sorted((events or {}).items())
+
+    @property
+    def elapsed(self) -> float:
+        """How far the clock has moved since it started."""
+        return self.t - self.START
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.t += seconds
+        while self._events and self._events[0][0] <= self.elapsed:
+            self._events.pop(0)[1]()
+
+
+def _load_indexing_wait_on(monkeypatch, clock: _FakeClock):
+    """Load the startup wait with ``clock`` as its clock, and return it.
+
+    The hook reads its start from ``time.monotonic()`` as it loads, so the standard library's clock
+    is ``clock`` for that load alone. The hook is loaded once on the real clock first: that puts
+    every library it imports in ``sys.modules``, so none of them binds the fake clock at its own
+    import and keeps it after this test.
+    """
+    _load_indexing_wait_module()
+    with monkeypatch.context() as patch:
+        patch.setattr(time, "monotonic", clock.now)
+        patch.setattr(time, "sleep", clock.sleep)
+        mod = _load_indexing_wait_module()
+    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=clock.now, sleep=clock.sleep))
+    return mod
+
+
+def _run_the_wait(
+    monkeypatch, capsys, clock: _FakeClock | None = None, *, payload: dict | None = None
+) -> dict:
+    """Run the startup wait's ``main()`` on ``clock``; return the envelope it emitted.
+
+    The payload is a startup of this test's session unless ``payload`` says otherwise. Liveness
+    is whatever the test set on the session module's ``pid_state``. The envelope's
+    ``systemMessage`` is the hook's own line: in-process the injection ledger cannot see the
+    payload and leads it with its ``WARN: … | ``, and a line with model context ends
+    `` -> model <size>``; both are taken off. ``rawSystemMessage`` keeps the line as emitted.
+    """
+    mod = _load_indexing_wait_on(monkeypatch, clock or _FakeClock())
+    stdin = payload if payload is not None else {"source": "startup", "session_id": SID}
+    monkeypatch.setattr(mod, "read_stdin", lambda: stdin)
+    mod.main()
+    envelope = _emitted(capsys)
+    message = envelope["rawSystemMessage"] = envelope["systemMessage"]
+    if message.startswith("WARN:") and " | " in message:
+        message = message.split(" | ", 1)[1]
+    envelope["systemMessage"] = re.sub(r" -> model .*$", "", message)
+    return envelope
+
+
+def _session_files() -> list[Path]:
+    """Every statusline session file under this test's observability root."""
+    return sorted(Path(os.environ["IVY_OBSERVABILITY_DIR"]).rglob("statusline-session.json"))
 
 
 @pytest.fixture
@@ -348,26 +440,20 @@ class TestSkipGuardConsultsPidFiles:
         needed.
         """
         server_evidence_seeds.pid(SID, os.getpid())
-        mod = _load_module_with_guard_reachable(monkeypatch)
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
 
-        polled: list[bool] = []
-        monkeypatch.setattr(
-            mod, "_wait_for_mcp_ready", lambda sid, **_: (polled.append(True), (True, ""))[1]
-        )
-        monkeypatch.setattr(mod, "_wait_for_lsp_indexed", lambda sid, **_: (False, ""))
+        message = _run_the_wait(monkeypatch, capsys)["systemMessage"]
 
-        mod.main()
-
-        assert polled == [True], "a live MCP pidfile must not be skipped over"
-        assert "skipped" not in _emitted(capsys)["systemMessage"]
+        # The readiness wait ran to its deadline: a live MCP pidfile is not skipped over.
+        assert message.startswith("[ivy-indexing] timed out after 10s"), message
+        assert "skipped" not in message
 
     def test_a_dead_pidfile_reports_the_dead_pid_instead_of_staying_mute(
         self, monkeypatch, capsys, server_evidence_seeds
     ):
         """The second state: fall through so the dead PID is *reported*.
 
-        `_wait_for_mcp_ready` runs for real here — with a dead pidfile it returns
+        The readiness wait runs for real here — with a dead pidfile it returns
         on its first iteration — because the point of not skipping is the
         diagnosis it produces.
 
@@ -375,26 +461,17 @@ class TestSkipGuardConsultsPidFiles:
         it this launch's (Statusline Repair ticket 35, plan-time ruling P1). Until 35 this case
         seeded it before ``main()``: that is a resumed id's leftover, which ticket 29 found
         reported as this launch's death whenever the wait read it before
-        ``cleanup/stale-pids.py`` unlinked it. The sleep only seeds, so this costs no
-        wall-clock.
+        ``cleanup/stale-pids.py`` unlinked it. The clock moves only when the hook sleeps, so this
+        costs no wall-clock.
         """
         dead_pid = 2**31 - 1  # out of range on every real platform; never alive
-        mod = _load_module_with_guard_reachable(monkeypatch)
-        monkeypatch.setattr(
-            mod,
-            "time",
-            SimpleNamespace(
-                monotonic=time.monotonic,
-                sleep=lambda s: server_evidence_seeds.pid(SID, dead_pid),
-            ),
-        )
+        clock = _FakeClock({1.0: lambda: server_evidence_seeds.pid(SID, dead_pid)})
         # Patched rather than asked of a real `ps`: under the sandbox `ps` is refused, which is
         # `unknown` -- and since ruling R-a an unknown liveness is not a death (test below).
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "dead")
 
-        mod.main()
+        out = _run_the_wait(monkeypatch, capsys, clock)
 
-        out = _emitted(capsys)
         assert "skipped" not in out["systemMessage"]
         context = out["hookSpecificOutput"]["additionalContext"]
         assert f"MCP server process died (PID={dead_pid})" in context
@@ -411,12 +488,10 @@ class TestSkipGuardConsultsPidFiles:
         """
         server_evidence_seeds.pid(SID, 4242)
         monkeypatch.setenv("IVY_LSP_INDEX_TIMEOUT", "1")
-        mod = _load_module_with_guard_reachable(monkeypatch)
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "unknown")
 
-        mod.main()
+        out = _run_the_wait(monkeypatch, capsys)
 
-        out = _emitted(capsys)
         assert "died" not in out["systemMessage"]
         assert "timed out" in out["systemMessage"]
         assert "process died" not in out["hookSpecificOutput"]["additionalContext"]
@@ -427,17 +502,24 @@ class TestSkipGuardConsultsPidFiles:
         """Accepted by the user on review (2026-09-23): the wait reports ``process died`` only when
         EVERY readable PID file is dead. It used to bail on the first dead file the glob met, even
         beside a live server -- a leftover PID file ended the wait for a server that was up.
+
+        Both files appear after the hook's first look, so both are this launch's: a dead file the
+        first look listed would be read past as a previous launch's, and prove nothing here.
         """
-        server_evidence_seeds.pid(SID, 1111)
-        server_evidence_seeds.pid(SID, 2222)
-        monkeypatch.setenv("IVY_LSP_INDEX_TIMEOUT", "1")
-        mod = _load_module_with_guard_reachable(monkeypatch)
+        monkeypatch.setenv("IVY_LSP_INDEX_TIMEOUT", "2")
         states = {1111: "dead", 2222: "alive"}
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: states[pid])
+        clock = _FakeClock(
+            {
+                1.0: lambda: (
+                    server_evidence_seeds.pid(SID, 1111),
+                    server_evidence_seeds.pid(SID, 2222),
+                )
+            }
+        )
 
-        mod.main()
+        out = _run_the_wait(monkeypatch, capsys, clock)
 
-        out = _emitted(capsys)
         assert "died" not in out["systemMessage"]
         assert "process died" not in out["hookSpecificOutput"]["additionalContext"]
 
@@ -451,22 +533,14 @@ class TestSkipGuardConsultsPidFiles:
         any Ivy workspace is no longer this case: the root gate skips it before the grace
         (``test_indexing_wait_final_verdict.py``).
         """
-        mod = _load_module_with_guard_reachable(monkeypatch)
-        slept = _instant_clock(monkeypatch, mod)
+        clock = _FakeClock()
 
-        polled: list[bool] = []
-        monkeypatch.setattr(
-            mod, "_wait_for_mcp_ready", lambda sid, **_: (polled.append(True), (True, ""))[1]
-        )
+        message = _run_the_wait(monkeypatch, capsys, clock)["systemMessage"]
 
-        mod.main()
-
-        assert polled == [], "nothing appeared; the poll must not start"
-        assert sum(slept) == 5, slept
-        assert (
-            "no server of this session's appeared within 5s"
-            in _emitted(capsys)["systemMessage"]
-        )
+        assert clock.elapsed == 5, clock.slept
+        assert "no server of this session's appeared within 5s" in message
+        # The poll never started, so no verdict was written.
+        assert _session_files() == [], "nothing appeared; the poll must not start"
 
     def test_a_peers_live_server_does_not_end_this_sessions_grace(
         self, monkeypatch, capsys, server_evidence_seeds
@@ -480,34 +554,24 @@ class TestSkipGuardConsultsPidFiles:
         server_evidence_seeds.log(
             "a-peer-session", os.getpid(), "[MCP-READY] x\n[INDEX-MODEL-READY] x\n"
         )
-        mod = _load_module_with_guard_reachable(monkeypatch)
-        _instant_clock(monkeypatch, mod)
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
 
-        mod.main()
+        message = _run_the_wait(monkeypatch, capsys)["systemMessage"]
 
-        assert "no server of this session's appeared within 5s" in (
-            _emitted(capsys)["systemMessage"]
-        )
+        assert "no server of this session's appeared within 5s" in message
 
     def test_a_payload_naming_no_session_is_not_judged(
         self, monkeypatch, capsys, server_evidence_seeds
     ):
         """No session, no server of its own: said on the hook's marker, nothing recorded."""
         server_evidence_seeds.pid(SID, os.getpid())
-        mod = _load_module_with_guard_reachable(monkeypatch)
-        monkeypatch.setattr(mod, "read_stdin", lambda: {"source": "startup"})
-        monkeypatch.setattr(
-            mod,
-            "_statusline_update_sections",
-            lambda *a, **k: pytest.fail("a sessionless run must not write the statusline"),
-        )
 
-        mod.main()
+        out = _run_the_wait(monkeypatch, capsys, payload={"source": "startup"})
 
-        assert _emitted(capsys)["systemMessage"].startswith(
+        assert out["systemMessage"].startswith(
             "[ivy-indexing] readiness not judged: the hook input names no session"
         )
+        assert _session_files() == [], "a sessionless run must not write the statusline"
 
 
 # ---------------------------------------------------------------------------
@@ -550,11 +614,6 @@ def _session_module():
 def _mcp(mod):
     """This session's MCP log evidence, read the way the hook's ``main`` reads it."""
     return mod.server_evidence.mcp_log(SID)
-
-
-def _nothing_listed(mod):
-    """A first look that listed nothing: every file a case seeds is this launch's (ticket 35)."""
-    return mod.server_evidence.McpFiles(frozenset(), frozenset())
 
 
 #: Real log lines, verbatim from ``ivy_lsp/mcp/server.py::McpServerState.prewarm``. Since
@@ -654,10 +713,17 @@ class TestAFailedPrewarmIsNotWarm:
         mod = _load_indexing_ready_module()
         assert mod._signal_model_warm(_mcp(mod)) is False
 
-    def test_indexing_wait_does_not_call_the_model_warm(self, arm_live_mcp_log):
-        arm_live_mcp_log(self._SEQUENCE)
-        mod = _load_indexing_wait_module()
-        assert mod._model_warm(_mcp(mod)) is False
+    @pytest.mark.usefixtures("pinned_workspace_root")
+    def test_indexing_wait_does_not_call_the_model_warm(
+        self, arm_live_mcp_log, monkeypatch, capsys
+    ):
+        """With the tools registered, the failed build does not end the wait, and it is said."""
+        arm_live_mcp_log("[MCP-READY]\n" + self._SEQUENCE)
+
+        out = _run_the_wait(monkeypatch, capsys)
+
+        assert out["systemMessage"].startswith("[ivy-indexing] timed out after 10s"), out
+        assert "PRE-WARM FAILED" in out["hookSpecificOutput"]["additionalContext"], out
 
     def test_indexing_wait_reports_the_failure(self, arm_live_mcp_log):
         arm_live_mcp_log(self._SEQUENCE)
@@ -679,25 +745,55 @@ class TestPrewarmDoneIsNotModelEvidence:
         mod = _load_indexing_ready_module()
         assert mod._signal_model_warm(_mcp(mod)) is False
 
-    def test_indexing_wait_does_not_call_the_model_warm_on_done_alone(self, arm_live_mcp_log):
-        arm_live_mcp_log(self._GRAPH_ONLY)
-        mod = _load_indexing_wait_module()
-        assert mod._model_warm(_mcp(mod)) is False
+    @pytest.mark.usefixtures("pinned_workspace_root")
+    def test_indexing_wait_does_not_call_the_model_warm_on_done_alone(
+        self, arm_live_mcp_log, monkeypatch, capsys
+    ):
+        arm_live_mcp_log("[MCP-READY]\n" + self._GRAPH_ONLY)
+
+        out = _run_the_wait(monkeypatch, capsys)
+
+        assert out["systemMessage"].startswith("[ivy-indexing] timed out after 10s"), out
+        assert " Model: ready." not in out["hookSpecificOutput"]["additionalContext"], out
 
     def test_skipped_prewarm_is_not_warm(self, arm_live_mcp_log):
         arm_live_mcp_log(_PREWARM_SKIPPED_LINE)
         ready = _load_indexing_ready_module()
-        wait = _load_indexing_wait_module()
         assert ready._signal_model_warm(_mcp(ready)) is False
-        assert wait._model_warm(_mcp(wait)) is False
+
+    @pytest.mark.usefixtures("pinned_workspace_root")
+    def test_the_wait_does_not_end_on_a_skipped_prewarm(
+        self, arm_live_mcp_log, monkeypatch, capsys
+    ):
+        arm_live_mcp_log("[MCP-READY]\n" + _PREWARM_SKIPPED_LINE)
+
+        out = _run_the_wait(monkeypatch, capsys)
+
+        assert out["systemMessage"].startswith("[ivy-indexing] timed out after 10s"), out
+        assert " Model: ready." not in out["hookSpecificOutput"]["additionalContext"], out
 
     def test_a_model_stage_not_requested_is_not_warm(self, arm_live_mcp_log):
         """The token says no model is coming; it is never evidence that one exists."""
         arm_live_mcp_log(_MODEL_SKIPPED_LINE + _PREWARM_STARTED_LINE + _GRAPH_READY_LINE)
         ready = _load_indexing_ready_module()
-        wait = _load_indexing_wait_module()
         assert ready._signal_model_warm(_mcp(ready)) is False
-        assert wait._model_warm(_mcp(wait)) is False
+
+    @pytest.mark.usefixtures("pinned_workspace_root")
+    def test_the_wait_ends_on_a_model_stage_not_requested_and_says_off(
+        self, arm_live_mcp_log, monkeypatch, capsys
+    ):
+        """No model is coming, so with the tools registered the wait ends, and the line says the
+        model is off: the token is never evidence that one exists.
+        """
+        arm_live_mcp_log(
+            "[MCP-READY]\n" + _MODEL_SKIPPED_LINE + _PREWARM_STARTED_LINE + _GRAPH_READY_LINE
+        )
+
+        out = _run_the_wait(monkeypatch, capsys)
+
+        context = out["hookSpecificOutput"]["additionalContext"]
+        assert out["systemMessage"].startswith("[ivy-indexing] indexed (0s)"), out
+        assert " Model: off (" in context and " Model: ready." not in context, context
 
 
 #: ``server_evidence.model_status()`` (indexing-wait's ``_model_status`` until Statusline Repair
@@ -763,36 +859,27 @@ class TestModelStatusTruthTable:
 #: The engine files that write a sentinel the hooks read: the pre-warm tokens are logged by
 #: ``mcp/server.py``; ``[MCP-READY]`` by ``mcp/startup.py`` (and ``__main__.py``); ``[MCP-FATAL]``
 #: by ``__main__.py``; ``[INDEX-PROGRESS]`` by ``core/indexer/workspace_indexer.py``, into the LSP
-#: log (Statusline Repair ticket 21).
+#: log (Statusline Repair ticket 21); ``[ENGINE]`` by ``infra/engine_code.py``, once at start.
 _ENGINE_SENTINEL_FILES = (
     "mcp/server.py",
     "mcp/startup.py",
     "__main__.py",
     "core/indexer/workspace_indexer.py",
+    "infra/engine_code.py",
 )
 
 
-def _engine_sentinel_source() -> str | None:
+def _engine_sentinel_source() -> str:
     """Every engine file that writes a sentinel, concatenated, read without importing the engine.
 
-    Located the way ``test_mcp_unknown_params.py::_engine_tools_dir`` locates the tool sources.
+    Each file is found through ``_parity.require_engine``: ``IVY_LSP_DEV_ROOT`` first, then the
+    sibling checkout. With no checkout the calling test fails, unless ``IVY_LSP_ABSENT=1``
+    states the absence. A checkout WITHOUT one of these files fails whatever the variable says:
+    it is a renamed file, not a missing checkout, and the pin must not go quiet exactly when the
+    engine moved.
     """
-    candidates = []
-    dev_root = os.environ.get("IVY_LSP_DEV_ROOT")
-    if dev_root:
-        candidates.append(Path(dev_root))
-    # plugins/panther-ivy-plugin -> plugins -> panther-ivy-plugin -> submodules
-    candidates.append(PLUGIN_ROOT.parents[2] / "ivy-lsp")
-    for root in candidates:
-        files = [root / "ivy_lsp" / rel for rel in _ENGINE_SENTINEL_FILES]
-        if not (root / "ivy_lsp").is_dir():
-            continue
-        missing = [str(f) for f in files if not f.is_file()]
-        # A checkout WITHOUT one of these files is a renamed file, not a missing checkout: fail
-        # rather than skip, or the pin goes quiet exactly when the engine moved.
-        assert not missing, f"engine sentinel file(s) moved or renamed: {missing}"
-        return "\n".join(f.read_text() for f in files)
-    return None
+    files = [_parity.require_engine(f"ivy_lsp/{rel}") for rel in _ENGINE_SENTINEL_FILES]
+    return "\n".join(f.read_text() for f in files)
 
 
 def _token_constants(mod) -> dict[str, str]:
@@ -851,11 +938,6 @@ class TestReadinessTokensMatchTheEngine:
 
     def test_every_token_is_a_literal_in_the_engine_source(self):
         source = _engine_sentinel_source()
-        if source is None:
-            pytest.skip(
-                "no ivy-lsp checkout found (set IVY_LSP_DEV_ROOT or init the sibling "
-                "submodule); the readiness tokens could not be checked against the engine"
-            )
         tokens = _token_constants(_server_evidence_module())
         assert tokens, "no *_TOKEN constants found in lib/server_evidence.py"
         missing = {name: tok for name, tok in tokens.items() if tok not in source}
@@ -864,14 +946,16 @@ class TestReadinessTokensMatchTheEngine:
             "keeps each sentinel a string literal precisely so this check can see it."
         )
 
-    def test_the_starting_line_is_the_engines(self):
-        """``_STARTING_LINE`` is prose, not a token, but ``indexing-ready.py``'s not-ready branch
-        turns on it, so it is pinned the same way.
+    def test_the_starting_line_is_the_engines(self, server_evidence_seeds):
+        """The engine's start line is prose, not a token, but ``indexing-ready.py``'s not-ready
+        branch turns on it, so it is pinned the same way: the engine writes it, and the reader
+        reads it.
         """
-        source = _engine_sentinel_source()
-        if source is None:
-            pytest.skip("no ivy-lsp checkout found (set IVY_LSP_DEV_ROOT or init the sibling submodule)")
-        assert _server_evidence_module()._STARTING_LINE in source
+        line = "Starting ivy-lsp MCP server"
+        assert line in _engine_sentinel_source()
+        sid = "starting-line-session"
+        server_evidence_seeds.log(sid, os.getpid(), f"{line}\n")
+        assert _server_evidence_module().mcp_log(sid).starting
 
     def test_every_token_is_a_closed_bracket_tag(self):
         """The readers match by SUBSTRING. The closing bracket is the only thing that stops
@@ -919,76 +1003,96 @@ class TestReadinessTokensMatchTheEngine:
         assert not clashes, f"a substring match on the first would also fire on the second: {clashes}"
 
 
+@pytest.mark.usefixtures("pinned_workspace_root")
 class TestIndexingWaitConsultsTheGate:
     """The SessionStart wait composes the line the user reads to decide whether
     the ivy tools are usable.
     """
 
     def test_wait_does_not_report_ready_on_a_dead_writers_log(
-        self, monkeypatch, server_evidence_seeds
+        self, monkeypatch, capsys, server_evidence_seeds
     ):
-        server_evidence_seeds.log(SID, 999999, "[MCP-READY]\n")
+        """The log appears after the first look, so it ends the grace; its writer is dead."""
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "dead")
-        mod = _load_indexing_wait_module()
+        clock = _FakeClock({1.0: lambda: server_evidence_seeds.log(SID, 999999, "[MCP-READY]\n")})
 
-        ready, error_msg = mod._wait_for_mcp_ready(SID, inherited=_nothing_listed(mod), budget=1)
+        out = _run_the_wait(monkeypatch, capsys, clock)
 
-        assert ready is False
-        assert error_msg == "", "a stale log is no signal, not a reported crash"
+        assert out["systemMessage"].startswith("[ivy-indexing] timed out after 10s"), out
+        context = out["hookSpecificOutput"]["additionalContext"]
+        assert "MCP server ready" not in context, context
+        assert "CRASHED" not in context, "a stale log is no signal, not a reported crash"
 
-    def test_wait_does_not_report_a_dead_writers_crash(self, monkeypatch, server_evidence_seeds):
+    def test_wait_does_not_report_a_dead_writers_crash(
+        self, monkeypatch, capsys, server_evidence_seeds
+    ):
         """``[MCP-FATAL]`` is gated for the same reason as ``[MCP-READY]``:
         a previous server's crash line must not be reported as this one's.
         """
-        server_evidence_seeds.log(SID, 999999, "[MCP-FATAL] boom\n")
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "dead")
-        mod = _load_indexing_wait_module()
+        clock = _FakeClock(
+            {1.0: lambda: server_evidence_seeds.log(SID, 999999, "[MCP-FATAL] boom\n")}
+        )
 
-        ready, error_msg = mod._wait_for_mcp_ready(SID, inherited=_nothing_listed(mod), budget=1)
+        out = _run_the_wait(monkeypatch, capsys, clock)
 
-        assert ready is False
-        assert "CRASHED" not in error_msg
+        assert out["systemMessage"].startswith("[ivy-indexing] timed out after 10s"), out
+        assert "CRASHED" not in out["hookSpecificOutput"]["additionalContext"], out
 
     def test_a_peers_ready_server_does_not_end_this_sessions_wait(
-        self, monkeypatch, server_evidence_seeds
+        self, monkeypatch, capsys, server_evidence_seeds
     ):
         """Statusline Repair ticket 20: until then the wait read the machine-wide log, so a peer's
         ready server ended this session's wait and the line said ``MCP server ready``.
         """
         server_evidence_seeds.log("a-peer-session", 4242, "[MCP-READY]\n" + _MODEL_READY_LINE)
+        server_evidence_seeds.pid(SID, 4343)
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
-        mod = _load_indexing_wait_module()
 
-        assert mod._wait_for_mcp_ready(SID, inherited=_nothing_listed(mod), budget=1) == (False, "")
+        out = _run_the_wait(monkeypatch, capsys)
+
+        assert out["systemMessage"].startswith("[ivy-indexing] timed out after 10s"), out
+        assert out["hookSpecificOutput"]["additionalContext"].startswith(
+            "[ivy-indexing] MCP server still starting after 10s"
+        ), out
 
     def test_tools_and_a_model_not_requested_end_the_wait(
-        self, monkeypatch, server_evidence_seeds
+        self, monkeypatch, capsys, server_evidence_seeds
     ):
         """No model is coming, so with the tools registered there is nothing left to wait for."""
         server_evidence_seeds.log(
             SID, 4242, "[MCP-READY]\n" + _MODEL_SKIPPED_LINE + _PREWARM_STARTED_LINE
         )
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
-        mod = _load_indexing_wait_module()
 
-        assert mod._wait_for_mcp_ready(SID, inherited=_nothing_listed(mod), budget=1) == (True, "")
+        out = _run_the_wait(monkeypatch, capsys)
 
-    def test_tools_registered_alone_do_not_end_the_wait(self, monkeypatch, server_evidence_seeds):
+        assert out["systemMessage"].startswith("[ivy-indexing] indexed (0s)"), out
+        assert " Model: off (" in out["hookSpecificOutput"]["additionalContext"], out
+
+    def test_tools_registered_alone_do_not_end_the_wait(
+        self, monkeypatch, capsys, server_evidence_seeds
+    ):
         """Registered tools are only the precondition while a model is still on its way."""
         server_evidence_seeds.log(SID, 4242, "[MCP-READY]\n" + _PREWARM_STARTED_LINE)
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
-        mod = _load_indexing_wait_module()
 
-        assert mod._wait_for_mcp_ready(SID, inherited=_nothing_listed(mod), budget=1) == (False, "")
+        out = _run_the_wait(monkeypatch, capsys)
+
+        assert out["systemMessage"].startswith("[ivy-indexing] timed out after 10s"), out
+        assert out["hookSpecificOutput"]["additionalContext"].startswith(
+            "[ivy-indexing] MCP server up (tools registered) but not ready within 10s."
+        ), out
 
     def test_a_model_not_requested_without_tools_does_not_end_the_wait(
-        self, monkeypatch, server_evidence_seeds
+        self, monkeypatch, capsys, server_evidence_seeds
     ):
         server_evidence_seeds.log(SID, 4242, _MODEL_SKIPPED_LINE + _PREWARM_STARTED_LINE)
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
-        mod = _load_indexing_wait_module()
 
-        assert mod._wait_for_mcp_ready(SID, inherited=_nothing_listed(mod), budget=1) == (False, "")
+        out = _run_the_wait(monkeypatch, capsys)
+
+        assert out["systemMessage"].startswith("[ivy-indexing] timed out after 10s"), out
 
     def test_model_status_is_empty_for_a_dead_writers_log(self, monkeypatch, server_evidence_seeds):
         server_evidence_seeds.log(SID, 999999, "[INDEX-MODEL-READY]\n")
@@ -997,26 +1101,38 @@ class TestIndexingWaitConsultsTheGate:
 
         assert mod.server_evidence.model_status(_mcp(mod)) == ""
 
-    def test_indexed_line_is_empty_for_a_dead_writers_log(self, monkeypatch, server_evidence_seeds):
+    def test_indexed_line_is_empty_for_a_dead_writers_log(
+        self, monkeypatch, capsys, server_evidence_seeds
+    ):
         """``indexing-ready.py``'s Signal 1 has gated this same file on this same
-        condition all along; the wait reported the dead session's count.
+        condition all along; the wait reported the dead session's count. A dead writer's count
+        neither ends the wait nor reaches the line.
         """
+        server_evidence_seeds.log(SID, 4242, "[MCP-READY]\n")
         server_evidence_seeds.log(SID, 999999, "Indexed 675 files\n", mode="lsp")
-        monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "dead")
-        mod = _load_indexing_wait_module()
+        states = {4242: "alive", 999999: "dead"}
+        monkeypatch.setattr(_session_module(), "pid_state", lambda pid: states.get(pid, "alive"))
 
-        assert mod._indexed_line(SID) == ""
+        out = _run_the_wait(monkeypatch, capsys)
+
+        assert out["systemMessage"].startswith("[ivy-indexing] timed out after 10s"), out
+        assert "Indexed 675" not in json.dumps(out), out
 
     def test_indexed_line_is_returned_for_a_live_writers_log(
-        self, monkeypatch, server_evidence_seeds
+        self, monkeypatch, capsys, server_evidence_seeds
     ):
-        server_evidence_seeds.log(SID, 4242, "Indexed 675 files\n", mode="lsp")
+        """A live writer's count ends the wait once the tools are registered, and is said."""
+        server_evidence_seeds.log(SID, 4242, "[MCP-READY]\n")
+        server_evidence_seeds.log(SID, 4243, "Indexed 675 files\n", mode="lsp")
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
-        mod = _load_indexing_wait_module()
 
-        assert mod._indexed_line(SID) == "Indexed 675 files"
+        out = _run_the_wait(monkeypatch, capsys)
+
+        assert out["systemMessage"].startswith("[ivy-indexing] indexed (0s)"), out
+        assert " LSP: Indexed 675 files." in out["hookSpecificOutput"]["additionalContext"], out
 
 
+@pytest.mark.usefixtures("pinned_workspace_root")
 class TestIndexingWaitSourceScoping:
     """Ticket 16: this hook waits on every source except ``compact`` and ``fork``.
 
@@ -1037,31 +1153,61 @@ class TestIndexingWaitSourceScoping:
     reaches that branch.
     """
 
+    @staticmethod
+    def _line(monkeypatch, capsys, payload: dict) -> tuple[str, float]:
+        """The hook's line for ``payload``, and how long it waited, with nothing of this session's."""
+        clock = _FakeClock()
+        message = _run_the_wait(monkeypatch, capsys, clock, payload=payload)["systemMessage"]
+        return message, clock.elapsed
+
     @pytest.mark.parametrize("origin", ["compact", "fork"])
-    def test_the_two_inherited_context_sources_do_not_wait(self, origin):
-        mod = _load_indexing_wait_module()
-        assert mod._should_wait({"source": origin}) is False
+    def test_the_two_inherited_context_sources_do_not_wait(self, origin, monkeypatch, capsys):
+        message, waited = self._line(monkeypatch, capsys, {"source": origin, "session_id": SID})
+
+        assert message == f"[ivy-noop] {origin}: no MCP wait (context is inherited)", message
+        assert waited == 0
 
     @pytest.mark.parametrize("origin", ["startup", "resume", "clear", ""])
-    def test_a_genuinely_new_context_waits(self, origin):
-        mod = _load_indexing_wait_module()
-        assert mod._should_wait({"source": origin}) is True
+    def test_a_genuinely_new_context_waits(self, origin, monkeypatch, capsys):
+        message, waited = self._line(monkeypatch, capsys, {"source": origin, "session_id": SID})
 
-    def test_an_unknown_source_waits_rather_than_going_silent(self):
+        assert "no server of this session's appeared within" in message, message
+        assert waited > 0
+
+    def test_an_unknown_source_waits_rather_than_going_silent(self, monkeypatch, capsys):
         """The asymmetry with the matcher this replaced, and the point of the change.
 
         A source value Claude Code adds later is not in the skip set, so it waits -- costing
         latency -- instead of leaving the model with no readiness line at all. For this hook
         that is the safe direction: latency is recoverable, a missing wait is not.
         """
-        mod = _load_indexing_wait_module()
-        assert mod._should_wait({"source": "teleported"}) is True
-        assert mod._should_wait({}) is True
+        for payload in ({"source": "teleported", "session_id": SID}, {"session_id": SID}):
+            message, waited = self._line(monkeypatch, capsys, payload)
 
-    def test_the_skip_set_is_exactly_the_two_inherited_context_sources(self):
-        """Pinned as a set so widening it later is a deliberate edit, not a drifting regex."""
-        mod = _load_indexing_wait_module()
-        assert mod._SOURCES_WITHOUT_A_WAIT == frozenset({"compact", "fork"})
+            assert "no server of this session's appeared within 5s" in message, (payload, message)
+            assert waited == 5, payload
+
+    @pytest.mark.parametrize(
+        ("origin", "skips"),
+        [
+            ("startup", False),
+            ("resume", False),
+            ("clear", False),
+            ("compact", True),
+            ("fork", True),
+            ("", False),
+            ("teleported", False),
+        ],
+    )
+    def test_the_skip_set_is_exactly_the_two_inherited_context_sources(
+        self, origin, skips, monkeypatch, capsys
+    ):
+        """Every source Claude Code sends, the absent one and an unknown one: only ``compact`` and
+        ``fork`` skip, so widening the skip set later is a deliberate edit of this list.
+        """
+        message, _ = self._line(monkeypatch, capsys, {"source": origin, "session_id": SID})
+
+        assert ("no MCP wait" in message) is skips, message
 
     def test_a_skipped_source_announces_itself(self, monkeypatch):
         """Never a silent return: a missing ``[ivy-*]`` line is the only observable signature
@@ -1080,27 +1226,19 @@ class TestIndexingWaitSourceScoping:
         assert event == "SessionStart"
         assert "fork" in reason
 
-    @pytest.mark.usefixtures("pinned_workspace_root")
     def test_a_waiting_source_does_not_take_the_skip_path(
-        self, monkeypatch, server_evidence_seeds
+        self, monkeypatch, capsys, server_evidence_seeds
     ):
         """The negative half: `startup` must fall through to the real wait."""
         # A live PID file of this session, so the skip guard lets control reach the wait.
         server_evidence_seeds.pid(SID, os.getpid())
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
-        mod = _load_indexing_wait_module()
-        emitted = []
-        monkeypatch.setattr(mod, "read_stdin", lambda: {"source": "startup", "session_id": SID})
-        monkeypatch.setattr(mod, "emit_noop", lambda event, reason: emitted.append((event, reason)))
-        monkeypatch.setattr(mod, "_wait_for_mcp_ready", lambda *a, **k: (_ for _ in ()).throw(_Reached()))
 
-        with pytest.raises(_Reached):
-            mod.main()
-        assert not emitted, "startup must not take the skip path"
+        message = _run_the_wait(monkeypatch, capsys)["systemMessage"]
 
-
-class _Reached(Exception):
-    """Raised by a stub to prove control reached the real wait."""
+        assert "no MCP wait" not in message, "startup must not take the skip path"
+        # The readiness wait ran to its deadline on the live server's PID file.
+        assert message.startswith("[ivy-indexing] timed out after 10s"), message
 
 
 class TestSignalTwoGradesTheIndex:
@@ -1152,6 +1290,13 @@ class TestSignalTwoGradesTheIndex:
         out = self._hook(tmp_path, None)
         assert out.returncode == 0, out.stderr
         assert json.loads(out.stdout).get("systemMessage", "") == "[ivy-ready] offline index present"
+
+    def test_an_index_stored_in_another_format_does_not_certify_readiness(self, tmp_path):
+        """The engine will not load it, so its untouched file cannot vouch for a ready model."""
+        _seed_workspace_with_offline_index(tmp_path, stored_format=INDEX_FORMAT_VERSION - 1)
+        out = self._hook(tmp_path, None)
+        assert out.returncode == 0, out.stderr
+        assert json.loads(out.stdout).get("systemMessage", "") != "[ivy-ready] offline index present"
 
 
 class TestSignalTwoVerdictBoundary:
@@ -1540,53 +1685,75 @@ class TestTheIvyCountIsBounded:
     suffix honest about being partial.
     """
 
-    def _seed(self, tmp_path, monkeypatch, files=("a.ivy", "b.ivy", "sub/c.ivy")):
-        mod = _load_indexing_wait_module()
-        proto = tmp_path / "protocol-testing" / "bgp"
+    def _seed(
+        self, pinned_workspace_root, server_evidence_seeds, monkeypatch,
+        files=("a.ivy", "b.ivy", "sub/c.ivy"),
+    ) -> Path:
+        """A ready server of this session, whose selection is ``bgp``; return the protocol dir."""
+        proto = pinned_workspace_root / "protocol-testing" / "bgp"
         for rel in files:
             target = proto / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("#lang ivy1.7\n")
         proto.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr(mod, "launcher_workspace_root", lambda: tmp_path)
-        monkeypatch.setattr(
-            mod, "session_selection", lambda _hook_input: SimpleNamespace(group="bgp")
+        write_selection(
+            pinned_workspace_root,
+            SID,
+            "bgp",
+            observability_dir=Path(os.environ["IVY_OBSERVABILITY_DIR"]),
         )
-        return mod
+        server_evidence_seeds.log(SID, 4242, "[MCP-READY] x\n" + _MODEL_READY_LINE)
+        monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
+        return proto
+
+    @staticmethod
+    def _ready_line(monkeypatch, capsys) -> str:
+        """What the ready line tells the model, workspace suffix included."""
+        return _run_the_wait(monkeypatch, capsys)["hookSpecificOutput"]["additionalContext"]
 
     def test_a_small_tree_counts_exactly_and_carries_no_plus(
-        self, tmp_path, monkeypatch
+        self, pinned_workspace_root, server_evidence_seeds, monkeypatch, capsys
     ):
-        mod = self._seed(tmp_path, monkeypatch)
-        assert mod._workspace_info(None) == " Active workspace: bgp (3 .ivy files)."
+        self._seed(pinned_workspace_root, server_evidence_seeds, monkeypatch)
 
-    def test_an_exhausted_budget_renders_a_plus(self, tmp_path, monkeypatch):
-        mod = self._seed(tmp_path, monkeypatch)
-        # The globals the hook's own binding reads: another test file may have
-        # reloaded ``lib.*`` since, so ``sys.modules`` can hold a newer copy.
-        monkeypatch.setitem(
-            mod.count_ivy_files.__globals__, "IVY_COUNT_BUDGET_S", 0.0
-        )
-        info = mod._workspace_info(None)
-        assert "+ .ivy files)." in info, info
+        context = self._ready_line(monkeypatch, capsys)
+
+        assert " Active workspace: bgp (3 .ivy files)." in context, context
+
+    def test_an_exhausted_budget_renders_a_plus(
+        self, pinned_workspace_root, server_evidence_seeds, monkeypatch, capsys
+    ):
+        self._seed(pinned_workspace_root, server_evidence_seeds, monkeypatch)
+        # Set on the copy in ``sys.modules`` before the hook loads, which is the copy its binding
+        # reads: another test file may have reloaded ``lib.*`` since this file was imported.
+        monkeypatch.setattr(importlib.import_module("lib.freshness"), "IVY_COUNT_BUDGET_S", 0.0)
+
+        context = self._ready_line(monkeypatch, capsys)
+
+        assert "+ .ivy files)." in context, context
 
     def test_pycache_and_dot_directories_are_not_walked(
-        self, tmp_path, monkeypatch
+        self, pinned_workspace_root, server_evidence_seeds, monkeypatch, capsys
     ):
-        mod = self._seed(tmp_path, monkeypatch)
-        proto = tmp_path / "protocol-testing" / "bgp"
+        proto = self._seed(pinned_workspace_root, server_evidence_seeds, monkeypatch)
         for noise in ("__pycache__/ghost.ivy", ".ivy-index/cached.ivy"):
             target = proto / noise
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("#lang ivy1.7\n")
-        assert mod._workspace_info(None) == " Active workspace: bgp (3 .ivy files)."
+
+        context = self._ready_line(monkeypatch, capsys)
+
+        assert " Active workspace: bgp (3 .ivy files)." in context, context
 
     def test_an_unreadable_protocol_dir_still_renders_the_suffix(
-        self, tmp_path, monkeypatch
+        self, pinned_workspace_root, server_evidence_seeds, monkeypatch, capsys
     ):
         """The count degrades to 0; the workspace name must not be lost."""
-        mod = self._seed(tmp_path, monkeypatch, files=())
-        assert mod._workspace_info(None) == " Active workspace: bgp (0 .ivy files)."
+        self._seed(pinned_workspace_root, server_evidence_seeds, monkeypatch, files=())
+
+        context = self._ready_line(monkeypatch, capsys)
+
+        assert " Active workspace: bgp (0 .ivy files)." in context, context
 
 
 class TestNoSignalHandler:
@@ -1637,13 +1804,6 @@ class TestAnUndeterminedOwnerIsTrustedAndSaidSo:
 
         return _arm
 
-    def _wait_module(self, monkeypatch):
-        mod = _load_indexing_wait_module()
-        _stub_statusline_write(monkeypatch, mod)
-        monkeypatch.setattr(mod, "_workspace_info", lambda _hook_input: "")
-        monkeypatch.setattr(mod, "read_stdin", lambda: {"source": "startup", "session_id": SID})
-        return mod
-
     def test_indexing_ready_grants_on_an_undetermined_owners_model_line(self, arm):
         arm(_MODEL_READY_LINE)
         mod = _load_indexing_ready_module()
@@ -1652,11 +1812,9 @@ class TestAnUndeterminedOwnerIsTrustedAndSaidSo:
     @pytest.mark.usefixtures("pinned_workspace_root")
     def test_the_wait_reports_ready_and_names_the_doubt(self, arm, monkeypatch, capsys):
         arm("[MCP-READY] tools registered\n" + _MODEL_READY_LINE)
-        mod = self._wait_module(monkeypatch)
 
-        mod.main()
+        out = _run_the_wait(monkeypatch, capsys)
 
-        out = _emitted(capsys)
         context = out["hookSpecificOutput"]["additionalContext"]
         assert context.startswith("[ivy-indexing] MCP server ready (log owner undetermined).")
         assert "; MCP log owner undetermined" in out["systemMessage"]
@@ -1665,11 +1823,9 @@ class TestAnUndeterminedOwnerIsTrustedAndSaidSo:
     def test_a_live_owner_carries_no_note(self, arm, monkeypatch, capsys):
         arm("[MCP-READY] tools registered\n" + _MODEL_READY_LINE)
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
-        mod = self._wait_module(monkeypatch)
 
-        mod.main()
+        out = _run_the_wait(monkeypatch, capsys)
 
-        out = _emitted(capsys)
         # Positive first: until ticket 20's rewrite this stub named no session, the hook stopped
         # at the no-session line, and "no note" held without the wait ever running.
         assert out["hookSpecificOutput"]["additionalContext"].startswith(

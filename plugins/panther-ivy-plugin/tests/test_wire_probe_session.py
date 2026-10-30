@@ -5,6 +5,8 @@
 ``result``, a wait that runs out or a process that exits says so, ``close`` gives the exit code
 (``-1`` for a one-shot process killed at its timeout, ``None`` for a driven one killed at its
 close), ``abort`` kills, stderr is truncated on each open, and the environment is passed as given.
+A driven conversation opened with ``answer_questions`` is the session's question host; the stub
+plays a session that sends it the permission requests a real one sent.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ PROBE = PLUGIN_ROOT / "scripts" / "probe"
 if str(PROBE) not in sys.path:
     sys.path.insert(0, str(PROBE))
 
-from wire_probe import ClaudeCLI, Conversation, Session  # noqa: E402
+from wire_probe import ClaudeCLI, Conversation, Session, _session  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -34,6 +36,11 @@ pytestmark = pytest.mark.unit
 #:   ignore_eof  answer every line, and outlive the end of stdin
 #:   oneshot     write an init and a result to stdout and a line to stderr; exit STUB_EXIT
 #:   hang        write nothing; sleep
+#:   host        a session with a question host: answer an ``initialize`` request as STUB_INIT says
+#:               (``success``, ``error`` or ``none``); on each user line send every request of
+#:               STUB_CONTROL (a JSON list) as a ``control_request`` and read its reply, then answer
+#:               the line; at the end of stdin, when STUB_AFTER_EOF is set, send one more request
+#:               and, after a pause, an ``after`` event; exit STUB_EXIT
 _STUB = r'''#!{python}
 import json, os, sys, time
 
@@ -59,6 +66,38 @@ if mode == "oneshot":
     sys.stderr.write("stub stderr\n")
     emit({{"type": "system", "subtype": "init"}})
     emit({{"type": "result", "subtype": "success"}})
+    sys.exit(code)
+
+
+def keep(line):
+    with open(os.path.join(state, "received.jsonl"), "a") as fh:
+        fh.write(line)
+
+
+if mode == "host":
+    script = json.loads(os.environ.get("STUB_CONTROL") or "[]")
+    init = os.environ.get("STUB_INIT") or "success"
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        keep(line)
+        message = json.loads(line)
+        if message.get("type") == "control_request":
+            rid = message.get("request_id")
+            if init == "success":
+                emit({{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{}}}}}})
+            elif init == "error":
+                emit({{"type": "control_response", "response": {{"subtype": "error", "request_id": rid, "error": "refused"}}}})
+            continue
+        for number, request in enumerate(script):
+            emit({{"type": "control_request", "request_id": f"r{{number}}", "request": request}})
+            keep(sys.stdin.readline())
+        emit({{"type": "result", "subtype": "success"}})
+    if os.environ.get("STUB_AFTER_EOF"):
+        emit({{"type": "control_request", "request_id": "late", "request": script[0]}})
+        time.sleep(0.5)
+        emit({{"type": "system", "subtype": "after"}})
     sys.exit(code)
 for line in sys.stdin:
     with open(os.path.join(state, "received.jsonl"), "a") as fh:
@@ -96,7 +135,15 @@ class World:
             "STUB_STATE": str(self.state),
         }
 
-    def open(self, mode: str, *, driven: bool, session: Session | None = None, **env: str) -> Conversation:
+    def open(
+        self,
+        mode: str,
+        *,
+        driven: bool,
+        session: Session | None = None,
+        answer_questions: bool = False,
+        **env: str,
+    ) -> Conversation:
         return (session or ClaudeCLI()).open(
             ["claude", "-p"],
             cwd=self.cwd,
@@ -104,6 +151,7 @@ class World:
             stream=self.stream,
             stderr=self.stderr,
             driven=driven,
+            answer_questions=answer_questions,
         )
 
     def received(self) -> list[str]:
@@ -111,6 +159,11 @@ class World:
         if not path.exists():
             return []
         return [json.loads(line)["message"]["content"] for line in path.read_text().splitlines()]
+
+    def lines(self) -> list[dict]:
+        """Every line the stub read, parsed, in the order it read them."""
+        path = self.state / "received.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def results(self) -> int:
         return sum(1 for line in self.stream.read_text().splitlines() if json.loads(line)["type"] == "result")
@@ -255,3 +308,200 @@ class TestOpening:
         world.cwd = elsewhere
         world.open("oneshot", driven=False).close(timeout=10)
         assert Path((world.state / "cwd").read_text()).resolve() == elsewhere.resolve()
+
+
+# ------------------------------------------------------------------------------ the question host
+
+#: The permission requests a ``claude -p --permission-prompt-tool stdio`` session sent, as recorded:
+#: an ``AskUserQuestion`` call, and a ``Write`` call the session needs permission for.
+_ASK = {
+    "subtype": "can_use_tool",
+    "tool_name": "AskUserQuestion",
+    "display_name": "AskUserQuestion",
+    "input": {
+        "questions": [
+            {
+                "question": "Which colour do you prefer?",
+                "header": "Colour",
+                "options": [
+                    {"label": "Red", "description": "Choose red"},
+                    {"label": "Blue (Recommended)", "description": "Choose blue"},
+                ],
+                "multiSelect": False,
+            }
+        ]
+    },
+    "tool_use_id": "toolu_019mrN3rfXxw1TKXaijL62Zy",
+    "requires_user_interaction": True,
+}
+_WRITE = {
+    "subtype": "can_use_tool",
+    "tool_name": "Write",
+    "display_name": "Write",
+    "input": {"file_path": "/tmp/note.txt", "content": "hi"},
+    "description": "note.txt",
+    "permission_suggestions": [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}],
+    "tool_use_id": "toolu_017sZ36THhWDP3afk65CUzQP",
+}
+
+
+def _question(text: str, *labels: str) -> dict:
+    return {"question": text, "header": "Q", "options": [{"label": label} for label in labels], "multiSelect": False}
+
+
+def _ask(*questions: dict) -> dict:
+    return {**_ASK, "input": {"questions": list(questions)}}
+
+
+def _replies(world: World) -> list[dict]:
+    """The stub's received ``control_response`` lines, as the host sent them."""
+    return [line for line in world.lines() if line.get("type") == "control_response"]
+
+
+def _host(world: World, *requests: dict, lines: int = 1, **env: str) -> Conversation:
+    conversation = world.open(
+        "host", driven=True, answer_questions=True, STUB_CONTROL=json.dumps(list(requests)), **env
+    )
+    for number in range(1, lines + 1):
+        assert conversation.say(f"turn {number}") is True
+    return conversation
+
+
+class TestTheQuestionHost:
+    """With ``answer_questions`` a driven conversation is the session's permission host.
+
+    It opens with an ``initialize`` control request, answers each ``AskUserQuestion`` with the
+    option marked "(Recommended)", else the first, refuses every other tool as ``-p`` refuses one,
+    answers any other request with an error, and keeps each question and its answer.
+    """
+
+    def test_initialize_is_sent_and_answered_before_the_first_line(self, world):
+        _host(world).close(timeout=10)
+        first, second = world.lines()[:2]
+        assert first["type"] == "control_request"
+        assert first["request"] == {"subtype": "initialize", "hooks": None}
+        assert second == {"type": "user", "message": {"role": "user", "content": "turn 1"}}
+
+    def test_without_it_no_initialize_is_sent(self, world):
+        conversation = world.open("host", driven=True)
+        assert conversation.say("turn 1") is True
+        conversation.close(timeout=10)
+        assert world.lines() == [{"type": "user", "message": {"role": "user", "content": "turn 1"}}]
+
+    def test_the_recommended_option_is_the_answer(self, world):
+        _host(world, _ASK).close(timeout=10)
+        assert _replies(world) == [
+            {
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": "r0",
+                    "response": {
+                        "behavior": "allow",
+                        "updatedInput": {
+                            **_ASK["input"],
+                            "answers": {"Which colour do you prefer?": "Blue (Recommended)"},
+                        },
+                    },
+                },
+            }
+        ]
+
+    def test_without_a_recommended_option_the_first_is_the_answer_for_each_question(self, world):
+        call = _ask(_question("Which frame?", "ping", "pong (Recommended)"), _question("Which layer?", "packet", "frame"))
+        _host(world, call).close(timeout=10)
+        (reply,) = _replies(world)
+        answers = reply["response"]["response"]["updatedInput"]["answers"]
+        assert answers == {"Which frame?": "pong (Recommended)", "Which layer?": "packet"}
+
+    def test_every_other_tool_is_refused_as_p_refuses_it(self, world):
+        _host(world, _WRITE).close(timeout=10)
+        assert _replies(world) == [
+            {
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": "r0",
+                    "response": {
+                        "behavior": "deny",
+                        "message": "Claude requested permissions to use Write, but you haven't granted it yet.",
+                    },
+                },
+            }
+        ]
+
+    def test_a_refusal_carries_the_requests_own_reason_when_it_has_one(self, world):
+        reason = "Claude requested permissions to edit /tmp/x which is a sensitive file."
+        _host(world, {**_WRITE, "decision_reason": reason}).close(timeout=10)
+        (reply,) = _replies(world)
+        assert reply["response"]["response"] == {"behavior": "deny", "message": reason}
+
+    def test_a_question_with_no_option_to_choose_is_refused(self, world):
+        conversation = _host(world, _ask({"question": "Anything?", "header": "Q", "options": []}))
+        conversation.close(timeout=10)
+        (reply,) = _replies(world)
+        assert reply["response"]["response"]["behavior"] == "deny"
+        assert conversation.answered()[0]["answer"] is None
+
+    def test_another_kind_of_request_gets_an_error(self, world):
+        _host(world, {"subtype": "hook_callback", "callback_id": "hook_0"}).close(timeout=10)
+        (reply,) = _replies(world)
+        assert reply["response"]["subtype"] == "error"
+        assert reply["response"]["request_id"] == "r0"
+        assert "hook_callback" in reply["response"]["error"]
+
+    def test_each_question_is_kept_with_the_line_that_asked_it(self, world, capsys):
+        conversation = _host(world, _ASK, lines=2)
+        conversation.close(timeout=10)
+        entry = {
+            "tool_use_id": "toolu_019mrN3rfXxw1TKXaijL62Zy",
+            "question": "Which colour do you prefer?",
+            "answer": "Blue (Recommended)",
+            "recommended": True,
+        }
+        assert conversation.answered() == [{"message": 1, **entry}, {"message": 2, **entry}]
+        assert capsys.readouterr().out.count("[wire-probe] answered 'Which colour do you prefer?'") == 2
+
+    def test_a_first_option_answer_is_kept_as_not_recommended(self, world):
+        conversation = _host(world, _ask(_question("Which layer?", "packet", "frame")))
+        conversation.close(timeout=10)
+        assert [(e["answer"], e["recommended"]) for e in conversation.answered()] == [("packet", False)]
+
+    def test_a_refused_tool_is_no_question(self, world):
+        conversation = _host(world, _WRITE)
+        conversation.close(timeout=10)
+        assert conversation.answered() == []
+
+    def test_an_initialize_the_session_refuses_fails_the_first_line(self, world):
+        conversation = world.open("host", driven=True, answer_questions=True, STUB_INIT="error")
+        with pytest.raises(RuntimeError, match="question host"):
+            conversation.say("turn 1")
+        conversation.abort()
+        conversation.close(timeout=10)
+        assert [line["type"] for line in world.lines()] == ["control_request"]
+
+    def test_an_initialize_never_answered_fails_the_first_line_in_time(self, world, monkeypatch):
+        monkeypatch.setattr(_session, "INIT_WAIT_S", 0.6)
+        conversation = world.open("host", driven=True, answer_questions=True, STUB_INIT="none")
+        started = time.time()
+        with pytest.raises(RuntimeError, match="question host"):
+            conversation.say("turn 1")
+        assert time.time() - started < 5
+        conversation.abort()
+        conversation.close(timeout=10)
+
+    def test_a_request_after_stdin_closed_leaves_the_stream_whole(self, world):
+        conversation = _host(world, _ASK, STUB_AFTER_EOF="1")
+        assert conversation.close(timeout=10) == 0
+        events = [json.loads(line) for line in world.stream.read_text().splitlines()]
+        assert events[-1] == {"type": "system", "subtype": "after"}
+
+    def test_a_one_shot_conversation_answers_nothing(self, world):
+        conversation = world.open("oneshot", driven=False)
+        conversation.close(timeout=10)
+        assert conversation.answered() == []
+
+    def test_a_one_shot_conversation_cannot_be_a_host_and_starts_nothing(self, world):
+        with pytest.raises(ValueError, match="cannot answer questions"):
+            world.open("oneshot", driven=False, answer_questions=True)
+        assert not (world.state / "pid").exists()

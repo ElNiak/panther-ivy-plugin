@@ -279,6 +279,48 @@ class TestClassifyTypeIsHandedATypeNeverALabel:
         assert identity.raw == ""
 
 
+class TestCalledAgentTypeNamesTheDefaultAgent:
+    """An ``Agent`` call that names no type starts the default agent.
+
+    ``called_agent_type`` reads the type off a call's input, or off a recorded
+    row of one, and gives the default agent's name when the call named none,
+    so a line about that call names the agent it started. ``classify_type``
+    keeps ``absent`` for an empty value: a start or a stop that names no
+    agent is not a call, and its readers need that kind.
+    """
+
+    @pytest.mark.parametrize(
+        "call",
+        [{}, {"subagent_type": ""}, {"subagent_type": "   "}, {"subagent_type": None}],
+    )
+    def test_a_call_naming_no_type_starts_the_default_agent(self, call):
+        mod = _agent_identity()
+        assert mod.called_agent_type(call) == "general-purpose"
+        assert mod.called_agent_type(call) == mod.DEFAULT_AGENT_TYPE
+
+    @pytest.mark.parametrize(
+        ("agent_type", "expected"),
+        [
+            ("Explore", "Explore"),
+            ("  ivy-refiner-agent ", "ivy-refiner-agent"),
+            ("panther-ivy-plugin:g-plan-critic", "panther-ivy-plugin:g-plan-critic"),
+        ],
+    )
+    def test_a_named_type_is_kept_stripped_and_unshortened(self, agent_type, expected):
+        mod = _agent_identity()
+        assert mod.called_agent_type({"subagent_type": agent_type}) == expected
+
+    def test_the_default_agent_is_a_non_plugin_agent(self):
+        mod = _agent_identity()
+        assert mod.classify_type(mod.called_agent_type({})).kind == "non-plugin"
+
+    def test_it_is_exported_beside_the_default(self):
+        import lib.hook_utils as hook_utils
+
+        assert hook_utils.called_agent_type({}) == hook_utils.DEFAULT_AGENT_TYPE
+        assert "called_agent_type" in hook_utils.__all__
+
+
 class TestResolveAgentTypeHedge:
     def test_agent_type_preferred_over_subagent_type(self):
         mod = _agent_identity()

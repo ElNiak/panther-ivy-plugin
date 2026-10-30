@@ -9,6 +9,7 @@ the file through the path the line names.
 
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -202,6 +203,96 @@ class TestClaimCounting:
         )
         assert "Claim markers: 1 confirmed" in _summary_text(output)
 
+    def test_counts_a_deferred_line_naming_its_ticket(self, tmp_path):
+        output = run_hook(
+            tmp_path,
+            ivy_files={
+                "protocol-testing/bgp/test.ivy": (
+                    "#lang ivy1.7\n#    require x;  # DEFERRED t-0123456789ab\n"
+                )
+            },
+        )
+        assert "Claim markers: 1 deferred" in _summary_text(output)
+
+    def test_one_marker_of_each_kind_gives_the_whole_line_in_its_order(self, tmp_path):
+        """The six kinds are shown in the table's order, not in the file's."""
+        output = run_hook(
+            tmp_path,
+            ivy_files={
+                "protocol-testing/bgp/test.ivy": (
+                    "#lang ivy1.7\n"
+                    "# RESOLVED(2026-01-01): a\n"
+                    "# IUT_FINDING(2026-01-01): b\n"
+                    "# GUARD_ADDED(2026-01-01): c\n"
+                    "#    require x;  # DEFERRED t-0123456789ab\n"
+                    "# KNOWN_DEVIATION(2026-01-01): d\n"
+                    "# N/A(2026-01-01): e\n"
+                )
+            },
+        )
+        assert (
+            "- Claim markers: 1 confirmed, 1 IUT findings, 1 guards added, 1 deferred, "
+            "1 N/A, 1 known deviations"
+        ) in _summary_text(output).splitlines()
+
+    def test_a_kind_added_to_the_table_is_counted_and_labelled(self, monkeypatch, tmp_path):
+        """Each kind is named once, so a kind added to the table needs nothing else.
+
+        The counter counts it and the claims line shows it with its label; with a
+        separate list of labels it was counted and then dropped without a word.
+        """
+        monkeypatch.syspath_prepend(str(Path(PLUGIN_ROOT) / "hooks" / "scripts"))
+        monkeypatch.setenv("IVY_OBSERVABILITY_DIR", str(tmp_path / "observability"))
+        from render.summary import build, helpers
+
+        monkeypatch.setitem(
+            helpers.CLAIM_KINDS,
+            "probe_kind",
+            (re.compile(r"PROBE_KIND\("), "probe kinds"),
+        )
+        ivy = tmp_path / "probe.ivy"
+        ivy.write_text("#lang ivy1.7\n# PROBE_KIND(2026-01-01): a\n")
+
+        assert helpers.count_claims(ivy.read_text())["probe_kind"] == 1
+        fields = build.session_fields(
+            [str(ivy)], {"session_id": "claim-kinds-table", "cwd": str(tmp_path)}
+        )
+        assert fields["claims"] == "1 probe kinds"
+
+
+class TestTheDeferredLocatorHasOneForm:
+    """A deferred site carries one `# DEFERRED t-<12 hex>` line naming its work ticket.
+
+    The reason lives in the ticket's deferral, so the line carries the id and nothing else,
+    and the counter reads that one form only: a dated form or a `//` line (which Ivy does not
+    read as a comment) is not a deferral.
+    """
+
+    @staticmethod
+    def _count_claims(monkeypatch):
+        monkeypatch.syspath_prepend(str(Path(PLUGIN_ROOT) / "hooks" / "scripts"))
+        from render.summary.helpers import count_claims
+
+        return count_claims
+
+    def test_the_ticket_line_counts(self, monkeypatch):
+        count_claims = self._count_claims(monkeypatch)
+        assert count_claims("require x;  # DEFERRED t-0123456789ab\n")["deferred"] == 1
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "# DEFERRED(2026-01-01): later\n",
+            "// DEFERRED 2026-01-01: later\n",
+            "# DEFERRED t-0123\n",
+            "# DEFERRED bgp/t-0123456789ab\n",
+            "# DEFERRED t-0123456789abcd\n",
+        ],
+    )
+    def test_no_other_form_counts(self, monkeypatch, line):
+        count_claims = self._count_claims(monkeypatch)
+        assert count_claims(line)["deferred"] == 0
+
 
 def _row(ts, type_, payload, session_id=_DEFAULT_SESSION_ID, workflow="refine"):
     return {
@@ -277,6 +368,56 @@ class TestWorkflowSections:
         assert text.index("## Refine (bgp)") < text.index("## Experiment (bgp)")
         assert "outcome: completed" in text
         assert "- IUT results: picoquic NON_COMPLIANT" in text
+
+    def test_a_run_whose_workflow_has_no_template_is_left_out_and_a_warning_says_so(
+        self, tmp_path
+    ):
+        """No stand-in section, no count, and one warning per workflow and home.
+
+        A workflow name outside the templated set reaches the journal when a
+        ``set`` names one (both writers warn and still write it), and every row
+        filed while that flag is live carries it.
+        """
+        _seed_rows(
+            tmp_path,
+            [
+                _row(
+                    "2026-10-20T09:00:00+00:00",
+                    "verify_result",
+                    {"status": "FAIL", "isolate": "this"},
+                ),
+                _row(
+                    "2026-10-20T09:10:00+00:00",
+                    "decision",
+                    {"summary": "a", "context": "b"},
+                    workflow="scaffold",
+                ),
+                _row(
+                    "2026-10-20T09:20:00+00:00",
+                    "verify_result",
+                    {"status": "PASS", "isolate": "other"},
+                ),
+                _row(
+                    "2026-10-20T09:30:00+00:00",
+                    "decision",
+                    {"summary": "c", "context": "d"},
+                    workflow="scaffold",
+                ),
+            ],
+        )
+        output = run_hook(tmp_path)
+        msg = output["systemMessage"]
+        # The two refine runs render; the two scaffold runs are not counted.
+        assert "[ivy-summary] recorded session summary (2 workflow section(s))" in msg
+        text = Path(msg.rsplit(" to ", 1)[1]).read_text()
+        assert "## Refine (bgp)" in text
+        assert "## scaffold" not in text
+        template = Path(PLUGIN_ROOT) / "styles" / "summaries" / "scaffold.md"
+        warning = (
+            f"[ivy-summary] workflow 'scaffold' in bgp has no summary template at "
+            f"{template}; its run is left out of the summary"
+        )
+        assert msg.count(warning) == 1, msg
 
 
 _PER_ACTION_FAIL = {

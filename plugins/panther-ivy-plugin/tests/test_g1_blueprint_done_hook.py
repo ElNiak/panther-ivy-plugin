@@ -32,6 +32,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._reply import reply_blocks
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -112,8 +114,9 @@ def _set_payload(
         "hook_event_name": "PostToolUse",
         "tool_name": TOOL,
         "tool_input": tool_input,
-        # What Claude Code delivers: the server's structuredContent, as JSON text.
-        "tool_response": json.dumps(response),
+        # What Claude Code delivers: the reply's text blocks, opening with the
+        # reply header the engine writes for the result.
+        "tool_response": reply_blocks(response),
     }
 
 
@@ -295,10 +298,10 @@ def test_a_refused_set_writes_nothing(tmp_path):
 
 
 def test_an_unreadable_response_writes_nothing(tmp_path):
-    """Fail closed: a response that is not the engine's dict proves no accepted set."""
+    """Fail closed: a response with no reply header proves no accepted set."""
     protocol_dir = _protocol_dir(tmp_path)
     payload = _set_payload(protocol_dir=protocol_dir)
-    payload["tool_response"] = "## Workflow state\n\nrendered markdown, no structuredContent"
+    payload["tool_response"] = '{"success": true, "journal_event_ids": []}'
 
     out = _run(tmp_path, payload)
 

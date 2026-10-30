@@ -31,6 +31,10 @@ class Kind(Enum):
     ``TEXT`` is a whole document a person reads (the session summary's
     markdown), stored as written rather than as JSON; added 2026-09-23 by the
     style-composition map, ticket 10, because ``DOCUMENT`` holds only a dict.
+
+    ``TALLY`` is one JSON value per key, a list or an object: a gate's tally
+    is an object holding the dispatch row it answers beside its entries, and
+    one value keeps the two under one lock.
     """
 
     FLAG = "flag"
@@ -47,7 +51,6 @@ _LOCKED = frozenset({Kind.COUNTER, Kind.DOCUMENT, Kind.TALLY, Kind.TEXT})
 _SAFE = re.compile(r"[^A-Za-z0-9_-]")
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 _REGISTRY: dict[str, "Slot"] = {}
-_MAX_ROW_BYTES = 1024
 
 _WARNED: set[str] = set()
 """Warn-once keys already emitted, scoped to the PROCESS, not to a handle.
@@ -452,7 +455,7 @@ class SideState:
             return None
         if slot.kind is Kind.DOCUMENT and not isinstance(data, dict):
             return None
-        if slot.kind is Kind.TALLY and not isinstance(data, list):
+        if slot.kind is Kind.TALLY and not isinstance(data, (list, dict)):
             return None
         return data
 
@@ -558,7 +561,7 @@ class SideState:
             Kind.COUNTER: int,
             Kind.DOCUMENT: dict,
             Kind.KEYED_SET: str,
-            Kind.TALLY: list,
+            Kind.TALLY: (list, dict),
             Kind.TEXT: str,
         }[slot.kind]
         return isinstance(value, expected) and not (expected is int and isinstance(value, bool))
@@ -572,17 +575,21 @@ class SideState:
         if path is None:
             return False
         line = json.dumps(row, ensure_ascii=False, default=str)
-        if len(line.encode("utf-8")) > _MAX_ROW_BYTES:
-            self._warn_once(slot, "row exceeds 1 KB; O_APPEND atomicity is not guaranteed")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             if slot.rotate is not None:
-                # Only the rotation takes the lock. The append itself stays an
-                # unlocked O_APPEND write, which is atomic for rows under
-                # `_MAX_ROW_BYTES` and is why this kind never needed a lock;
-                # what is not atomic is the rename chain `_maybe_rotate` walks.
+                # Only the rotation takes the lock: what is not atomic is the
+                # rename chain `_maybe_rotate` walks.
                 with _locked(path):
                     _maybe_rotate(path, *slot.rotate)
+            # The append is one unlocked write of the whole line to a file
+            # opened in append mode (O_APPEND), and no row size is checked.
+            # Eight processes appending at once through these two lines, with
+            # rows of 1.5 to 70 KB, tore no line and lost no row on macOS on a
+            # local disk, and none of about 1.9 million rows recorded there,
+            # the largest 9.8 KB, failed to parse. POSIX states an append limit
+            # only for pipes, so no guarantee is claimed for another
+            # filesystem, such as a network mount.
             with path.open("a", encoding="utf-8") as handle:
                 handle.write(line + "\n")
             return True

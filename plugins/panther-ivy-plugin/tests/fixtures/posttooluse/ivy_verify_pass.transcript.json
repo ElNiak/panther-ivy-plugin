@@ -1,5 +1,5 @@
 {
-  "session_id": "135acf24-0000-0000-0000-000000000000",
+  "session_id": "00000000-0000-4000-8000-000000000003",
   "hook_event_name": "PostToolUse",
   "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify",
   "tool_input": {
@@ -8,9 +8,55 @@
   "tool_response": [
     {
       "type": "text",
-      "text": "## Verification: PASS\n**Duration**: 0.38s\n\n### Error Summary\nOK"
+      "text": "**Outcome**: PASS\n**Evidence**: checks, 3 evaluated, 3 discharged, 0 refuted, 0 skipped\n**Subjects**: `this`, `scaffold_model`\n**Contract**: 1.0.0\n**Success**: true\n**Duration**: 0.38s\n\n## Verification: PASS\n**Duration**: 0.38s\n\n### Error Summary\nOK"
     }
   ],
-  "_provenance": "transcript 135acf24 2026-03-20",
-  "_provenance_note": "tool_response text is the transcript-verified string verbatim; the envelope around it (session_id, tool_input) is synthetic because no session has recorded the hook-side stdin for an ivy-tools call. observe.py now captures it, so the next session can replace this file wholesale -- unwrap_tool_response tolerates every shape the runtime might use, so a swap is a file change, not a code change."
+  "_provenance": "ivy-lsp _format_result, 2026-10-29",
+  "_provenance_note": "tool_response is the reply the engine renders for _result, a text-block list as Claude Code delivers it to a hook since the engine sends no structuredContent on stdio. _result is a result dict reconstructed field by field from the rendered markdown this fixture held before (a recorded transcript, 2026-03-20); an outcome it lacked was computed by the engine's own function for this tool. Regenerate it by rendering _result with ivy-lsp's _format_result; never edit the reply by hand.",
+  "_result": {
+    "success": true,
+    "diagnostics": [],
+    "diagnostic_count": 0,
+    "error_summary": "OK",
+    "check_results": {
+      "total": 3,
+      "passed": 3,
+      "failed": 0,
+      "isolate_summary": [
+        {
+          "name": "this",
+          "passed": 2,
+          "failed": 0
+        },
+        {
+          "name": "scaffold_model",
+          "passed": 1,
+          "failed": 0
+        }
+      ],
+      "failed_checks": []
+    },
+    "duration_seconds": 0.38,
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_verify",
+      "status": "PASS",
+      "reason": null,
+      "detail": "",
+      "evidence": {
+        "kind": "checks",
+        "evaluated": 3,
+        "discharged": 3,
+        "refuted": 0,
+        "skipped": 0,
+        "subjects": [
+          "this",
+          "scaffold_model"
+        ],
+        "unevaluated": [],
+        "witness": {}
+      },
+      "partial": false
+    }
+  }
 }

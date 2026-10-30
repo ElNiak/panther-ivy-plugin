@@ -23,7 +23,7 @@ For each `assertion_failed` line:
 
 1. Extract `file.ivy: line N`.
 2. Read the file at that line to find the `require` statement.
-3. Look for RFC bracket tags (`# [rfc4271:X.Y]`) on or near that line.
+3. Look for RFC tags (`# [rfc4271:X.Y]`) on or near that line.
 4. Record: which requirement violated, send or receive side (`_generating` check).
 
 ### Step 3: Parse serializer debug output

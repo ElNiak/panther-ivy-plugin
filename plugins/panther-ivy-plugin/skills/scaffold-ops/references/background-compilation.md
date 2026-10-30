@@ -20,7 +20,8 @@ Spawn a background subagent with a self-contained prompt:
 Agent(
   description: "Background ivy_compile",
   run_in_background: true,
-  prompt: "Call the ivy_compile MCP tool with relative_path='<path>' and target='test' in workspace '<protocol>'.
+  prompt: "Call the ivy_compile MCP tool with relative_path='<path>', target='test' and protocol='<protocol>' in workspace '<protocol>'.
+           Report the reply header's **Preserved** line whole.
            Report the full result: success/failure, any error messages with line numbers, duration.
            If the tool errors or times out, report that too."
 )
@@ -43,7 +44,7 @@ Avoid calling `ivy_verify` or `ivy_compile` in the main conversation while a bac
 
 When the background agent completes, read its result and integrate into the current workflow phase:
 
-- **SUCCESS**: Update `build-state.yaml` layer status, proceed to next layer or Phase 4.
+- **SUCCESS**: Close the file's work ticket done, citing the compile's preserved output (`references/layer-scaffolding.md` Step 2), and proceed to the next file or Phase 4. The background compile must pass `protocol` for its output to be kept.
 - **FAILURE**: Dispatch `ivy-refiner-agent` with the error output, fix inline, recompile (synchronously, since the feedback loop is needed).
 - **ERROR/TIMEOUT**: Report to user, offer to retry synchronously.
 

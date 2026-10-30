@@ -3,9 +3,9 @@
 Statusline Repair map, ticket 19, landing ticket 10's rulings for the liveness
 writer (W3):
 
-- **Q1/Q9** -- the ``mcp`` Session section is written to
-  ``<hash>/sessions/<sid>/session.json``, so two sessions of one workspace keep
-  two answers; until 19 it went to the workspace-wide ``default`` partition and
+- **Q1/Q9** -- the ``mcp`` Session section is written to this session's
+  ``statusline-session.json`` in its Session folder, so two sessions of one
+  workspace keep two answers; until 19 it went to the workspace-wide ``default`` partition and
   the last session to call a tool decided every bar.
 - **Q3** -- when neither tier decides (no PID file of this session's server whose
   liveness could be read, and no port file for the TCP check) the hook records
@@ -31,6 +31,7 @@ import os
 import re
 import socket
 import sys
+import time
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +44,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = PLUGIN_ROOT / "hooks" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+import lib.server_evidence as se  # noqa: E402
 import lib.statusline_cache as sc  # noqa: E402
 
 HEALTH = SCRIPTS / "mcp" / "health.py"
@@ -89,7 +91,7 @@ def _load(monkeypatch: pytest.MonkeyPatch, states: dict[int, str]):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     monkeypatch.setattr(
-        mod.server_evidence._session(), "pid_state", lambda pid: states[pid]
+        importlib.import_module("lib.hook_utils.session"), "pid_state", lambda pid: states[pid]
     )
     return mod
 
@@ -380,7 +382,7 @@ class TestEachSessionRecordsItsOwnServer:
         assert _mcp(ws, SID)["status"] == "up"
         assert _mcp(ws, PEER) == {
             "status": "down",
-            "last_error": "pid-check-failed",
+            "last_error": "died",
             "last_checked_at": _mcp(ws, PEER)["last_checked_at"],
         }
         default = sc.cache_path_for(str(ws), "default")
@@ -388,22 +390,31 @@ class TestEachSessionRecordsItsOwnServer:
 
 
 # The model's hint on a failed check. The wire probe case `mcp-pretooluse-after-mcp-death`
-# matches its opening words, and `test_wire_probe_kill.py` pins that token, so ticket 60
+# matches its opening words, and `test_wire_probe_cli.py` pins that token, so ticket 60
 # leaves it as it was.
 FAILED_HINT = (
     "MCP liveness check failed. If this persists, ask the user to run "
     "/mcp to reconnect the Ivy MCP server."
 )
 
+# The model's hint over a refused sidecar port, which takes no strike: the server runs the call
+# without the sidecar. The wire probe case `mcp-health-refused-port-no-strike` matches its words.
+REFUSED_PORT_HINT = (
+    "This workspace's MCP sidecar port refuses connections, so this session's MCP server "
+    "runs the call itself instead of delegating it. A refused port is not counted as a "
+    "strike toward the breaker."
+)
+
 
 class TestAFailedCheckIsNamedOnItsLine:
     """Statusline Repair ticket 60: the user's line says the liveness check failed, and why.
 
-    The deny is driven on the refusing-sidecar path because that is the only one that
-    reaches it: a dead PID file is unlinked on its first strike, so the next call finds
-    neither tier deciding, records ``unknown`` and resets the breaker. A PID whose
-    liveness cannot be read is never unlinked, and its name carries the workspace hash
-    the port file is looked up by -- the shape of ticket 42's wire run.
+    A refusing sidecar is driven beside a PID file whose liveness cannot be read: such a
+    file is never unlinked, and its name carries the workspace hash the port file is
+    looked up by. That check records ``down`` and takes no strike. The strikes to the
+    deny are driven on the dead-server path, with a fresh dead PID file before each
+    call, because each strike unlinks the file it found; a refused port meets a count
+    already at the ceiling and is still denied.
     """
 
     DEAD = "[ivy-health] liveness check FAILED: this session's MCP server process is dead"
@@ -428,54 +439,114 @@ class TestAFailedCheckIsNamedOnItsLine:
 
         path = sc.session_path_for(str(ws), SID)
         assert _line(out) == (
-            f"{self.DEAD} (pid-check-failed; strike 1 of 3); "
+            f"{self.DEAD} (died; strike 1 of 3); "
             f"recorded mcp status to {path}"
         )
-        assert _mcp(ws)["last_error"] == "pid-check-failed"
+        assert _mcp(ws)["last_error"] == "died"
         assert out["hookSpecificOutput"]["additionalContext"] == FAILED_HINT
         assert "permissionDecision" not in json.dumps(out)
 
-    def test_a_refusing_sidecar_counts_its_strikes_to_the_deny(
+    PAYLOAD = {"session_id": SID, "hook_event_name": "PreToolUse"}
+
+    def _dead_server_calls(self, mod, monkeypatch, capsys, seeds, n: int) -> list[dict]:
+        """``n`` calls, each meeting a fresh dead PID file of this session."""
+        outs = []
+        for pid in range(201, 201 + n):
+            seeds.pid(SID, pid)
+            outs.append(_call(mod, monkeypatch, capsys, SID))
+        return outs
+
+    def test_a_dead_server_counts_its_strikes_to_the_deny(
         self, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
     ):
         """Strikes 1 and 2 are allowed and numbered; the third says it is denied, and is."""
-        self._refusing_sidecar(run_dir, server_evidence_seeds)
-        mod = _load(monkeypatch, {101: "unknown"})
+        mod = _load(monkeypatch, {201: "dead", 202: "dead", 203: "dead"})
 
-        first = _call(mod, monkeypatch, capsys, SID)
-        second = _call(mod, monkeypatch, capsys, SID)
-        third = _call(mod, monkeypatch, capsys, SID)
+        first, second, third = self._dead_server_calls(
+            mod, monkeypatch, capsys, server_evidence_seeds, 3
+        )
 
         recorded = f"recorded mcp status to {sc.session_path_for(str(ws), SID)}"
-        assert _line(first) == (
-            f"{self.REFUSED} (tcp-unreachable; strike 1 of 3); {recorded}"
-        )
-        assert _line(second) == (
-            f"{self.REFUSED} (tcp-unreachable; strike 2 of 3); {recorded}"
-        )
+        assert _line(first) == f"{self.DEAD} (died; strike 1 of 3); {recorded}"
+        assert _line(second) == f"{self.DEAD} (died; strike 2 of 3); {recorded}"
         assert _line(third) == (
-            f"{self.REFUSED} (tcp-unreachable; 3 consecutive failures, call denied); "
-            f"{recorded}"
+            f"{self.DEAD} (died; 3 consecutive failures, call denied); {recorded}"
         )
         assert "permissionDecision" not in json.dumps(first)
         assert "permissionDecision" not in json.dumps(second)
         assert third["hookSpecificOutput"]["permissionDecision"] == "deny"
-        assert first["hookSpecificOutput"]["additionalContext"] == FAILED_HINT
+
+    def test_a_refusing_sidecar_takes_no_strike(
+        self, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
+    ):
+        """Three calls over a refused port are allowed, and none takes a strike.
+
+        Each records ``down`` and says why no strike was taken, and the model is told the
+        call runs without the sidecar.
+        """
+        self._refusing_sidecar(run_dir, server_evidence_seeds)
+        mod = _load(monkeypatch, {101: "unknown"})
+
+        outs = [_call(mod, monkeypatch, capsys, SID) for _ in range(3)]
+
+        recorded = f"recorded mcp status to {sc.session_path_for(str(ws), SID)}"
+        for out in outs:
+            assert _line(out) == (
+                f"{self.REFUSED} (tcp-unreachable; no strike for a refused port, "
+                f"0 of 3 recorded); {recorded}"
+            )
+            assert "permissionDecision" not in json.dumps(out)
+            assert out["hookSpecificOutput"]["additionalContext"] == REFUSED_PORT_HINT
+        assert mod.mcp_failure_count(self.PAYLOAD) == 0
         assert _mcp(ws)["last_error"] == "tcp-unreachable"
+
+    def test_a_refused_port_leaves_the_count_as_it_stands(
+        self, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
+    ):
+        """Two strikes from a dead server stay two: a refused port neither adds nor resets."""
+        self._refusing_sidecar(run_dir, server_evidence_seeds)
+        mod = _load(monkeypatch, {101: "unknown"})
+        mod.bump_mcp_failures(self.PAYLOAD)
+        mod.bump_mcp_failures(self.PAYLOAD)
+
+        out = _call(mod, monkeypatch, capsys, SID)
+
+        assert _line(out).startswith(
+            f"{self.REFUSED} (tcp-unreachable; no strike for a refused port, "
+            "2 of 3 recorded); "
+        )
+        assert mod.mcp_failure_count(self.PAYLOAD) == 2
+        assert "permissionDecision" not in json.dumps(out)
+
+    def test_a_count_at_the_ceiling_still_denies_over_a_refused_port(
+        self, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
+    ):
+        """No strike is taken, and the count already standing at the ceiling still denies."""
+        self._refusing_sidecar(run_dir, server_evidence_seeds)
+        mod = _load(monkeypatch, {101: "unknown"})
+        for _ in range(3):
+            mod.bump_mcp_failures(self.PAYLOAD)
+
+        out = _call(mod, monkeypatch, capsys, SID)
+
+        recorded = f"recorded mcp status to {sc.session_path_for(str(ws), SID)}"
+        assert _line(out) == (
+            f"{self.REFUSED} (tcp-unreachable; no strike for a refused port, "
+            f"3 consecutive failures recorded, call denied); {recorded}"
+        )
+        assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert mod.mcp_failure_count(self.PAYLOAD) == 3
 
     def test_the_ceiling_on_the_line_is_the_breakers_own(
         self, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
     ):
         """A raised threshold moves the line and the deny together."""
-        self._refusing_sidecar(run_dir, server_evidence_seeds)
-        mod = _load(monkeypatch, {101: "unknown"})
+        mod = _load(monkeypatch, {201: "dead", 202: "dead", 203: "dead"})
         monkeypatch.setattr(mod, "MAX_CONSECUTIVE_MCP_FAILURES", 4)
 
-        outs = [_call(mod, monkeypatch, capsys, SID) for _ in range(3)]
+        outs = self._dead_server_calls(mod, monkeypatch, capsys, server_evidence_seeds, 3)
 
-        assert _line(outs[2]).startswith(
-            f"{self.REFUSED} (tcp-unreachable; strike 3 of 4); "
-        )
+        assert _line(outs[2]).startswith(f"{self.DEAD} (died; strike 3 of 4); ")
         assert "permissionDecision" not in json.dumps(outs[2])
 
     def test_recent_errors_follow_the_failure_when_there_are_some(
@@ -486,42 +557,280 @@ class TestAFailedCheckIsNamedOnItsLine:
         Only this path can show them: a log whose owner is definitely dead is not read.
         """
         self._refusing_sidecar(run_dir, server_evidence_seeds)
-        server_evidence_seeds.log(SID, 101, "ivy ERROR boom\n")
+        floor = se.mcp_pid_start_time(SID)
+        assert floor is not None
+        after = datetime.fromtimestamp(floor + 60).strftime("%Y-%m-%d %H:%M:%S,000")
+        server_evidence_seeds.log(SID, 101, f"{after} ivy_lsp.mcp.tools ERROR: boom\n")
         mod = _load(monkeypatch, {101: "unknown"})
 
         out = _call(mod, monkeypatch, capsys, SID)
 
         path = sc.session_path_for(str(ws), SID)
         assert _line(out) == (
-            f"{self.REFUSED} (tcp-unreachable; strike 1 of 3); 1 recent errors "
-            "(0 crashes / 0 timeouts / 0 connection / 1 other) (log owner undetermined); "
-            f"recorded mcp status to {path}"
+            f"{self.REFUSED} (tcp-unreachable; no strike for a refused port, 0 of 3 recorded); "
+            "1 recent errors (0 crashes / 0 timeouts / 0 connection / 1 other) "
+            f"(log owner undetermined); recorded mcp status to {path}"
         )
 
     def test_a_strike_that_was_not_kept_is_not_numbered(
         self, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
     ):
         """``bump_mcp_failures`` answers 0 when its write was not applied."""
-        self._refusing_sidecar(run_dir, server_evidence_seeds)
-        mod = _load(monkeypatch, {101: "unknown"})
+        server_evidence_seeds.pid(SID, 201)
+        mod = _load(monkeypatch, {201: "dead"})
         monkeypatch.setattr(mod, "bump_mcp_failures", lambda hook_input: 0)
 
         out = _call(mod, monkeypatch, capsys, SID)
 
-        assert _line(out).startswith(
-            f"{self.REFUSED} (tcp-unreachable; strike not counted); "
-        )
+        assert _line(out).startswith(f"{self.DEAD} (died; strike not counted); ")
         assert "permissionDecision" not in json.dumps(out)
 
     def test_a_token_with_no_words_is_named_by_its_token(
-        self, ws, run_dir, server_evidence_seeds, monkeypatch
+        self, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
     ):
-        """A token nothing words still yields a line: the breaker must not crash open."""
-        mod = _load(monkeypatch, {})
+        """A token nothing words still yields a line: the breaker must not crash open.
 
-        summary, hint = mod._build_health_summary(
-            False, SID, last_error="probe-token", failures=1
+        The rule's value is the hook's input, so a cause the rule might come to return is handed
+        through it.
+        """
+        mod = _load(monkeypatch, {})
+        monkeypatch.setattr(
+            mod.server_evidence,
+            "mcp_section",
+            lambda *args, **kwargs: {"status": "down", "last_error": "probe-token"},
         )
 
-        assert summary == "[ivy-health] liveness check FAILED (probe-token; strike 1 of 3)"
-        assert hint == FAILED_HINT
+        out = _call(mod, monkeypatch, capsys, SID)
+
+        path = sc.session_path_for(str(ws), SID)
+        assert _line(out) == (
+            "[ivy-health] liveness check FAILED (probe-token; strike 1 of 3); "
+            f"recorded mcp status to {path}"
+        )
+        assert out["hookSpecificOutput"]["additionalContext"] == FAILED_HINT
+
+
+class TestTheStalePortUnlink:
+    """The liveness check's removal of a stale port file.
+
+    Stale is older than ``STALE_PORT_AGE_S`` by the file's own mtime, its port refusing. The
+    check reads the port when Tier 1 is undetermined.
+    """
+
+    @staticmethod
+    def _stale_port_file(run_dir: Path, seeds) -> Path:
+        seeds.pid(SID, 101)
+        port_file = run_dir / f"ivy-mcp-{seeds.WS_HASH}.port"
+        port_file.write_text(str(_closed_port()))
+        old_ns = time.time_ns() - (se.STALE_PORT_AGE_S + 60) * 1_000_000_000
+        os.utime(port_file, ns=(old_ns, old_ns))
+        return port_file
+
+    def test_an_unchanged_stale_port_file_is_removed(
+        self, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
+    ):
+        """Nothing rewrote it after the read, so it goes."""
+        port_file = self._stale_port_file(run_dir, server_evidence_seeds)
+        mod = _load(monkeypatch, {101: "unknown"})
+
+        _call(mod, monkeypatch, capsys, SID)
+
+        assert not port_file.exists()
+
+    @staticmethod
+    def _rewrite_after_the_read(mod, monkeypatch: pytest.MonkeyPatch, rewrite) -> None:
+        """Run ``rewrite`` on the port file between the reading and the hook's unlink."""
+        read = mod.server_evidence.sidecar_port
+
+        def read_then_rewrite(session_id: str):
+            evidence = read(session_id)
+            rewrite(Path(evidence.port_file))
+            return evidence
+
+        monkeypatch.setattr(mod.server_evidence, "sidecar_port", read_then_rewrite)
+
+    def test_a_port_file_rewritten_with_another_port_is_kept(
+        self, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
+    ):
+        """A new host wrote its own port. Its mtime is put back, so only the port tells."""
+        port_file = self._stale_port_file(run_dir, server_evidence_seeds)
+        other = "1" if port_file.read_text() != "1" else "2"
+        mod = _load(monkeypatch, {101: "unknown"})
+
+        def rewrite(path: Path) -> None:
+            before = path.stat()
+            path.write_text(other)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        self._rewrite_after_the_read(mod, monkeypatch, rewrite)
+        _call(mod, monkeypatch, capsys, SID)
+
+        assert port_file.read_text() == other
+
+    def test_a_port_file_rewritten_with_the_same_port_is_kept(
+        self, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
+    ):
+        """The new host got the very port that refused; its write moved the mtime."""
+        port_file = self._stale_port_file(run_dir, server_evidence_seeds)
+        written = port_file.read_text()
+        mod = _load(monkeypatch, {101: "unknown"})
+
+        def rewrite(path: Path) -> None:
+            path.write_text(written)
+            now = time.time_ns()
+            os.utime(path, ns=(now, now))
+
+        self._rewrite_after_the_read(mod, monkeypatch, rewrite)
+        _call(mod, monkeypatch, capsys, SID)
+
+        assert port_file.read_text() == written
+
+
+_RECORDS = PLUGIN_ROOT / "tests" / "fixtures" / "mcp_log_records"
+_HEADER_TIME = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}")
+
+
+class TestRecentErrorsAreLogRecords:
+    """The line counts log records at ERROR or CRITICAL, never a line that quotes the words.
+
+    A record of the engine's log is a timestamped header line, ``<date> <time>,<ms> <logger>
+    <LEVEL>: <message>``, and the untimestamped lines under it, such as a traceback. A record
+    counts once, and only when its level is ERROR or CRITICAL: a CRITICAL record is a crash, and
+    an ERROR record is a timeout, a connection error or other by its header message's words
+    alone. Lines with no header above them in the tail count nothing, and the PID-start floor
+    keeps or drops a record whole, by its header's time.
+
+    Each case's tail is a fixture under ``fixtures/mcp_log_records/``, copied byte for byte from a
+    real log (one copy of a record the launcher wrote twice):
+
+    - ``dump_catalog_reply.log``: ``ivy-mcp-2026-10-24T095030-81152.log:559``, the MCP client's
+      DEBUG dump of the sidecar's tool catalog, which quotes ``ERROR`` and ``traceback``. The
+      client logs the sidecar's whole replies at DEBUG, so the line read such a dump as a crash
+      over a healthy server;
+    - ``dump_status_error.log``: the same log's ``:1057``, a DEBUG dump of a reply carrying
+      ``'status': 'ERROR'``;
+    - ``warning_sidecar_error.log``: ``ivy-mcp-2026-10-05T132559-92580.log:925``, a WARNING
+      ``[SIDECAR-ERROR]``, after which the call ran locally;
+    - ``warning_with_traceback.log``: ``ivy-mcp-2026-10-06T072735-46404.log:1640-1654``, a WARNING
+      with its traceback;
+    - ``error_timed_out.log``: ``ivy-mcp-2026-10-23T155149-94554.log:1104``, an ERROR ``MCP tool …
+      timed out``;
+    - ``error_chained_from_a_timeout_staged.log``: staged, not observed. No real ERROR record
+      carries a timeout or connection word only below its header, so this one was produced by
+      the engine's own ``safe_tool`` handler ("Unhandled exception in MCP tool …", logged with its
+      traceback by the engine's file handler) on a tool whose error is chained from the
+      TimeoutError that ``asyncio.timeout`` raises: its traceback names asyncio's ``timeouts.py``,
+      its header does not;
+    - ``critical_mcp_fatal.log``: lines 8-16 of the log ivy-lsp's
+      ``tests/test_mcp_mode_restarts.py::test_a_group_of_other_errors_ends_the_process_at_once``
+      writes, the engine's ``[MCP-FATAL] Ivy MCP server crashed`` record with its traceback (no
+      production log holds a CRITICAL record);
+    - ``tail_starting_mid_record.log``: ``ivy-mcp-2026-10-28T102643-22450.log:533-582``, a 50-line
+      window whose first lines are the traceback of an ERROR record whose header falls outside it;
+    - ``launcher_traceback.log``: ``ivy-mcp-2026-10-08T145132-59875.log:1-3``, the launcher's own
+      ``[ivy-mcp] Traceback`` output, written before the engine's first record.
+    """
+
+    @staticmethod
+    def _seed(seeds, text: str, floor_offset: float = -60.0) -> None:
+        """Seed this session's live server with ``text`` as its log.
+
+        The PID file is dated ``floor_offset`` seconds from the log's first header, so by default
+        the floor falls before every record of the tail; a log with no header keeps the file's
+        own time, as nothing in it is a record.
+        """
+        pid_file = seeds.pid(SID, 101)
+        for line in text.splitlines():
+            stamp = _HEADER_TIME.match(line)
+            if stamp:
+                floor = (
+                    datetime.strptime(stamp.group(0), "%Y-%m-%d %H:%M:%S,%f").timestamp()
+                    + floor_offset
+                )
+                os.utime(pid_file, (floor, floor))
+                break
+        seeds.log(SID, 101, text)
+
+    @pytest.mark.parametrize(
+        ("fixture", "errors"),
+        [
+            ("dump_catalog_reply.log", None),
+            ("dump_status_error.log", None),
+            ("warning_sidecar_error.log", None),
+            ("warning_with_traceback.log", None),
+            (
+                "error_timed_out.log",
+                "1 recent errors (0 crashes / 1 timeouts / 0 connection / 0 other)",
+            ),
+            (
+                "error_chained_from_a_timeout_staged.log",
+                "1 recent errors (0 crashes / 0 timeouts / 0 connection / 1 other)",
+            ),
+            (
+                "critical_mcp_fatal.log",
+                "1 recent errors (1 crashes / 0 timeouts / 0 connection / 0 other)",
+            ),
+            ("tail_starting_mid_record.log", None),
+            ("launcher_traceback.log", None),
+        ],
+    )
+    def test_a_record_counts_once_at_its_headers_level(
+        self, fixture, errors, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
+    ):
+        """Every record of the tail is judged: the floor falls before the first header."""
+        self._seed(server_evidence_seeds, (_RECORDS / fixture).read_text())
+        mod = _load(monkeypatch, {101: "alive"})
+
+        out = _call(mod, monkeypatch, capsys, SID)
+
+        path = sc.session_path_for(str(ws), SID)
+        assert _line(out) == f"[ivy-health] {errors or 'OK'}; recorded mcp status to {path}"
+
+    def test_a_record_written_twice_counts_twice(
+        self, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
+    ):
+        """The launcher writes each WARNING-or-above record twice (the log's lines 1104 and 1105).
+
+        Nothing collapses a record with its copy, so one ERROR counts 2 until that double write
+        stops.
+        """
+        self._seed(server_evidence_seeds, (_RECORDS / "error_timed_out.log").read_text() * 2)
+        mod = _load(monkeypatch, {101: "alive"})
+
+        out = _call(mod, monkeypatch, capsys, SID)
+
+        path = sc.session_path_for(str(ws), SID)
+        assert _line(out) == (
+            "[ivy-health] 2 recent errors (0 crashes / 2 timeouts / 0 connection / 0 other); "
+            f"recorded mcp status to {path}"
+        )
+
+    @pytest.mark.parametrize(
+        ("floor_offset", "errors"),
+        [(60.0, None), (-60.0, "1 recent errors (0 crashes / 0 timeouts / 0 connection / 1 other)")],
+        ids=["floor-after-header-drops-the-whole-record", "floor-before-header-keeps-it"],
+    )
+    def test_the_floor_keeps_or_drops_a_record_whole_by_its_headers_time(
+        self, floor_offset, errors, ws, run_dir, server_evidence_seeds, monkeypatch, capsys
+    ):
+        """A record is dated by its header: its traceback lines go or stay with it."""
+        text = (_RECORDS / "error_chained_from_a_timeout_staged.log").read_text()
+        self._seed(server_evidence_seeds, text, floor_offset)
+        mod = _load(monkeypatch, {101: "alive"})
+
+        out = _call(mod, monkeypatch, capsys, SID)
+
+        path = sc.session_path_for(str(ws), SID)
+        assert _line(out) == f"[ivy-health] {errors or 'OK'}; recorded mcp status to {path}"
+
+
+def test_the_location_wire_case_names_this_sessions_file_in_its_session_folder():
+    # cache-shared-sections asserts where the line files `mcp`: its debug.txt check is the
+    # session file the line names. The statusline cache's old per-session layout is written
+    # by nothing, so a check naming it could only miss.
+    case_file = PLUGIN_ROOT / "scripts" / "probe" / "cases" / "cache-shared-sections.json"
+    files = json.loads(case_file.read_text())["expect"]["files"]
+    debug = [f for f in files if f["path"] == "{run}/debug.txt"]
+    assert debug == [{"path": "{run}/debug.txt", "contains": "sessions/{sid}/statusline-session.json"}]
+    old_layout = {"path": "{scratch}/statusline-cache/*/sessions/{sid}", "absent": True}
+    assert old_layout in files

@@ -110,13 +110,18 @@ The reviewer agent absorbs RFC requirement extraction and traceability audit inl
    ```
    ivy_extract_requirements(mode="structured")
    ```
-   For manifest-style output suitable for cross-checking against existing YAML manifests, call instead with `output="manifest"`.
-2. **Measure coverage.** Call:
+   For manifest-style output suitable for cross-checking against existing YAML manifests, call instead with `mode="manifest"`.
+2. **Measure coverage for the protocol under review.** Make two calls:
    ```
-   ivy_coverage(mode="matrix")
+   ivy_coverage(mode="gaps", protocol="<protocol>")
+   ivy_coverage(mode="stats", protocol="<protocol>", relative_path="<path under review>")
    ```
-   Use `mode="stats"` for headline coverage numbers, `mode="gaps"` for an uncovered-requirement list, and `mode="diff"` to compare against a prior run.
-3. **Read bracket-tag annotations.** Scan `.ivy` files for `# [rfcNNNN:X.Y]` annotations and align against the extracted requirement set.
+   The first lists the protocol's uncovered requirements: read `uncoveredRfcRequirements` and the `summary` counts. Its `orphanRequirements` and `unguardedStateVars` cover the protocol's folder, since a call that names a protocol and no path reads `protocol-testing/<protocol>/`, as the second call does with that path. The second gives the counts by level. Its path is `protocol-testing/<protocol>/` when the review is of a protocol, and the test file when the user names one test; the test file's figure is the methodology's per-endpoint figure. An empty scope means no clause in that path carries a tag. The matrix (`mode="matrix"`) lists the named protocol's own requirements, cut at 50 rows. Use `mode="diff"` to compare against a prior run.
+
+   If a test-file path is refused with ERROR `no_test_scope`, the refusal names its cause. Call `stats` again with `protocol-testing/<protocol>/` as the path, report that figure as protocol-wide, and say in your reply which cause the refusal named.
+
+   Report the counts as the result gives them, with its `index_freshness` beside them. A result that is not `fresh` can still count a tag written earlier in the session, so it stands as read. When Grep finds a tag on disk for a requirement the result lists as uncovered, say that the result may predate that tag.
+3. **Read RFC-tag annotations.** Scan `.ivy` files for `# [rfcNNNN:X.Y]` annotations and align against the extracted requirement set.
 4. **Report by priority** — covered/total for MUST, SHOULD, and MAY requirements separately, with uncovered MUST listed first.
 5. **Cite the `ivy_coverage` / `ivy_extract_requirements` tool-output reference** in every coverage verdict, per `NO_QUALITY_WITHOUT_COVERAGE`.
 
@@ -130,7 +135,7 @@ roles in parallel (single message, three Agent calls) and aggregates findings
 before classifying severity.
 </HARD-GATE>
 
-1. **Run quality measurement.** Call `ivy_quality(mode="suggestions")` for an exhaustive suggestion list, then `ivy_quality(mode="gate")` for the gate verdict (SOUND / UNSOUND / ABSTAIN). The gate verdict is the citable evidence for `NO_QUALITY_WITHOUT_COVERAGE` on the quality side.
+1. **Run quality measurement.** Call `ivy_quality(mode="suggestions")` for an exhaustive suggestion list, then `ivy_quality(mode="gate")` for the gate's tool outcome: PASS, or FAIL `gate_failed` naming the checks that did not pass. That outcome is a tool outcome, not a gate verdict: cite it as evidence for your own verdict (SOUND / UNSOUND / ABSTAIN). It is the citable evidence for `NO_QUALITY_WITHOUT_COVERAGE` on the quality side.
 2. **Multi-Perspective Exploration.** Apply the **Multi-Perspective Exploration (MPE)** pattern. Dispatch 3 sibling `Explore` agents in parallel — single message, three `Agent` tool calls (`Skill(skill="panther-ivy-plugin:ivy")` `references/parallel-dispatch.md` for the canonical dispatch shape). The three roles:
 
    - **Conservative Architect** — 6-category structural audit: structural correctness (headers, includes, circular deps), type safety (annotations, mismatches, enumerations), invariant completeness (ungrounded vars, missing invariants, strength), action well-formedness (preconditions, postconditions, guards), initialization (`after init` blocks, consistency with invariants), organization (naming, isolate boundaries, duplication).
@@ -149,7 +154,7 @@ Update phase to `"2"` via `ivy_workflow_state(action="set", workflow="review", p
 
 #### Knowledge Gate: Post-Execution
 
-**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: cross-model patterns identified by the structural audit and recurring quality findings worth remembering for future reviews. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
+**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="progress", state='{"kind": "candidate_learning", "summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: cross-model patterns identified by the structural audit and recurring quality findings worth remembering for future reviews. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 ### Phase 3 — Findings
 
@@ -157,7 +162,8 @@ Update phase to `"2"` via `ivy_workflow_state(action="set", workflow="review", p
 Do NOT emit a finding-severity verdict without a fresh `ivy_coverage` /
 `ivy_quality` citation per `NO_QUALITY_WITHOUT_COVERAGE`. Do NOT mark a
 WARNING / INFO finding silently resolved — every finding either gets fixed
-(with re-run citation) or DEFERRED-promoted with date + reason.
+(with re-run citation) or is deferred by the user, its site then carrying one
+`# DEFERRED t-<ticket id>` line; only the user defers.
 </HARD-GATE>
 
 #### Step 1: Present findings
@@ -199,7 +205,7 @@ Per the Terminal-state HARD-GATE in `.claude/rules/journaling-contract.md` §5: 
 
 #### Knowledge Gate: Post-Findings-Resolution
 
-**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: workflow refinements from the resolution process and fix strategies that worked or did not. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
+**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="progress", state='{"kind": "candidate_learning", "summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: workflow refinements from the resolution process and fix strategies that worked or did not. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 ### Phase 4 — Trace analysis (post-IUT, optional)
 
@@ -208,7 +214,7 @@ Entered when review is dispatched on IUT-test results. Skip this phase entirely 
 G5, the trace-analysis gate, is the loop's: its hook fires on every completed `ivy_iut_test`, whichever workflow is active, and `skills/experiment-ops/SKILL.md` § "G5 trace-analysis gate (inline dispatch)" describes the gate. This skill dispatches no critics for it. Read the journal's most recent G5 `gate_verdict`:
 
 - **SOUND** — IUT/model fidelity confirmed; proceed to completion.
-- **UNSOUND(#NN)** — write `[GAP: #NN]` markers and feed back into Phase 3 findings; the trace-fidelity finding is treated as ERROR severity unless the user explicitly DEFERRED-promotes it with date + reason.
+- **UNSOUND(#NN)** — write `[GAP: #NN]` markers and feed back into Phase 3 findings; the trace-fidelity finding is treated as ERROR severity unless the user defers it, after which its site carries one `# DEFERRED t-<ticket id>` line.
 - **ABSTAIN** — report the trace analysis as inconclusive, never as clean, and ask the user whether to re-run the IUT test or accept inconclusive. For a re-run, set `next_dispatch_hint` to `experiment: re-run the IUT test`.
 
 Events in the Ivy log do not guarantee wire transmission. The pcap cross-check belongs to the gate, so do not classify a model bug against an IUT bug without its verdict.
@@ -239,7 +245,7 @@ digraph review_ops {
   findings -> errors [label="no IUT"];
   trace -> errors;
   errors -> fix [label="ERROR + user fixes"];
-  errors -> done [label="accept / DEFERRED"];
+  errors -> done [label="accept / the user defers"];
   fix -> findings;
 }
 ```
@@ -248,8 +254,11 @@ digraph review_ops {
 
 Throughout this workflow, record state changes to the workflow journal:
 
-- **Decisions**: When making or confirming a design / implementation choice (e.g., deferring a coverage gap, accepting an ABSTAIN G5 verdict provisionally), call:
-  `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<what was decided>", "context": "<why>"}')`
+- **Decisions**: A choice about how the protocol is specified or verified is recorded by whoever settles it.
+  When you settle it yourself, record it as a determination, which writes its own `decision` pointer row (append none yourself):
+  `ivy_workflow_state(action="record", act="determine", protocol="<protocol>", state='{"decider": "model", "question": "<the question>", "answer": "<what you chose>", "summary": "<one-line gist>", "rationale": "<why>"}')`
+  When the user must settle it, you cannot ask: stop at the choice and return it, with the question, its alternatives (the one you recommend first) and its subject in `claim`, and `"ask the user: <the question>"` in `next_dispatch_hint`. The loop asks it as a framed question, and the answer is recorded as the user's determination.
+  A routing choice (which tool, which phase next, whether to dispatch) records nothing.
 
 - **Progress**: After completing a meaningful sub-step (e.g., coverage measured, MPE aggregated), call:
   `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="progress", state='{"detail": "<what completed>"}')`

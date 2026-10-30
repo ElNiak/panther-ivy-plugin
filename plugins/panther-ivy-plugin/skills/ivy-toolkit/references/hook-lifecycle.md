@@ -89,15 +89,21 @@ See `.claude/rules/output-style.md`.
 
 ### Rule 1 — do NOT reformat hook-rendered tools
 
-`render/tool-result.py` (PostToolUse) already converts these results from JSON to formatted output. A
-second formatting pass duplicates or corrupts it:
+The server formats every reply itself, and `render/tool-result.py` (PostToolUse) adds one verdict line
+(`ivy_verify`, `ivy_compile`, `ivy_iut_test`) or a one-line key/value digest for the user (the other five)
+on these eight. A second formatting pass duplicates or corrupts them:
 
-`ivy_verify` · `ivy_compile` · `ivy_diagnostics` · `ivy_coverage` · `ivy_quality`
+`ivy_verify` · `ivy_compile` · `ivy_iut_test` · `ivy_diagnostics` · `ivy_coverage` · `ivy_quality` ·
+`ivy_assumptions` · `ivy_manifest`
 
-### Rule 2 — DO format raw tools
+### Rule 2 — read the reply header, then present
 
-Every other MCP tool returns raw JSON. Render it as prose or a table per `output-styles/ivy-guided.md` § "Citation and formatting". Never
-emit raw JSON to the user.
+Every ivy-tools reply is markdown that opens with its reply header: `**Outcome**`, then `**Reason**`,
+`**Detail**`, `**Evidence**` and the other outcome lines, the `> ` context banner, `**Preserved**`, and the
+values hooks read, then a blank line and the tool's body. ivy-lsp sends no `structuredContent` on stdio,
+so there is no JSON object to read a field from: read a value from its header line,
+and the rest from the body's sections. Present what matters as prose or a table per
+`output-styles/ivy-guided.md` § "Citation and formatting"; never paste a reply whole.
 
 ### Rule 3 — rendering style follows the workflow overlay
 

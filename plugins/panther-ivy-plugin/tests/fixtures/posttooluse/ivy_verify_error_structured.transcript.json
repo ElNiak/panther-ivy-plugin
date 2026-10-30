@@ -1,11 +1,63 @@
 {
-  "session_id": "5d0b8986-f6ad-40dc-9cb0-508021aa9f1c",
+  "session_id": "00000000-0000-4000-8000-000000000002",
   "hook_event_name": "PostToolUse",
   "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify",
   "tool_input": {
     "relative_path": "protocol-testing/minip/minip_stack/ping_application.ivy"
   },
-  "tool_response": "{\"success\": false, \"diagnostics\": [{\"file\": \"ping_application.ivy\", \"line\": 5, \"severity\": \"error\", \"message\": \"unknown type: ip.endpoint\", \"source\": \"ivy_check\"}], \"diagnostic_count\": 1, \"error_summary\": \"ping_application.ivy:5: unknown type: ip.endpoint\", \"check_results\": {\"total\": 0, \"passed\": 0, \"failed\": 0, \"isolate_summary\": [], \"failed_checks\": []}, \"duration_seconds\": 1.09, \"cached\": false, \"warnings\": [\"verify_result not journalled: isolate_summary is empty\"]}",
-  "_provenance": "ivy-lsp MCP server, session 5d0b8986, 2026-09-07; envelope shape captured in session f2102acf, 2026-09-07",
-  "_provenance_note": "The result dict is verbatim from ivy-mcp-2026-09-07T092404-25205.log line 1392, where the CallToolResult carried BOTH content=[{type: text, text: '**Error** -- Unknown error'}] AND structuredContent=<that dict>. Claude Code 2.1.263 (identical converter in 2.1.260-261) prefers structuredContent: it serialises the dict and drops every text block, so the model and the PostToolUse hooks receive the JSON, never the '**Error**' render. tool_response is a bare JSON string, not an object: observed 2026-09-07 in session f2102acf, where observe.py's own tool_response capture (matcher fixed in 3b12c98) recorded a str for an ivy_workspace call at 08:50:35Z, corroborated by a raw stdin dump in the same session. The runtime's MCP converter does build a {content, type: 'structuredContent', schema} object -- Ys() at byte 184629425 of the 2.1.263 binary -- but that object is consumed upstream and only its .content string reaches a hook. Built-in tools differ: Bash and Edit deliver dicts (stdout/stderr, filePath/structuredPatch). The converter object stays covered as a constructed case in test_rendered_result_structured.py. The tool_input key is relative_path, ivy_verify's real parameter name."
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "**Outcome**: FAIL\n**Reason**: diagnostic_error\n**Detail**: ping_application.ivy:5: unknown type: ip.endpoint\n**Evidence**: diagnostics, 1 evaluated, 0 discharged, 1 refuted, 0 skipped\n**Subjects**: `ping_application.ivy`\n**Contract**: 1.0.0\n**Success**: false\n**Duration**: 1.09s\n\n## Verification: FAIL\n**Duration**: 1.09s\n\n### Diagnostics (1)\n- [X] `ping_application.ivy:5` unknown type: ip.endpoint\n\n### Error Summary\nping_application.ivy:5: unknown type: ip.endpoint\n\n### Warnings\n- verify_result not journalled: isolate_summary is empty"
+    }
+  ],
+  "_provenance": "ivy-lsp _format_result, 2026-10-29",
+  "_provenance_note": "tool_response is the reply the engine renders for _result, a text-block list as Claude Code delivers it to a hook since the engine sends no structuredContent on stdio. _result is the wire dict this fixture captured (ivy-lsp MCP server, a live session, 2026-09-07; envelope shape captured in a second live session, 2026-09-07); an outcome it lacked was computed by the engine's own function for this tool. Regenerate it by rendering _result with ivy-lsp's _format_result; never edit the reply by hand.",
+  "_result": {
+    "success": false,
+    "diagnostics": [
+      {
+        "file": "ping_application.ivy",
+        "line": 5,
+        "severity": "error",
+        "message": "unknown type: ip.endpoint",
+        "source": "ivy_check"
+      }
+    ],
+    "diagnostic_count": 1,
+    "error_summary": "ping_application.ivy:5: unknown type: ip.endpoint",
+    "check_results": {
+      "total": 0,
+      "passed": 0,
+      "failed": 0,
+      "isolate_summary": [],
+      "failed_checks": []
+    },
+    "duration_seconds": 1.09,
+    "cached": false,
+    "warnings": [
+      "verify_result not journalled: isolate_summary is empty"
+    ],
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_verify",
+      "status": "FAIL",
+      "reason": "diagnostic_error",
+      "detail": "ping_application.ivy:5: unknown type: ip.endpoint",
+      "evidence": {
+        "kind": "diagnostics",
+        "evaluated": 1,
+        "discharged": 0,
+        "refuted": 1,
+        "skipped": 0,
+        "subjects": [
+          "ping_application.ivy"
+        ],
+        "unevaluated": [],
+        "witness": {}
+      },
+      "partial": false,
+      "subject": null
+    }
+  }
 }

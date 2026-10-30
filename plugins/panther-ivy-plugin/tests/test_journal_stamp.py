@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._reply import reply_blocks
+
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 _HOOK_SCRIPTS_DIR = _PLUGIN_ROOT / "hooks" / "scripts"
 _SCRIPT = _HOOK_SCRIPTS_DIR / "record" / "journal-stamp.py"
@@ -159,10 +161,10 @@ def _run(stdin: dict, env_extra: dict | None = None) -> dict:
     return json.loads(proc.stdout) if proc.stdout.strip() else {}
 
 
-def _response(payload: dict) -> str:
-    # The shape Claude Code delivers to a PostToolUse hook: the server's
-    # structuredContent dict, as JSON text (see rendered_result.py).
-    return json.dumps(payload)
+def _response(payload: dict) -> list[dict]:
+    # The shape Claude Code delivers to a PostToolUse hook: the reply's text
+    # blocks, opening with the reply header the engine writes for the result.
+    return reply_blocks(payload)
 
 
 def test_script_stamps_the_row_the_append_named(tmp_path):
@@ -259,6 +261,37 @@ def test_script_writes_nothing_for_a_refused_record_act(tmp_path):
     assert not (protocol_dir / ".panther-ivy" / "tickets").exists()
 
 
+@pytest.mark.parametrize(
+    "action, result",
+    [
+        ("standing", {"report": "Standing report — home bgp", "counts": {}, "left_out": {}}),
+        (
+            "dossier",
+            {"location": "x", "digest": "a" * 64, "size": 1, "counts": {},
+             "preserved_output": None},
+        ),
+    ],
+)
+def test_script_writes_nothing_for_a_standing_report_or_a_dossier(tmp_path, action, result):
+    # The two read actions name no act, record or journal row, so the stamp
+    # has nothing to fill; the result keys pinned here are the engine's.
+    protocol_dir = _write_journal(tmp_path, [_row("aaaaaaaaaaaa")])
+    journal = protocol_dir / ".panther-ivy" / "workflow-journal.yaml"
+    before = journal.read_text()
+    out = _run(
+        {
+            "session_id": SID,
+            "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+            "tool_input": {"action": action, "protocol": "bgp"},
+            "tool_response": _response(
+                {"success": True, "protocol_dir": str(protocol_dir), **result}
+            ),
+        }
+    )
+    assert journal.read_text() == before
+    assert out["systemMessage"].startswith("[ivy-noop]")
+
+
 # --- the record act: its record, its rows and the status bar's claim ------------------
 
 AT = "2026-10-11T16:00:00.000001+00:00"
@@ -290,11 +323,12 @@ def _ticket_file(protocol_dir: Path, **extra) -> Path:
 
 
 def _act_payload(protocol_dir: Path, act: str, *, state=None, rows=(), record_id=TID,
-                 extra=None) -> dict:
+                 extra=None, result=None) -> dict:
     response = {"success": True, "protocol_dir": str(protocol_dir), "act": act,
                 "record_id": record_id, "at": AT, "journal_event_ids": list(rows)}
     if record_id.startswith("t-"):
         response["ticket_id"] = record_id
+    response.update(result or {})
     payload = {
         "session_id": SID,
         "tool_name": TOOL,
@@ -436,6 +470,79 @@ def test_an_unreadable_record_is_warned_about_and_left(home):
     assert "not stamped" in out["systemMessage"]
 
 
+# --- the records a determination act wrote beside its own ------------------------------
+
+DID = "d-0123456789ab"
+NEW = "d-ba9876543210"
+
+
+def _determination_file(protocol_dir: Path, did: str, timestamp: str, history=()) -> Path:
+    path = protocol_dir / ".panther-ivy" / "determinations" / f"{did}.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(
+        {"id": did, "timestamp": timestamp, "session_id": PEER if timestamp != AT else None,
+         "ai_stamp": None, "citations": [], "history": list(history)},
+        default_flow_style=False))
+    return path
+
+
+def _supersession() -> dict:
+    return {"kind": "supersession", "at": AT, "by": None, "reason": "r", "superseded_by": NEW}
+
+
+def test_the_act_names_the_records_it_wrote_beside_its_own(stamp_module):
+    data = {"success": True, "protocol_dir": "/p/protocol-testing/bgp", "act": "determine",
+            "record_id": NEW, "at": AT,
+            "superseded_ids": [DID, NEW, DID, 7, ""], "question_ticket_id": TID}
+    act = stamp_module.record_act(data, {"protocol": "bgp"})
+    assert act.also == (DID, TID)
+
+
+def test_a_supersession_stamps_each_head_and_names_it(home):
+    other = "d-0000000000aa"
+    _determination_file(home, NEW, AT)
+    heads = [_determination_file(home, did, EARLIER, [_supersession()]) for did in (DID, other)]
+
+    out = _run(_act_payload(home, "determine", record_id=NEW,
+                            result={"superseded_ids": [DID, other]}))
+
+    for head in heads:
+        record = yaml.safe_load(head.read_text())
+        assert record["history"][0]["by"] == SID
+        assert record["session_id"] == PEER
+        assert f"session_id: 1a163885 (was: null) on history[0].by in {head}" in (
+            out["systemMessage"])
+
+
+def test_a_withdrawal_stamps_the_question_ticket_it_reopened(home):
+    _determination_file(home, DID, EARLIER, [
+        {"kind": "withdrawal", "at": AT, "by": None, "reason": "r"}])
+    ticket = _ticket_file(home, kind="question", history=[
+        {"kind": "reopen", "at": AT, "by": None, "reason": "r",
+         "displaced": {"close": {"by": "holder", "at": EARLIER, "word": "done",
+                                 "citations": []}}}])
+
+    out = _run(_act_payload(home, "withdraw", record_id=DID,
+                            result={"question_ticket_id": TID}))
+
+    assert yaml.safe_load(ticket.read_text())["history"][0]["by"] == SID
+    assert f"session_id: 1a163885 (was: null) on history[0].by in {ticket}" in (
+        out["systemMessage"])
+
+
+def test_a_head_that_cannot_be_read_is_warned_about_and_the_determination_kept(home):
+    primary = _determination_file(home, NEW, AT)
+
+    out = _run(_act_payload(home, "determine", record_id=NEW,
+                            result={"superseded_ids": [DID]}))
+
+    assert yaml.safe_load(primary.read_text())["session_id"] == SID
+    message = out["systemMessage"]
+    assert message.startswith(f"WARN: [ivy-stamp] determine record {DID} not stamped: "
+                              f"no determination {DID} at ")
+    assert f"session_id: 1a163885 (was: null) on session_id, ai_stamp in {primary}" in message
+
+
 # --- the stamp is what the caller check reads ----------------------------------------
 
 _CALLER_CHECK = _HOOK_SCRIPTS_DIR / "record" / "caller-check.py"
@@ -470,3 +577,38 @@ def test_a_stamped_claim_is_what_turns_the_caller_check_on(home):
 
     assert _caller_check(PEER) is True
     assert _caller_check(SID) is False
+
+
+def _users_close(protocol_dir: Path, row_id: str) -> Path:
+    cite = {"kind": "question_record", "pointer": {"row_id": row_id}, "attached_at": AT,
+            "attached_by": "user", "at_settling": True}
+    return _ticket_file(protocol_dir, close={"by": "user", "at": AT, "word": "abandoned",
+                                             "citations": [cite]})
+
+
+def test_a_users_answer_is_completed_with_the_session_and_resolved(home, tmp_path, monkeypatch):
+    monkeypatch.setenv("IVY_OBSERVABILITY_DIR", str(tmp_path / "obs"))
+    folder = tmp_path / "obs" / "sessions" / SID
+    folder.mkdir(parents=True)
+    (folder / "questions.jsonl").write_text(json.dumps({"id": "0123456789ab"}) + "\n")
+    path = _users_close(home, "0123456789ab")
+
+    out = _run(_act_payload(home, "close", state={"by": "user", "record_id": "0123456789ab"}))
+
+    cite = yaml.safe_load(path.read_text())["close"]["citations"][0]
+    assert cite["pointer"] == {"row_id": "0123456789ab", "log": SID}
+    assert "unresolved" not in cite
+    assert "close.citations[0].pointer.log" in out["systemMessage"]
+    assert "cited unresolved" not in out["systemMessage"]
+
+
+def test_a_users_answer_not_in_the_sessions_record_is_marked_and_warned(home, tmp_path, monkeypatch):
+    monkeypatch.setenv("IVY_OBSERVABILITY_DIR", str(tmp_path / "obs"))
+    path = _users_close(home, "ffffffffffff")
+
+    out = _run(_act_payload(home, "close", state={"by": "user", "record_id": "ffffffffffff"}))
+
+    reason = f"no row ffffffffffff in the Question record of session {SID}"
+    assert yaml.safe_load(path.read_text())["close"]["citations"][0]["unresolved"] == reason
+    assert (f"WARN: [ivy-stamp] close record {TID} cites the user's answer unresolved at "
+            f"close.citations[0]: {reason}") in out["systemMessage"]

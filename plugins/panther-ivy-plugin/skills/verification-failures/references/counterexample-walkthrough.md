@@ -4,10 +4,7 @@ Step-by-step workflow for reading counterexample traces, diagnosing the root cau
 
 ## When this walkthrough applies
 
-Use this walkthrough when `ivy_verify` output contains either:
-
-- **`counterexample`**: structured dict with `assertion`, `assertion_line`, and `steps` (parsed from raw `ivy_check` output).
-- **`counterexample_trace`**: human-readable formatted trace with step-by-step state changes.
+Use this walkthrough when an `ivy_verify` reply carries a `### Counterexample` section: the human-readable trace (the result's `counterexample_trace`) with step-by-step state changes. The reply header beside it reads `**Outcome**: FAIL` and names the failing isolates on its `**Failed checks**` line. The result's structured `counterexample` dict (`assertion`, `assertion_line`, `steps`) is not written into the reply; the trace carries the same steps.
 
 If verification fails but no counterexample is present, the failure is likely a type error, unresolved symbol, or Z3 timeout — load the `methodology` skill instead.
 

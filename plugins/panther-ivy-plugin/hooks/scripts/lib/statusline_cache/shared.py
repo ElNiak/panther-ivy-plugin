@@ -215,7 +215,10 @@ def _sections_named(signature: inspect.Signature, args: tuple, kwargs: dict) -> 
         sections = bound.get("sections")
         if isinstance(sections, dict) and sections:
             return "+".join(str(name) for name in sections)
-    except Exception:  # noqa: BLE001 - no write raises to the hook
+    except TypeError:
+        # The only error expected here: ``bind_partial`` rejecting a call that does
+        # not fit the writer's declared signature. Anything else is a defect and
+        # reaches the hook's crash guard rather than reading as an unnamed write.
         pass
     return "?"
 
@@ -332,7 +335,10 @@ SERVER_SECTIONS = frozenset({"mcp", "lsp", "model"})
 # ``claim`` and ``selection`` are named apart from the server sections because
 # neither is a reading of a launch's servers: a new launch of the same session
 # starts with no server section and still holds its tickets and its selection.
-SESSION_SECTIONS = SERVER_SECTIONS | {"claim", "selection"}
+# ``specialist`` is the specialist the bar names and the agents running: not a
+# server reading either, so a new launch keeps its name and only empties what
+# runs (``specialist.py``).
+SESSION_SECTIONS = SERVER_SECTIONS | {"claim", "selection", "specialist"}
 
 
 def _session_section_refused(sections) -> "WriteOutcome | None":

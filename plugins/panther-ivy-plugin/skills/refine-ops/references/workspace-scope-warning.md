@@ -26,9 +26,9 @@ If the warning fired, the edit is already on disk:
 
    - **Switch workspace to the file's group**: run `/set-workspace <group>`, using the group the warning names, so later verification and coverage cover the file you edited. Nothing needs retrying.
    - **Clear workspace restrictions**: run `/clear-workspace`, for a fix that legitimately spans protocols.
-   - **Abandon this edit**: revert the edit that landed; the fix loop continues with the change unapplied. Record a `decision` entry:
+   - **Abandon this edit**: revert the edit that landed; the fix loop continues with the change unapplied. Record an `escalation` progress row:
      ```
-     decision{summary: "Edit reverted: outside the workspace scope", context: "<file> outside <workspace>"}
+     progress{kind: "escalation", summary: "Edit reverted: outside the workspace scope", context: "<file> outside <workspace>"}
      ```
 
 ## Delivery

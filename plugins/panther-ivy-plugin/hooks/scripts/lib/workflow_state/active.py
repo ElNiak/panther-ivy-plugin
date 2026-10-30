@@ -1,7 +1,8 @@
-"""Active-workflow YAML read/write helpers.
+"""Active-workflow YAML helpers.
 
-Provides get/set/clear/update/validate/stale helpers that operate on
-``<protocol_dir>/.panther-ivy/active-workflow``.
+Provides get/clear/stamp/validate/stale helpers that operate on
+``<protocol_dir>/.panther-ivy/active-workflow``. The file is written by the
+engine's ``ivy_workflow_state(action="set")``, in the MCP server's process.
 """
 
 from collections.abc import Set as AbstractSet
@@ -129,77 +130,6 @@ def get_active_workflow(protocol_dir: str) -> dict | None:
         return None
 
 
-def set_active_workflow(
-    protocol_dir: str,
-    workflow: str,
-    phase: str,
-) -> None:
-    """Write the active-workflow YAML file.
-
-    An unrecognised ``workflow`` is **warned about and still written**. It is
-    not rejected, because a name outside ``_KNOWN_WORKFLOWS`` is not
-    necessarily wrong -- it may be a workflow added to the orchestrator and not
-    yet to that set -- and refusing the write would strand the caller with no
-    active workflow at all, which fails far louder than the drift it guards.
-
-    Warning rather than staying silent matters because of what consumes this
-    field downstream: ``VALID_MODES`` in ``lib/project_md_state.py`` rolls an
-    unrecognised workflow to ``mode: idle``, and warm-resume tests ``mode !=
-    "idle"``. So a typo here does not surface as an error -- it surfaces, much
-    later, as a workflow that silently declines to resume.
-
-    Args:
-        protocol_dir: Path to the protocol directory.
-        workflow: Name of the active workflow.
-        phase: Current phase within the workflow.
-    """
-    if workflow not in _KNOWN_WORKFLOWS:
-        push_warning(
-            f"unknown workflow {workflow!r} written to active-workflow "
-            f"(known: {sorted(_KNOWN_WORKFLOWS)}); PROJECT.md will roll this "
-            "to mode: idle and warm-resume will not offer to resume it"
-        )
-
-    # A set of a DIFFERENT workflow over a live flag ends the old one (journal
-    # map ticket 01, ruling 3: `superseded`), and the event is written BEFORE
-    # the new flag replaces it. A set naming the same workflow is an update --
-    # a phase change, a refreshed last_activity -- not an end.
-    previous = get_active_workflow(protocol_dir)
-    if previous and previous.get("workflow") and previous.get("workflow") != workflow:
-        record_workflow_ended(
-            protocol_dir,
-            previous,
-            "superseded",
-            detail=f"replaced by {workflow} ({phase})",
-        )
-
-    state_path = _state_dir(protocol_dir)
-    state_path.mkdir(parents=True, exist_ok=True)
-
-    now = datetime.now(timezone.utc).isoformat()
-    data: dict = {
-        "workflow": workflow,
-        "phase": phase,
-        "started": now,
-        # Staleness is measured from here, not from `started`: a workflow
-        # that has advanced through several phases over hours is active, and
-        # clearing it discards a resumable workflow.
-        "last_activity": now,
-    }
-
-    dump_yaml_atomic(state_path / _ACTIVE_WORKFLOW_FILE, data)
-
-
-def update_workflow_phase(protocol_dir: str, phase: str) -> None:
-    """Update the phase field and refresh last_activity in the active-workflow file."""
-    data = get_active_workflow(protocol_dir)
-    if data is None:
-        return
-    data["phase"] = phase
-    data["last_activity"] = datetime.now(timezone.utc).isoformat()
-    dump_yaml_atomic(_state_dir(protocol_dir) / _ACTIVE_WORKFLOW_FILE, data)
-
-
 def stamp_workflow_session(protocol_dir: str, session_id: str) -> bool:
     """Record which Claude Code session set the current workflow.
 
@@ -290,8 +220,8 @@ def validate_active_workflow(
     """Validate the ``active-workflow`` YAML file against its schema.
 
     The on-disk schema is five fields -- ``workflow``, ``phase``,
-    ``started``, ``last_activity`` (added by :func:`set_active_workflow`,
-    commit 379dd89), and ``session_id`` (added by
+    ``started``, ``last_activity`` (added in commit 379dd89; the engine's
+    ``set`` writes it), and ``session_id`` (added by
     :func:`stamp_workflow_session`) -- but this validator checks only the
     first three. ``last_activity`` is optional here because
     :func:`is_workflow_stale` already tolerates its absence, falling back to

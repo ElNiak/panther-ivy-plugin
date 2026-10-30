@@ -29,6 +29,10 @@ no ``last_checked_at`` and no provisional marker, and the start-of-launch clear 
 launch of the same session still holds its tickets. :func:`clear_session_section` removes it when
 the session holds none.
 
+``specialist`` is the specialist the status bar names and the agents running; its
+transforms are in ``specialist.py``. Not a server reading either, so the start-of-launch clear keeps
+its name and empties only what runs: no agent of the launch that ended runs in this one.
+
 Writes go through :func:`shared._write_sections`, so ``version`` and
 ``last_checked_at`` are stamped and an unreadable file is rebuilt and reported,
 exactly as for the shared cache. No root is stamped: the Session folder already
@@ -46,6 +50,8 @@ from typing import Callable
 
 from lib.statusline_cache.current_test import UNSAFE_SESSION_ID, _validate_session_id
 from lib.statusline_cache.paths import session_path_for, workspace_root_for
+from lib.statusline_cache.specialist import SECTION as SPECIALIST
+from lib.statusline_cache.specialist import without_running
 from lib.statusline_cache.shared import (
     CACHE_VERSION,
     NO_WORKSPACE_ROOT,
@@ -285,10 +291,19 @@ def read_session_section_from_hook(session_id: str, section: str) -> dict | None
         found = _read_cache(session_path_for(str(ws_root), session_id)).data.get(
             section
         )
-    except Exception:
+    except Exception as exc:
         # Best-effort presentation cache: never let a read break the hook, as for
         # :func:`shared.clear_section`. An unreadable file and an absent one are the
-        # same thing to a caller that only acts on a value it can see.
+        # same thing to a caller that only acts on a value it can see, but the hook's
+        # line says the read failed: every caller emits after this read.
+        # Imported here, not at the top: neither this package nor hook_utils imports
+        # the other at load time (see ``paths.py``).
+        from lib.hook_utils import push_warning
+
+        push_warning(
+            f"[ivy-statusline] read_session_section_from_hook: the {section} section was not read "
+            f"({type(exc).__name__}: {exc}); treated as absent"
+        )
         return None
     return found if isinstance(found, dict) else None
 
@@ -297,10 +312,12 @@ def _remove_sections(
     workspace_root: str,
     session_id: str,
     goes: Callable[[str, object], bool],
+    trims: dict[str, tuple[str, Callable[[object], object]]] | None = None,
 ) -> WriteOutcome:
     """Remove the sections ``goes`` selects from this session's file, under its lock.
 
     The body of both clears: the start-of-launch clear and the clear of one named section.
+    A section in ``trims`` is kept, its value replaced by what its function returns.
     ``shared.clear_section`` is the precedent: nothing to remove writes nothing and says so, a
     file :func:`shared._read_cache` rebuilds is written back as the skeleton and reported, and
     nothing raises.
@@ -310,12 +327,16 @@ def _remove_sections(
         session_id: The payload's session id. Empty or unsafe removes nothing
             (``reason="unsafe session id"``).
         goes: Called with each top-level key of the file and its value; True removes it.
+        trims: Section name to ``(label, trim)``. ``trim`` is handed the section's value and
+            returns the value to keep in its place; one it returns unchanged is left alone, and
+            a section ``goes`` removes is not trimmed.
 
     Returns:
         The :class:`WriteOutcome`, with ``previous`` mapping each removed section to its value
-        (``None`` for one that was not a dict), in the file's order (``{}`` when only a rebuild
-        happened). ``reason`` is ``"nothing to clear"`` when the file is absent or holds nothing
-        to remove, and ``"no workspace root"`` when the root has none.
+        (``None`` for one that was not a dict), in the file's order, then each trimmed section's
+        label to the value it had (``{}`` when only a rebuild happened). ``reason`` is
+        ``"nothing to clear"`` when the file is absent or holds nothing to remove or trim, and
+        ``"no workspace root"`` when the root has none.
     """
     key = workspace_root_for(workspace_root)
     if key is None:
@@ -334,19 +355,29 @@ def _remove_sections(
             removed = {
                 section: value for section, value in read.data.items() if goes(section, value)
             }
-            if not removed and not read.rebuilt:
+            trimmed: dict[str, tuple[str, object, object]] = {}
+            for section, (label, trim) in (trims or {}).items():
+                if section in removed or section not in read.data:
+                    continue
+                value = read.data[section]
+                kept = trim(value)
+                if kept != value:
+                    trimmed[section] = (label, value, kept)
+            if not removed and not trimmed and not read.rebuilt:
                 return WriteOutcome(path=target, written=False, reason=NOTHING_TO_CLEAR)
             for section in removed:
                 del read.data[section]
+            for section, (_label, _value, kept) in trimmed.items():
+                read.data[section] = kept
             read.data["version"] = CACHE_VERSION
             _atomic_write(target, read.data)
-            return read.landed(
-                target,
-                {
-                    section: value if isinstance(value, dict) else None
-                    for section, value in removed.items()
-                },
-            )
+            previous = {
+                section: value if isinstance(value, dict) else None
+                for section, value in removed.items()
+            }
+            for label, value, _kept in trimmed.values():
+                previous[label] = value if isinstance(value, dict) else None
+            return read.landed(target, previous)
 
         return _with_cache_lock(target, _apply)
     except Exception as exc:
@@ -370,6 +401,10 @@ def clear_previous_launch_sections(workspace_root: str, session_id: str) -> Writ
     session still holds its tickets. The session-start read of the claim runs in parallel with
     this clear, so the two meet in either order and neither undoes the other.
 
+    ``specialist`` keeps its name and loses its running list: the name is the specialist
+    dispatched last in this session, and no agent of the launch that ended runs in this one. The
+    outcome names that part ``running specialists``.
+
     Args:
         workspace_root: The root a caller holds, the launcher's; its Session folder holds the file.
         session_id: The payload's session id. Empty or unsafe removes nothing
@@ -377,14 +412,16 @@ def clear_previous_launch_sections(workspace_root: str, session_id: str) -> Writ
 
     Returns:
         The :class:`WriteOutcome`, with ``previous`` mapping each removed section to its value,
-        in the file's order (``{}`` when only a rebuild happened). ``reason`` is ``"nothing to
-        clear"`` when the file is absent or holds nothing to remove, and ``"no workspace root"``
-        when the root has none.
+        in the file's order, then ``running specialists`` to the ``specialist`` value it trimmed
+        (``{}`` when only a rebuild happened). ``reason`` is ``"nothing to clear"`` when the file
+        is absent or holds nothing to remove or trim, and ``"no workspace root"`` when the root
+        has none.
     """
     return _remove_sections(
         workspace_root,
         session_id,
         lambda section, value: section in SERVER_SECTIONS and not _is_provisional(value),
+        trims={SPECIALIST: ("running specialists", without_running)},
     )
 
 

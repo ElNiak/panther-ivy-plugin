@@ -1,7 +1,8 @@
-"""Build-state YAML read/write helpers.
+"""Build-state YAML read helpers.
 
-Manages ``<protocol_dir>/.panther-ivy/build-state.yaml`` — the
-persistent per-protocol build progress file.
+Reads ``<protocol_dir>/.panther-ivy/build-state.yaml`` — the
+persistent per-protocol build progress file, which the engine's
+``ivy_workflow_state(action="set_build")`` writes.
 """
 
 import sys
@@ -91,11 +92,3 @@ def get_scaffold_state_safe(protocol_dir: str) -> dict | None:
             )
             setattr(sys.modules[__name__], "_SCAFFOLD_STATE_WARNED", True)
         return None
-
-
-def set_scaffold_state(protocol_dir: str, state_dict: dict) -> None:
-    """Write build-state.yaml."""
-    state_path = _state_dir(protocol_dir)
-    state_path.mkdir(parents=True, exist_ok=True)
-    with open(state_path / _BUILD_STATE_FILE, "w") as f:
-        yaml.safe_dump(state_dict, f)

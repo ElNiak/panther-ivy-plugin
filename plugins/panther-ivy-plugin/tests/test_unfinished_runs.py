@@ -517,13 +517,13 @@ class TestTheSessionEndBudget:
         assert (clean, reasons) == (False, ["unfinished: observability/observe.py"])
 
     def test_the_plugins_session_end_registrations_keep_their_timeouts(self):
-        """The three SessionEnd registrations declare 5, 10 and 2 s, kept on purpose.
+        """The four SessionEnd registrations declare 5, 10, 2 and 5 s, kept on purpose.
 
         At this event the budget those hooks share decides, so each run is
         judged at 1.5 s whatever its registration declares. The declared
         values are each hook's own ceiling; whether Claude Code applies them
         once a user has raised the shared budget above them is not measured.
-        An edit to any of the three meets this case first.
+        An edit to any of the four meets this case first.
         """
         table = unfinished.budgets(Path(_HOOK_SCRIPTS_DIR).parent / "hooks.json")
         declared = {
@@ -536,6 +536,7 @@ class TestTheSessionEndBudget:
             ("cleanup/ivy-lsp.py", ""): 5,
             ("render/summary/main.py", ""): 10,
             ("observability/observe.py", "--event SessionEnd"): 2,
+            ("record/askuserquestion.py", "--event SessionEnd"): 5,
         }
         for hook, argv in declared:
             assert unfinished.run_budget(table, "SessionEnd", hook, argv) == 1.5

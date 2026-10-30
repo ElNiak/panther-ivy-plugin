@@ -1,10 +1,11 @@
 """Tests for render/tool-result.py PostToolUse hook.
 
-Every ivy-tools seed here is a content-block list carrying a frozen ivy-lsp
-render, under the FULL MCP tool name PostToolUse actually delivers. The old
-seeds were ``json.dumps`` of dicts the server has never sent, under bare tool
-names the runtime has never used, so they agreed with the hook and with
-nothing else.
+Every ivy-tools seed here is a content-block list carrying an ivy-lsp reply,
+its reply header first, under the FULL MCP tool name PostToolUse actually
+delivers: a frozen fixture the engine rendered, or the header the vendored
+writer builds for a result dict. The old seeds were ``json.dumps`` of dicts
+the server has never sent, under bare tool names the runtime has never used,
+so they agreed with the hook and with nothing else.
 """
 
 import json
@@ -15,6 +16,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+
+from tests import _parity
+from tests._reply import reply_blocks
 
 pytestmark = pytest.mark.unit
 
@@ -36,10 +40,16 @@ def run_hook(
 ) -> dict | None:
     """Run the hook with given tool result, return parsed JSON or None.
 
+    A dict ``tool_response`` is a result: it is sent as the reply the engine
+    writes for it, its reply header as a text block (``tests/_reply.py``).
+    Anything else is sent as given.
+
     ``tool_input`` is the call's arguments, sent only when given: a per-action
     line takes its isolate from it when the detail prefix cannot be read
     (Engine Landing 67 R9).
     """
+    if isinstance(tool_response, dict):
+        tool_response = reply_blocks(tool_response, tool=tool_name.rsplit("__", 1)[-1])
     # session_id as the runtime always sends it: without one the outcome
     # record's "not written" WARN leads the line (hook-review ticket 44).
     body = {
@@ -174,13 +184,14 @@ class TestIvyVerifyFormatting:
         assert "2/5 checks failed" in ctx
         assert "bgp_open" in ctx
 
-    def test_verify_failure_on_the_shape_the_current_server_sends(
+    def test_an_error_envelope_reads_error_not_fail(
         self, posttooluse_seeds, tmp_path
     ):
-        """A real failing verify never reaches ``_format_ivy_verify``.
+        """A tool that broke has refuted nothing, and its reply header says so.
 
-        It is routed to ``format_error`` first, so there is no ``FAIL``
-        heading, no isolate and no counts — only the message.
+        ``_format_result`` routes a falsy ``success`` with a message to
+        ``format_error``, and ``safe_tool`` derives ERROR ``internal_error``
+        for it, so the line reads ``ERROR``, never ``FAIL``.
         """
         out = run_hook(
             f"{IVY_TOOLS}ivy_verify",
@@ -189,7 +200,10 @@ class TestIvyVerifyFormatting:
             tmp_path=tmp_path,
         )
         ctx = out["hookSpecificOutput"]["additionalContext"]
-        assert ctx == "FAIL: * (?) -- Unknown error"
+        assert ctx == (
+            "ERROR: * (?) -- internal_error: Unknown error. Nothing was verified, "
+            "so no resolution claim is licensed."
+        )
 
     def test_verify_with_neither_verdict_nor_error_says_unknown(self, tmp_path):
         """Unknown is neither pass nor fail -- and it is said, not left silent.
@@ -235,27 +249,39 @@ class TestIvyCompileFormatting:
         assert "unresolved symbol: hold_time" in ctx
 
     def test_compile_success_says_pass_not_success(self, posttooluse_seeds, tmp_path):
-        text = posttooluse_seeds.text("ivy_compile_fail").split("\n### ")[0].replace(
-            "## Compilation: FAIL", "## Compilation: SUCCESS"
-        )
+        """One status, one token: the header's PASS, whatever the heading says.
+
+        ``_format_ivy_compile`` heads a passing compile ``## Compilation:
+        SUCCESS``; the verdict line reads the reply header's ``**Outcome**``,
+        which the engine's ``_compile_outcome`` derives.
+        """
+        verification = _parity.import_engine("ivy_lsp.mcp.tools.verification")
+        result = {
+            "success": True,
+            "diagnostics": [],
+            "diagnostic_count": 0,
+            "target": "test",
+            "duration_seconds": 2.25,
+        }
+        result["outcome"] = verification._compile_outcome(result)
         out = run_hook(
             f"{IVY_TOOLS}ivy_compile",
-            posttooluse_seeds.blocks(text),
+            reply_blocks(result, "## Compilation: SUCCESS\n**Target**: `test`"),
             workflow="triage",
             tmp_path=tmp_path,
         )
         ctx = out["hookSpecificOutput"]["additionalContext"]
-        # One status, one token: the server's SUCCESS is the contract's PASS.
         assert ctx.startswith("PASS: test (")
 
 
 class TestKeyValueSummaryTools:
     """`ivy_coverage` / `ivy_diagnostics` / `ivy_quality` share one path.
 
-    The parser models no verdict heading for them, so R15 reduces the hook to
-    a one-line digest of the render's column-0 ``**Key**: value`` pairs,
-    emitted as the user-visible status line with nothing added for the model
-    (the server's markdown already reached it).
+    The parser models no verdict for them, so the hook reduces each to a
+    one-line digest of the reply header's hook-read values, emitted as the
+    user-visible status line with nothing added for the model (the server's
+    markdown already reached it). The body's prose (``**Found**``) is the
+    formatter's and is not a header value.
     """
 
     def test_diagnostics_summarises_its_key_value_pairs(
@@ -266,14 +292,21 @@ class TestKeyValueSummaryTools:
             payload["tool_name"], payload["tool_response"], tmp_path=tmp_path
         )
         assert out["systemMessage"] == (
-            "[ivy-render] ivy_diagnostics: File=bgp_connection.ivy, "
-            "Found=1 error, 2 warnings"
+            "[ivy-render] ivy_diagnostics: "
+            "File=protocol-testing/bgp/bgp_stack/bgp_connection.ivy"
         )
         assert "additionalContext" not in (out.get("hookSpecificOutput") or {})
 
     def test_quality_summarises_its_key_value_pairs(
         self, posttooluse_seeds, tmp_path
     ):
+        """``gate_outcome`` names the protocol as the outcome's subject.
+
+        The parser labels a subject outside the per-action modes ``Isolate``,
+        so a quality gate's digest says ``Isolate=bgp`` beside
+        ``Protocol=bgp``. Recorded as observed, not endorsed: no reply carried
+        the gate's outcome to a hook before the header did.
+        """
         payload = posttooluse_seeds.payload("ivy_quality_gate")
         out = run_hook(
             payload["tool_name"],
@@ -281,7 +314,9 @@ class TestKeyValueSummaryTools:
             workflow="review",
             tmp_path=tmp_path,
         )
-        assert out["systemMessage"] == "[ivy-render] ivy_quality: Protocol=bgp"
+        assert out["systemMessage"] == (
+            "[ivy-render] ivy_quality: Protocol=bgp, Isolate=bgp"
+        )
 
     def test_coverage_stats_renders_no_key_value_pair_at_all(
         self, posttooluse_seeds, tmp_path
@@ -300,22 +335,13 @@ class TestKeyValueSummaryTools:
 
 
 class TestTheShapeTheRuntimeActuallyDelivers:
-    """The digest must survive the JSON path, not just the markdown one.
+    """The digest reads the reply the runtime delivers: header values only.
 
-    Every test above feeds a content-block render. That is not what an
-    ivy-tools hook receives: ivy-lsp attaches the result dict as
-    ``structuredContent`` and Claude Code hands hooks ``JSON.stringify`` of it
-    while dropping the text blocks. Measured 2026-09-07 on the fixtures below,
-    before ``_from_structured`` learned the ``file`` and ``protocol`` pairs: a
-    real ``ivy_diagnostics`` digested as ``File=...`` from markdown but no-oped
-    on the wire, and ``ivy_quality`` likewise lost ``Protocol=bgp`` -- the same
-    silent-drop class F3 fixed for verify and compile, still live for these.
-
-    Each fixture carries both shapes of ONE real ``CallToolResult``, so these
-    cases compare two genuine renders rather than a reconstruction.
+    The reply header carries the values a digest reads, ``file`` and
+    ``protocol`` among them, for every tool, and these fixtures are the
+    engine's replies for captured dicts.
     """
 
-    @pytest.mark.parametrize("delivery", ["wire", "markdown"])
     @pytest.mark.parametrize(
         "fixture,expected",
         [
@@ -324,106 +350,70 @@ class TestTheShapeTheRuntimeActuallyDelivers:
                 "[ivy-render] ivy_diagnostics: "
                 "File=protocol-testing/bgp/bgp_utils/bgp_time.ivy",
             ),
-            ("ivy_quality_gate_minimal", "[ivy-render] ivy_quality: Protocol=bgp"),
+            (
+                "ivy_quality_gate_minimal",
+                "[ivy-render] ivy_quality: Protocol=bgp, Isolate=bgp",
+            ),
         ],
     )
-    def test_both_shapes_of_one_result_digest_identically(
-        self, posttooluse_seeds, tmp_path, fixture, expected, delivery
+    def test_a_captured_result_digests_its_header_values(
+        self, posttooluse_seeds, tmp_path, fixture, expected
     ):
         payload = posttooluse_seeds.payload(fixture)
-        response = (
-            payload["tool_response"]
-            if delivery == "wire"
-            else posttooluse_seeds.blocks(posttooluse_seeds.text(fixture))
-        )
         out = run_hook(
-            payload["tool_name"], response, workflow="review", tmp_path=tmp_path
+            payload["tool_name"],
+            payload["tool_response"],
+            workflow="review",
+            tmp_path=tmp_path,
         )
         assert out["systemMessage"] == expected
 
-    @pytest.mark.parametrize("delivery", ["wire", "markdown"])
-    def test_coverage_stats_no_ops_on_both_shapes(
-        self, posttooluse_seeds, tmp_path, delivery
-    ):
-        """The deliberate drop above is a property of the result, not the shape.
+    def test_coverage_stats_no_ops(self, posttooluse_seeds, tmp_path):
+        """The deliberate drop above is a property of the result.
 
-        ``_format_coverage_stats`` writes no column-0 pair, and the dict
-        carries no ``file``/``protocol``/``isolate``/``target`` either, so
-        both routes agree on nothing-to-digest.
+        A coverage result carries no ``file``/``protocol``/``isolate``/
+        ``target``, so its header has no value to digest.
         """
         payload = posttooluse_seeds.payload("ivy_coverage_stats_zero")
-        response = (
-            payload["tool_response"]
-            if delivery == "wire"
-            else posttooluse_seeds.blocks(
-                posttooluse_seeds.text("ivy_coverage_stats_zero")
-            )
-        )
-        out = run_hook(payload["tool_name"], response, tmp_path=tmp_path)
+        out = run_hook(payload["tool_name"], payload["tool_response"], tmp_path=tmp_path)
         assert _is_noop(out)
 
-    def test_a_compile_failures_real_message_survives_only_the_json_path(
+    def test_a_compile_failures_real_message_reaches_the_line(
         self, posttooluse_seeds, tmp_path
     ):
-        """The wire carries what the render structurally cannot.
+        """The header carries what ``format_error``'s line structurally cannot.
 
-        ``_format_result`` routes a falsy ``success`` to ``format_error``
-        *before* the compile formatter runs, and ``format_error`` falls back
-        to "Unknown error" because a compile failure names its cause in
-        ``error_summary`` rather than ``message``/``error``. So the text block
-        for a real failure is 26 characters that say nothing, while the dict
-        beside it carries ``ping_application.ivy:5: unknown type:
-        ip.endpoint``. Captured 2026-09-07 from one `ivy_compile` call.
-
-        This is the positive case for reading the dict: not merely a different
-        shape carrying the same content, but the only shape carrying the
-        content at all. The `## Compilation: FAIL` heading the older
-        `ivy_compile_fail` fixture stores is reachable only when `success` is
-        absent entirely, which a real failure never is.
+        A compile failure names its cause in ``error_summary`` rather than
+        ``message``/``error``. The reply header's ``**Detail**`` carries it,
+        here ``ping_application.ivy:5: unknown type: ip.endpoint`` from one
+        captured ``ivy_compile`` call, and the verdict line quotes it.
         """
         payload = posttooluse_seeds.payload("ivy_compile_error")
-        wire = run_hook(
+        out = run_hook(
             payload["tool_name"], payload["tool_response"], tmp_path=tmp_path
         )
-        markdown = run_hook(
-            payload["tool_name"],
-            posttooluse_seeds.blocks(posttooluse_seeds.text("ivy_compile_error")),
-            tmp_path=tmp_path,
+        ctx = out["hookSpecificOutput"]["additionalContext"]
+        assert ctx == (
+            "FAIL: test (1.20s) -- ping_application.ivy:5: unknown type: ip.endpoint"
         )
-        wire_ctx = wire["hookSpecificOutput"]["additionalContext"]
-        markdown_ctx = markdown["hookSpecificOutput"]["additionalContext"]
-        assert "ping_application.ivy:5: unknown type: ip.endpoint" in wire_ctx
-        assert markdown_ctx == "FAIL: ? (?) -- Unknown error"
 
-    def test_full_diagnostics_keeps_the_file_pair_but_not_the_computed_found(
+    def test_full_diagnostics_digests_the_file_but_not_the_computed_found(
         self, posttooluse_seeds, tmp_path
     ):
-        """Parity on the dict's own fields; the formatter's prose is not mirrored.
+        """The header carries the result's own fields, not the formatter's prose.
 
         ``**Found**: 8 hints`` is composed by the formatter from
-        ``error_count``/``warning_count``/``hint_count``; ``_from_structured``
-        mirrors dict fields, not rendered prose, so the JSON digest carries
-        ``File`` alone. That is a smaller digest than the markdown one, not a
-        regression: before the ``file`` pair existed, the wire produced no
-        digest whatsoever, and this markdown never reaches a hook anyway.
+        ``error_count``/``warning_count``/``hint_count`` in the body; the
+        digest reads header values, so it carries ``File`` alone.
         """
         payload = posttooluse_seeds.payload("ivy_diagnostics_full_hints")
-        expected_file = (
+        out = run_hook(
+            payload["tool_name"], payload["tool_response"], tmp_path=tmp_path
+        )
+        assert out["systemMessage"] == (
             "[ivy-render] ivy_diagnostics: "
             "File=protocol-testing/bgp/bgp_utils/bgp_time.ivy"
         )
-        wire = run_hook(
-            payload["tool_name"], payload["tool_response"], tmp_path=tmp_path
-        )
-        markdown = run_hook(
-            payload["tool_name"],
-            posttooluse_seeds.blocks(
-                posttooluse_seeds.text("ivy_diagnostics_full_hints")
-            ),
-            tmp_path=tmp_path,
-        )
-        assert wire["systemMessage"] == expected_file
-        assert markdown["systemMessage"] == expected_file + ", Found=8 hints"
 
 
 class TestMalformedInput:
@@ -447,10 +437,9 @@ class TestTimeoutNamesTheIsolate:
 
     ``run_ivy_check`` emits no top-level ``isolate`` key. The requested one is
     carried at ``outcome.subject``, which the contract sets exactly on the
-    paths where ``evidence`` cannot say what the caller asked about. The
-    renderer read the top-level key only, so every timeout reached the model
-    as ``… unknown`` (then spelled ``NO VERDICT: unknown``) -- on the structuredContent path, the one
-    Claude Code actually reads.
+    paths where ``evidence`` cannot say what the caller asked about. A reader
+    of the top-level key alone names every timeout ``unknown``; the reply
+    header carries ``outcome.subject`` as its ``**Subject**`` line.
     """
 
     @staticmethod
@@ -684,11 +673,8 @@ class TestIvyIutTestFormatting:
 
     @staticmethod
     def _payload(verdict: str, error: str | None = None) -> dict:
-        ivy_lsp_root = Path(PLUGIN_ROOT).parent.parent.parent / "ivy-lsp"
-        if not ivy_lsp_root.is_dir():
-            pytest.skip(f"ivy-lsp not checked out at {ivy_lsp_root}")
-        sys.path.insert(0, str(ivy_lsp_root))
-        from ivy_lsp.mcp.tools.iut_testing import _verdict_outcome
+        iut_testing = _parity.import_engine("ivy_lsp.mcp.tools.iut_testing")
+        _verdict_outcome = iut_testing._verdict_outcome
 
         payload = {
             "verdict": verdict,

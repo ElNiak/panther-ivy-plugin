@@ -28,20 +28,19 @@ import difflib
 from typing import Mapping
 
 #: ``tool base name -> declared parameter names`` for every ivy-tools tool,
-#: in signature order. Read from ``ivy_lsp/mcp/tools/*.py`` on 2026-09-10.
+#: in signature order. Read from ``ivy_lsp/mcp/tools/*.py`` on 2026-10-24.
 TOOL_PARAMS: Mapping[str, tuple[str, ...]] = {
-    "ivy_analysis": ("mode", "relative_path", "detail", "limit", "scope"),
+    "ivy_analysis": ("mode", "relative_path", "detail", "limit"),
     "ivy_assumptions": ("relative_path", "mode"),
-    "ivy_compile": ("relative_path", "target", "isolate", "scope", "protocol"),
+    "ivy_compile": ("relative_path", "target", "isolate", "protocol"),
     "ivy_coverage": (
         "mode",
         "relative_path",
         "protocol",
         "compact",
         "max_items",
-        "scope",
     ),
-    "ivy_diagnostics": ("relative_path", "mode", "layers", "min_severity", "scope"),
+    "ivy_diagnostics": ("relative_path", "mode", "layers", "min_severity"),
     "ivy_extract_requirements": (
         "rfc_text",
         "mode",
@@ -78,7 +77,6 @@ TOOL_PARAMS: Mapping[str, tuple[str, ...]] = {
         "mode",
         "relative_path",
         "line",
-        "context",
         "protocol",
         "gate_level",
         "max_items",
@@ -102,7 +100,6 @@ TOOL_PARAMS: Mapping[str, tuple[str, ...]] = {
         "isolate",
         "use_cache",
         "compact",
-        "scope",
         "timeout",
         "fan_out",
         "protocol",
@@ -134,6 +131,9 @@ TOOL_PARAMS: Mapping[str, tuple[str, ...]] = {
         "last_n",
         "outcome",
         "detail",
+        "effort_id",
+        "subject_prefix",
+        "limit",
     ),
     "ivy_workspace": ("action", "group", "relative_path", "roles"),
 }

@@ -42,7 +42,7 @@ CONTRACT_VERSION = "1.0.0"
 # The parenthesised form is black's: the single-line assignment is 92 columns,
 # over the 88 limit, so black wraps it and will never unwrap it again.
 OUTCOME_CONTRACT_SHA256 = (
-    "a365e61fdb39eef886c8aa74de9eddacdc49c51cece4c354d19865945dca4aa2"
+    "c99596dcb110799d3d1d81219902157f1b35ab6f594d791436baee3ddc819b2b"
 )
 
 PASS = "PASS"
@@ -87,7 +87,6 @@ REASONS_BY_STATUS: dict[str, frozenset[str]] = {
         {
             "model_not_ready",
             "file_not_found",
-            "compile_error",
             "environment_missing",
             "permission_denied",
             "schema_downgrade",
@@ -98,6 +97,18 @@ REASONS_BY_STATUS: dict[str, frozenset[str]] = {
             # A protocol filter matched zero discovered files; checking zero
             # files would pass every check vacuously (Engine Landing 20).
             "no_files_matched",
+            # A path placed and named as a test holds no test scope, so a
+            # coverage call would read it as one file; it is refused instead.
+            "no_test_scope",
+            # A coverage diff found no requirements manifest listing a
+            # requirement, so it has nothing to compare; it names where it looked.
+            "no_requirements",
+            # A coverage diff found no baseline in this process: only a stats run
+            # this same server process answered leaves one.
+            "no_coverage_baseline",
+            # No read-back index could be consulted: the tool context holds no
+            # stored-index context, or none for the protocol; it names the cause.
+            "no_stored_index",
             # ``action=X`` named no public action: the run ended with Ivy's own
             # "X is not an exported action of any isolate" (ivy_check.py:949-950).
             # compute_verify_outcome derives this reason from that message, so
@@ -108,6 +119,10 @@ REASONS_BY_STATUS: dict[str, frozenset[str]] = {
             # The per-action fan-out found no public actions to run for the
             # isolate, so there is nothing to check (Engine Landing 22).
             "model_unavailable",
+            # The compile folder could not be prepared: the workspace puts the
+            # file in a layer the server has no folder linking it for yet, or
+            # linking failed. The compiler never ran.
+            "staging_failed",
             "internal_error",
         }
     ),
@@ -150,7 +165,6 @@ _CACHEABLE_REASONS = frozenset(
         "empty_scope",
         "no_obligations",
         "trivial_obligations",
-        "compile_error",
         "unknown_action",
         "model_unavailable",
     }
@@ -210,6 +224,58 @@ def is_cacheable(outcome: dict) -> bool:
     return outcome.get("reason") in _CACHEABLE_REASONS
 
 
+#: The ``evidence.witness`` key naming what a verification found nothing to prove
+#: in: isolates Ivy entered and saw no property, invariant or assertion in, or, in
+#: the per-action fold, actions (317's R3 and R10). A completed run's entry with
+#: no check goes here, never in ``unevaluated``, which keeps its one meaning.
+WITNESS_NO_OBLIGATIONS = "no_obligations"
+
+#: 317's R11, the detail of a run on an isolate Ivy found nothing to prove in.
+_NOTHING_TO_PROVE_ISOLATE = (
+    "isolate {isolate!r} holds nothing to prove: Ivy checked it and found no "
+    "property, invariant or assertion"
+)
+
+#: 317's R11, a per-action run's base detail; :func:`label_action_scoped` puts
+#: ``action A of isolate I: `` before it.
+_NOTHING_TO_PROVE_ACTION = "Ivy found nothing to prove for this action"
+
+
+def nothing_to_prove_clause(
+    names: Sequence[str], unit: str, limit: int | None = None
+) -> str:
+    """The one sentence naming the units a verification found nothing to prove in.
+
+    Both fan-out folds end their ``detail`` with it, every name (339's P2). The
+    plugin's verdict line builds it from the same witness, cut at three (317's
+    R12), through its byte-vendored copy of this module, so the engine and the
+    hook can never word it apart.
+
+    Args:
+        names: The units in run order: isolates, or actions in the per-action
+            fold.
+        unit: ``"isolate"`` or ``"action"``.
+        limit: How many names to print; the rest are counted as ``+k more``.
+            None prints every name.
+
+    Returns:
+        ``N <unit>(s) held nothing to prove: a, b, c``, ending ``, +k more``
+        when cut.
+
+    Raises:
+        ContractViolation: When *names* is empty or *limit* is below 1.
+    """
+    if not names:
+        raise ContractViolation("a nothing-to-prove clause names at least one unit")
+    if limit is not None and limit < 1:
+        raise ContractViolation(f"a clause shows at least one name, got {limit!r}")
+    shown = list(names) if limit is None else list(names)[:limit]
+    clause = f"{len(names)} {unit}(s) held nothing to prove: " + ", ".join(shown)
+    if len(names) > len(shown):
+        clause += f", +{len(names) - len(shown)} more"
+    return clause
+
+
 def evidence(
     kind: str = "none",
     evaluated: int = 0,
@@ -232,9 +298,12 @@ def evidence(
         refuted: How many were disproved.
         skipped: How many were listed but deliberately not attempted.
         subjects: Names actually evaluated.
-        unevaluated: Names listed but never evaluated. This is the field
-            that makes "56 passed, 0 failed" self-refuting when the isolate
-            the caller asked about is in here.
+        unevaluated: Names listed but never reached -- a timed-out or skipped
+            isolate, or the top-level scope a fan-out never attempts. This is
+            the field that makes "56 passed, 0 failed" self-refuting when the
+            isolate the caller asked about is in here. A name Ivy entered and
+            found nothing to prove in is not unreached: ivy_verify names it
+            under ``witness[WITNESS_NO_OBLIGATIONS]`` instead.
         witness: Per-family detail; see the spec's section 6.
 
     Returns:
@@ -561,6 +630,10 @@ def compute_verify_outcome(
     out = _unknown_action_outcome(result, requested_action, known_actions)
     if out is None:
         out = _isolate_verify_outcome(result, requested_isolate)
+        if out["status"] == VACUOUS and out["reason"] == "no_obligations":
+            # 317's R11: the action's own words, not the isolate's. The base
+            # detail is replaced here; the relabel adds "action A of isolate I: ".
+            out = _validated(dict(out, detail=_NOTHING_TO_PROVE_ACTION))
     return label_action_scoped(out, action=requested_action, isolate=requested_isolate)
 
 
@@ -736,9 +809,11 @@ def _isolate_verify_outcome(result: dict, requested_isolate: str | None) -> dict
 
     entries = isolate_summary(result)
     subjects = [e["name"] for e in entries if e.get("name") and check_evaluated(e)]
-    unevaluated = [
-        e["name"] for e in entries if e.get("name") and not check_evaluated(e)
-    ]
+    # A completed run's entry with no check is an isolate Ivy entered -- the
+    # entry is created on its `Isolate X:` header -- and found nothing to prove
+    # in (317's R3). It is named under the witness, never in `unevaluated`,
+    # which keeps its one meaning: listed, and never reached.
+    empty = [e["name"] for e in entries if e.get("name") and not check_evaluated(e)]
     evaluated = sum(
         e.get("passed", 0) + e.get("failed", 0) for e in entries if check_evaluated(e)
     )
@@ -749,7 +824,7 @@ def _isolate_verify_outcome(result: dict, requested_isolate: str | None) -> dict
         discharged=evaluated - refuted,
         refuted=refuted,
         subjects=subjects,
-        unevaluated=unevaluated,
+        witness={WITNESS_NO_OBLIGATIONS: empty} if empty else None,
     )
 
     # `subject` is carried only where `evidence` cannot answer "what did the
@@ -759,7 +834,23 @@ def _isolate_verify_outcome(result: dict, requested_isolate: str | None) -> dict
     # is the one stated exception: `evidence.subjects` names the isolate, so it
     # cannot say which action was asked about, and `label_action_scoped`
     # carries the action as `subject` on every status (67 R7).
+    if requested_isolate and requested_isolate in empty:
+        # 317's R1: Ivy entered the requested isolate and found no property,
+        # invariant or assertion -- no verdict on it, never its pass, and
+        # never an isolate the run did not reach.
+        return _validated(
+            make(
+                "ivy_verify",
+                VACUOUS,
+                reason="no_obligations",
+                detail=_NOTHING_TO_PROVE_ISOLATE.format(isolate=requested_isolate),
+                evidence_=ev,
+                subject=requested_isolate,
+            )
+        )
     if requested_isolate and requested_isolate not in subjects:
+        # A name no summary entry carries: Ivy never entered it (an `extract`
+        # prints no header, and so does a misspelt name).
         return _validated(
             make(
                 "ivy_verify",
@@ -880,7 +971,7 @@ def is_trivial_assertion(line: str) -> bool:
 
 
 def compute_coverage_outcome(result: dict) -> dict:
-    """Derive ivy_coverage's outcome, splitting the ambiguous zero four ways.
+    """Derive ivy_coverage's outcome, splitting the ambiguous zero five ways.
 
     A coverage number of zero used to mean three unrelated things at once: a
     wedged server, an index too stale to trust, and an honest absence of
@@ -900,6 +991,18 @@ def compute_coverage_outcome(result: dict) -> dict:
     precondition is now INCOMPLETE, whose next_action is ``retry_with_budget``
     rather than the reindex that could not have helped.
 
+    A model fills one analysed file at a time, so a reading taken before it
+    has analysed every file in the scope counts only the files it has. Such a
+    reading is INCOMPLETE however its counts read: a low count is never a
+    PASS and an empty one is never VACUOUS, since the files not yet analysed
+    may hold the very annotations the counts lack.
+
+    A fifth zero is a protocol none of whose requirements manifests lists a
+    requirement. It has none to cover, which is VACUOUS ``no_obligations`` --
+    not ``no_evidence``, which says requirements were looked at. That zero is
+    read from the manifests at the call, so no file still to analyse and no
+    stale index can change it, and it comes ahead of both.
+
     Args:
         result: The dict the coverage handler returns before formatting.
             ``covered`` is expected to be the *honest* count, with
@@ -907,6 +1010,8 @@ def compute_coverage_outcome(result: dict) -> dict:
             removed. ``model_state`` is the builder state read at the moment
             the model was obtained; when it is absent no claim about
             readiness is made, since absence asserts nothing.
+            ``no_requirement_detail`` is passed only for a protocol none of
+            whose manifests lists a requirement, and is the outcome's detail.
 
     Returns:
         A validated outcome envelope.
@@ -951,18 +1056,6 @@ def compute_coverage_outcome(result: dict) -> dict:
             )
         )
 
-    if freshness in {"absent", "stale_major"}:
-        return _validated(
-            make(
-                "ivy_coverage",
-                INCOMPLETE,
-                reason="index_stale",
-                detail=f"index is {freshness}; coverage would understate reality",
-                evidence_=evidence("requirements"),
-                freshness=known,
-            )
-        )
-
     covered = result.get("covered", 0)
     total = result.get("total", 0)
     witness = {
@@ -978,6 +1071,52 @@ def compute_coverage_outcome(result: dict) -> dict:
         skipped=max(total - covered, 0),
         witness=witness,
     )
+
+    no_requirement = result.get("no_requirement_detail")
+    if no_requirement:
+        return _validated(
+            make(
+                "ivy_coverage",
+                VACUOUS,
+                reason="no_obligations",
+                detail=str(no_requirement),
+                evidence_=ev,
+                freshness=known,
+            )
+        )
+
+    # A model that is still filling has not read every file in the scope, so
+    # none of the readings below -- stale, empty, zero or covered -- can be
+    # made of it yet. The counts stay, as a reading over the analysed files.
+    analysed = result.get("analysed")
+    if isinstance(analysed, dict):
+        files, of = analysed.get("files"), analysed.get("of")
+        if isinstance(files, int) and isinstance(of, int) and files < of:
+            return _validated(
+                make(
+                    "ivy_coverage",
+                    INCOMPLETE,
+                    reason="still_computing",
+                    detail=f"{files} of {of} files in the scope are analysed; "
+                    "the counts read those files only",
+                    evidence_=ev,
+                    partial=is_partial("still_computing"),
+                    freshness=known,
+                )
+            )
+
+    if freshness in {"absent", "stale_major"}:
+        return _validated(
+            make(
+                "ivy_coverage",
+                INCOMPLETE,
+                reason="index_stale",
+                detail=f"index is {freshness}; coverage would understate reality",
+                evidence_=evidence("requirements"),
+                freshness=known,
+            )
+        )
+
     if result.get("empty_scope"):
         # Freshness is beside the point here: an empty scope has nothing for
         # a stale index to have missed, so this stays a fact about the scope.
@@ -1220,3 +1359,378 @@ def compute_index_outcome(result: dict) -> dict:
 def _validated(out: dict) -> dict:
     validate(out)
     return out
+
+
+# The reply header: the fixed block every ivy-tools reply opens with. It states
+# the outcome, the context, where the whole result is kept, and the values hooks
+# read. The engine writes it in front of every reply's markdown and the plugin's
+# hooks read it back, so both halves of its grammar live here, in the one
+# byte-vendored module, where the label table below cannot drift between the two
+# repos.
+#
+# The block is the reply's leading lines: line 1 is ``**Outcome**: <STATUS>``,
+# each later line is a column-0 ``**Label**: value`` line or a ``> `` banner
+# line, and the first blank line ends it. The reader reads that block alone, so
+# a body line that happens to look like a header line can never stand in for one.
+
+#: The values hooks read from a reply, in header order: ``(wire key, label,
+#: kind)``. The wire key is the result dict's own name for the value, which is
+#: what the reader returns it under; the label is the header's. ``kind`` says how
+#: the value is spelled on its line. A value is written only when the result
+#: carries one: ``None``, an empty string, an empty list and an empty dict are
+#: skipped, while ``False`` and ``0`` are written.
+REPLY_HEADER_VALUES: tuple[tuple[str, str, str], ...] = (
+    ("success", "Success", "bool"),
+    ("duration_seconds", "Duration", "seconds"),
+    ("isolate", "Isolate", "str"),
+    ("target", "Target", "str"),
+    ("file", "File", "str"),
+    ("protocol", "Protocol", "str"),
+    ("test_name", "Test", "str"),
+    ("iut_name", "IUT", "str"),
+    ("trusted", "Trusted", "bool"),
+    ("axiom_count", "Axioms", "int"),
+    ("verdict", "Verdict", "str"),
+    ("output_dir", "Output dir", "str"),
+    ("experiment_summary", "Experiment summary", "summary"),
+    ("message", "Message", "text"),
+    ("check_results", "Failed checks", "checks"),
+    ("act", "Act", "str"),
+    ("record_id", "Record id", "str"),
+    ("at", "At", "str"),
+    ("protocol_dir", "Protocol dir", "str"),
+    ("journal_protocol_dir", "Journal protocol dir", "str"),
+    ("ticket_id", "Ticket id", "str"),
+    ("event_id", "Event id", "str"),
+    ("question_ticket_id", "Question ticket id", "str"),
+    ("journal_event_ids", "Journal event ids", "names"),
+    ("superseded_ids", "Superseded ids", "names"),
+    ("total_manifests", "Manifests", "int"),
+    ("results", "Results", "count"),
+    ("reports", "Reports", "count"),
+)
+
+#: The witness lists the header writes, as outcome lines: ``(witness key,
+#: label)``. The rest of a witness is per-family detail that no hook reads.
+_WITNESS_LINES: tuple[tuple[str, str], ...] = (
+    (WITNESS_NO_OBLIGATIONS, "No obligations"),
+    ("stale", "Stale"),
+)
+
+#: The file an ``ivy_iut_test`` run writes its summary to, in its output
+#: directory. The header names this file rather than writing the summary out: it
+#: is nested, and it is on disk for any reader that wants it.
+EXPERIMENT_SUMMARY_FILE = "experiment_summary.json"
+
+_HEADER_LINE_RE = re.compile(r"^\*\*(?P<label>[^*]+)\*\*: (?P<value>.*)$")
+_BANNER_PAIR_RE = re.compile(r"^\*\*(?P<label>[^*]+)\*\*:\s*(?P<value>.*)$")
+_EVIDENCE_RE = re.compile(
+    r"^(?P<kind>[^,]+), (?P<evaluated>\d+) evaluated, "
+    r"(?P<discharged>\d+) discharged, "
+    r"(?P<refuted>\d+) refuted, (?P<skipped>\d+) skipped$"
+)
+_PRESERVED_RE = re.compile(
+    r"^(?:`(?P<path>[^`]*)` )?"
+    r"\(digest (?P<digest>[0-9a-f]+), (?P<size>\d+) bytes, "
+    r"(?P<sub_kind>[^,]+), protocol (?P<protocol>[^)]*)\)$"
+)
+_CHECKS_RE = re.compile(r"^(?P<failed>\d+) of (?P<total>\d+)(?:: (?P<names>.*))?$")
+_NAME_RE = re.compile(r"`([^`]*)`")
+_ESCAPE_RE = re.compile(r"\\(\\|n)")
+
+
+def _one_line(text: object) -> str:
+    r"""Spell free text on one line: ``\`` as ``\\``, a newline as ``\n``, no CR."""
+    return str(text).replace("\\", "\\\\").replace("\r", "").replace("\n", "\\n")
+
+
+def _from_one_line(value: str) -> str:
+    """Undo :func:`_one_line`."""
+    return _ESCAPE_RE.sub(lambda m: "\\" if m.group(1) == "\\" else "\n", value)
+
+
+def _names(names: Sequence[object]) -> str:
+    """Spell a list of names, each in backticks, comma-separated."""
+    return ", ".join(f"`{name}`" for name in names)
+
+
+def _read_names(value: str) -> list[str]:
+    """Undo :func:`_names`."""
+    return _NAME_RE.findall(value)
+
+
+def _unwrap(value: str) -> str:
+    """Remove one pair of surrounding backticks."""
+    if len(value) >= 2 and value.startswith("`") and value.endswith("`"):
+        return value[1:-1]
+    return value
+
+
+def _carried(value: object) -> bool:
+    """Whether a result value is worth a header line: not None, "", [] or {}."""
+    return value is not None and value != "" and value != [] and value != {}
+
+
+def _outcome_lines(contract: dict) -> list[str]:
+    """The reply header's outcome lines, in their fixed order."""
+    lines = [f"**Outcome**: {contract.get('status')}"]
+    if contract.get("reason"):
+        lines.append(f"**Reason**: {contract['reason']}")
+    if contract.get("detail"):
+        lines.append(f"**Detail**: {_one_line(contract['detail'])}")
+    found = contract.get("evidence")
+    ev: dict = found if isinstance(found, dict) else {}
+    counts = [
+        f"{int(ev.get(field) or 0)} {field}"
+        for field in ("evaluated", "discharged", "refuted", "skipped")
+    ]
+    lines.append(f"**Evidence**: {ev.get('kind', 'none')}, " + ", ".join(counts))
+    if ev.get("subjects"):
+        lines.append(f"**Subjects**: {_names(ev['subjects'])}")
+    if ev.get("unevaluated"):
+        lines.append(f"**Unevaluated**: {_names(ev['unevaluated'])}")
+    found_witness = ev.get("witness")
+    witness: dict = found_witness if isinstance(found_witness, dict) else {}
+    for key, label in _WITNESS_LINES:
+        names = witness.get(key)
+        if isinstance(names, list) and names:
+            lines.append(f"**{label}**: {_names(names)}")
+    if contract.get("mode"):
+        lines.append(f"**Mode**: {contract['mode']}")
+    if contract.get("subject"):
+        lines.append(f"**Subject**: {contract['subject']}")
+    if contract.get("partial"):
+        lines.append("**Partial**: true")
+    lines.append(f"**Contract**: {contract.get('contract_version', CONTRACT_VERSION)}")
+    return lines
+
+
+def _preserved_line(pointer: object, path: str | None) -> str | None:
+    """The preserved-output line: the pointer plus its path, or why there is none."""
+    if isinstance(pointer, dict) and pointer.get("digest"):
+        where = f"`{path}` " if path else ""
+        size = pointer.get("size", 0)
+        sub_kind = pointer.get("sub_kind", "")
+        protocol = pointer.get("protocol", "")
+        return (
+            f"**Preserved**: {where}(digest {pointer['digest']}, {size} bytes, "
+            f"{sub_kind}, protocol {protocol})"
+        )
+    if isinstance(pointer, str) and pointer:
+        return f"**Preserved**: {_one_line(pointer)}"
+    return None
+
+
+def _value_line(result: dict, key: str, label: str, kind: str) -> str | None:
+    """One hook-read value's line, or None when the result carries none."""
+    value = result.get(key)
+    if kind == "count":
+        # A list's length, written even at 0: a reader tests the key's presence.
+        return f"**{label}**: {len(value)}" if isinstance(value, list) else None
+    if not _carried(value):
+        return None
+    if kind == "bool" and isinstance(value, bool):
+        return f"**{label}**: {'true' if value else 'false'}"
+    if (
+        kind == "seconds"
+        and isinstance(value, (int, float))
+        and not isinstance(value, bool)
+    ):
+        return f"**{label}**: {value:.2f}s"
+    if kind == "names" and isinstance(value, list):
+        return f"**{label}**: {_names(value)}"
+    if kind == "summary":
+        output_dir = result.get("output_dir")
+        if not output_dir:
+            return None
+        return f"**{label}**: `{output_dir}/{EXPERIMENT_SUMMARY_FILE}`"
+    if kind == "checks":
+        if not isinstance(value, dict) or not int(value.get("failed") or 0) > 0:
+            return None
+        isolates: list[str] = []
+        for group in value.get("failed_checks") or []:
+            isolate = group.get("isolate") if isinstance(group, dict) else None
+            if isolate and isolate not in isolates:
+                isolates.append(isolate)
+        line = f"**{label}**: {int(value['failed'])} of {int(value.get('total') or 0)}"
+        return line + (f": {_names(isolates)}" if isolates else "")
+    return f"**{label}**: {_one_line(value)}"
+
+
+def format_reply_header(
+    result: dict,
+    *,
+    banner: str = "",
+    preserved_path: str | None = None,
+    tool: str = "",
+) -> str:
+    """Write the reply header of one ivy-tools result.
+
+    In order: the outcome lines (``**Outcome**``, ``**Reason**``, ``**Detail**``,
+    ``**Evidence**``, ``**Subjects**`` and the rest of :func:`_outcome_lines`),
+    the context banner, the preserved-output line, then each value of
+    :data:`REPLY_HEADER_VALUES` the result carries. The block ends with a blank
+    line, so the caller appends the body.
+
+    Args:
+        result: The result dict, with its ``outcome`` when it has one; one is
+            derived with :func:`default_outcome` when it has none.
+        banner: The context banner's ``> `` line(s), or "" for none.
+        preserved_path: Where the preserved copy named by
+            ``result["preserved_output"]`` is stored, written on the
+            preserved-output line; None writes the pointer alone.
+        tool: The bare tool name, for an outcome derived here.
+
+    Returns:
+        The header block, ending with a blank line.
+    """
+    contract = result.get("outcome")
+    if not isinstance(contract, dict) or not contract.get("status"):
+        contract = default_outcome(tool or "unknown", result)
+    lines = _outcome_lines(contract)
+    if banner:
+        lines.extend(line for line in banner.split("\n") if line)
+    preserved = _preserved_line(result.get("preserved_output"), preserved_path)
+    if preserved is not None:
+        lines.append(preserved)
+    for key, label, kind in REPLY_HEADER_VALUES:
+        line = _value_line(result, key, label, kind)
+        if line is not None:
+            lines.append(line)
+    return "\n".join(lines) + "\n\n"
+
+
+def _header_block(text: str) -> list[str] | None:
+    """The leading header block's lines, or None when the text opens with no header."""
+    lines = text.split("\n")
+    first = _HEADER_LINE_RE.match(lines[0]) if lines else None
+    if first is None or first.group("label") != "Outcome":
+        return None
+    block: list[str] = []
+    for line in lines:
+        if not line or not (line.startswith("> ") or _HEADER_LINE_RE.match(line)):
+            break
+        block.append(line)
+    return block
+
+
+def _read_value(kind: str, value: str) -> object:
+    """Undo :func:`_value_line` for one value of ``kind``."""
+    if kind == "bool":
+        return {"true": True, "false": False}.get(value, value)
+    if kind == "seconds":
+        try:
+            return float(value[:-1] if value.endswith("s") else value)
+        except ValueError:
+            return value
+    if kind in ("int", "count"):
+        return int(value) if value.lstrip("-").isdigit() else value
+    if kind == "names":
+        return _read_names(value)
+    if kind == "text":
+        return _from_one_line(value)
+    if kind == "checks":
+        match = _CHECKS_RE.match(value)
+        if match is None:
+            return value
+        names = _read_names(match.group("names") or "")
+        return {
+            "failed": int(match.group("failed")),
+            "total": int(match.group("total")),
+            "failed_checks": [{"isolate": name} for name in names],
+        }
+    return _unwrap(value)
+
+
+def parse_reply_header(text: object) -> dict | None:
+    """Read the reply header back into the result's own field names.
+
+    Args:
+        text: An ivy-tools reply's text.
+
+    Returns:
+        A dict with ``outcome`` (``contract_version``, ``status``, ``reason``,
+        ``detail``, ``evidence`` with ``kind``, the four counts, ``subjects``,
+        ``unevaluated`` and a ``witness`` holding only the no-obligation names,
+        ``partial``, and ``mode`` and ``subject`` when the header has them),
+        ``banner`` (the banner's ``**Label**`` pairs, when there is a banner),
+        ``preserved_output`` (the pointer dict, with ``path`` when the line
+        names one, or the engine's reason string) and each value of
+        :data:`REPLY_HEADER_VALUES` the header carries, under its wire key.
+        None when the text does not open with ``**Outcome**:``.
+    """
+    if not isinstance(text, str):
+        return None
+    block = _header_block(text)
+    if block is None:
+        return None
+    contract: dict[str, Any] = {
+        "contract_version": CONTRACT_VERSION,
+        "status": None,
+        "reason": None,
+        "detail": "",
+        "evidence": evidence(),
+        "partial": False,
+    }
+    ev = contract["evidence"]
+    parsed: dict[str, Any] = {"outcome": contract}
+    by_label = {label: (key, kind) for key, label, kind in REPLY_HEADER_VALUES}
+    witness_labels = {label: key for key, label in _WITNESS_LINES}
+    banner: dict[str, str] = {}
+    for line in block:
+        if line.startswith("> "):
+            for part in line[2:].split(" | "):
+                pair = _BANNER_PAIR_RE.match(part.strip())
+                if pair is not None:
+                    banner[pair.group("label").strip()] = pair.group("value").strip()
+            continue
+        match = _HEADER_LINE_RE.match(line)
+        if match is None:
+            continue
+        label, value = match.group("label"), match.group("value")
+        if label == "Outcome":
+            contract["status"] = value
+        elif label == "Reason":
+            contract["reason"] = value
+        elif label == "Detail":
+            contract["detail"] = _from_one_line(value)
+        elif label == "Evidence":
+            counts = _EVIDENCE_RE.match(value)
+            if counts is not None:
+                ev["kind"] = counts.group("kind")
+                for field in ("evaluated", "discharged", "refuted", "skipped"):
+                    ev[field] = int(counts.group(field))
+        elif label == "Subjects":
+            ev["subjects"] = _read_names(value)
+        elif label == "Unevaluated":
+            ev["unevaluated"] = _read_names(value)
+        elif label in witness_labels:
+            ev["witness"][witness_labels[label]] = _read_names(value)
+        elif label == "Mode":
+            contract["mode"] = value
+        elif label == "Subject":
+            contract["subject"] = value
+        elif label == "Partial":
+            contract["partial"] = value == "true"
+        elif label == "Contract":
+            contract["contract_version"] = value
+        elif label == "Preserved":
+            pointer = _PRESERVED_RE.match(value)
+            if pointer is None:
+                parsed["preserved_output"] = _from_one_line(value)
+            else:
+                found: dict[str, Any] = {
+                    "digest": pointer.group("digest"),
+                    "size": int(pointer.group("size")),
+                    "sub_kind": pointer.group("sub_kind"),
+                    "protocol": pointer.group("protocol"),
+                }
+                if pointer.group("path"):
+                    found["path"] = pointer.group("path")
+                parsed["preserved_output"] = found
+        elif label in by_label:
+            key, kind = by_label[label]
+            parsed[key] = _read_value(kind, value)
+    if banner:
+        parsed["banner"] = banner
+    return parsed

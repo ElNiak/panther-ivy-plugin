@@ -117,6 +117,9 @@ _PAUSES_FOR_THE_KNOWLEDGE_VOTE = (
     re.compile(r"[Pp]ause for (?:the )?(?:G6|knowledge)[^\n.]*"),
 )
 _KNOWLEDGE_GATE = re.compile(r"\*\*(?:Knowledge Gate\.|KNOWLEDGE GATE \(KG\))\*\*")
+_CANDIDATE_LEARNING_CALL = re.compile(
+    r'event_type="progress",\s*state=\'\{"kind":\s*"candidate_learning"'
+)
 
 
 def test_no_ops_skill_pauses_for_the_knowledge_vote():
@@ -130,10 +133,11 @@ def test_no_ops_skill_pauses_for_the_knowledge_vote():
 def test_every_knowledge_gate_records_a_candidate_learning():
     """A gate that does not pause must still leave something to judge.
 
-    Knowledge capture reads `decision` rows from the journal. A Knowledge Gate
-    paragraph that names no such append leaves the gate with nothing from that
-    phase. The loop's own skill holds one such gate and is read with the
-    specialists'.
+    Knowledge capture reads `candidate_learning` progress rows from the
+    journal. A Knowledge Gate paragraph that names no such append leaves the
+    gate with nothing from that phase, and one that appends a `decision` row
+    writes a pointer with no determination behind it. The loop's own skill
+    holds one such gate and is read with the specialists'.
     """
     gates = 0
     in_the_loop = 0
@@ -144,13 +148,17 @@ def test_every_knowledge_gate_records_a_candidate_learning():
             gates += 1
             in_the_loop += path == THE_LOOP
             paragraph = text[match.start():].split("\n\n", 1)[0]
-            if 'event_type="decision"' not in paragraph:
+            if (
+                not _CANDIDATE_LEARNING_CALL.search(paragraph)
+                or 'event_type="decision"' in paragraph
+            ):
                 line = text[: match.start()].count("\n") + 1
                 silent.append(f"{path.relative_to(PLUGIN_ROOT)}:{line}")
     assert gates, "no Knowledge Gate found in any ops-skill; the marker moved"
     assert in_the_loop, "no Knowledge Gate found in the loop's skill; the marker moved"
     assert not silent, (
-        "these Knowledge Gates append no `decision` row:\n  " + "\n  ".join(silent)
+        "these Knowledge Gates append no `candidate_learning` progress row:\n  "
+        + "\n  ".join(silent)
     )
 
 

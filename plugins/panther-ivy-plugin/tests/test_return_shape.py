@@ -22,6 +22,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._active_workflow import seed_active_workflow
+
 pytestmark = pytest.mark.unit
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -146,7 +148,7 @@ class TestReturnShapeHook:
         protocol_dir = tmp_path / "protocol-testing"
         protocol_dir.mkdir(exist_ok=True)
         mod = importlib.import_module("lib.workflow_state")
-        mod.set_active_workflow(str(protocol_dir), "refine", "compile")
+        seed_active_workflow(str(protocol_dir), "refine", "compile")
         # The payloads say "s1": a writer files by the flag its session owns
         # (journal map ticket 16). This home is the protocol-testing root,
         # i.e. the plugin home, which the finder now sees.

@@ -276,9 +276,6 @@ def derive_state(protocol_dir: Path) -> Dict[str, Any]:
         "rfc_sections_covered": _collect_decisions(events, "rfc_section_covered"),
         "open_counterexamples": _collect_open_counterexamples(events),
         "last_iut_run": last_iut_run,
-        # No producer currently writes progress events with this kind;
-        # always empty until one exists.
-        "deferred_layers": _collect_decisions(events, "defer_layer"),
     }
 
 

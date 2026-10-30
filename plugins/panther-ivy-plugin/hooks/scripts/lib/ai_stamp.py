@@ -16,13 +16,21 @@ leaves its model in ``message.usage.iterations`` as an entry of type ``advisor_m
 the assistant rows between the turn's prompt and the act. A session's start-up model field is
 not used: it is empty after a clear and stale after a switch.
 
+**The call's input as issued.** The same row's ``tool_use`` block holds the input the model
+sent. A client may rebuild the input a hook is handed from what it rendered, dropping keys, as a
+remote client does with a question's ``metadata``; :func:`find_call_input` reads the original.
+
 **When the row is not there yet.** The row may land after the hook starts, so the read is
 repeated for a short while; past that, the stamp is written with ``models: []`` and the version
 unknown, and the gap is returned for the hook's line, so the record shows it.
 
 **The plugin.** ``.claude-plugin/plugin.json``'s ``version``, the commit of the repository
 holding the plugin root, and whether that repository has uncommitted changes. A root outside
-any repository, as a marketplace install is, says so instead of naming a commit.
+any repository, as a marketplace install is, says so instead of naming a commit. A session
+snapshot (``lib/plugin_snapshot.py``) is an export of one commit and no checkout: its commit is
+the one the export recorded, it is never dirty, and ``git`` is not run in it, since there it
+would name the repository around the snapshot. A snapshot whose commit cannot be read names
+none, and the gap says why.
 """
 
 from __future__ import annotations
@@ -31,9 +39,14 @@ import json
 import os
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
+
+from lib.plugin_snapshot import snapshot_identity
+from lib.transcript_tail import message, read_tail
+
+_T = TypeVar("_T")
 
 #: How much of a transcript's end the first read takes, and how far the read may grow. A
 #: parent transcript runs to hundreds of megabytes, and the row sought is the newest.
@@ -116,38 +129,10 @@ def transcript_file(hook_input: Mapping[str, Any]) -> Path | None:
     return Path(path)
 
 
-def _read_tail(path: Path, nbytes: int) -> tuple[list[dict[str, Any]], bool]:
-    """The rows in the last ``nbytes`` of a file, and whether that reached its start."""
-    with path.open("rb") as f:
-        size = f.seek(0, os.SEEK_END)
-        start = max(0, size - nbytes)
-        f.seek(start)
-        data = f.read()
-    lines = data.split(b"\n")
-    if start > 0:
-        lines = lines[1:]
-    rows: list[dict[str, Any]] = []
-    for raw in lines:
-        if not raw.strip():
-            continue
-        try:
-            row = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
-    return rows, start == 0
-
-
-def _message(row: Mapping[str, Any]) -> Mapping[str, Any]:
-    message = row.get("message")
-    return message if isinstance(message, Mapping) else {}
-
-
 def _issues(row: Mapping[str, Any], tool_use_id: str) -> bool:
     if row.get("type") != "assistant":
         return False
-    content = _message(row).get("content")
+    content = message(row).get("content")
     return isinstance(content, list) and any(
         isinstance(block, Mapping)
         and block.get("type") == "tool_use"
@@ -160,7 +145,7 @@ def _is_prompt(row: Mapping[str, Any]) -> bool:
     """A row the user typed, which starts a turn; a tool result or a meta row does not."""
     if row.get("type") != "user" or row.get("isMeta"):
         return False
-    content = _message(row).get("content")
+    content = message(row).get("content")
     if isinstance(content, str):
         return bool(content.strip())
     return isinstance(content, list) and not any(
@@ -171,7 +156,7 @@ def _is_prompt(row: Mapping[str, Any]) -> bool:
 def _advisor_models(row: Mapping[str, Any]) -> list[str]:
     if row.get("type") != "assistant":
         return []
-    usage = _message(row).get("usage")
+    usage = message(row).get("usage")
     iterations = usage.get("iterations") if isinstance(usage, Mapping) else None
     if not isinstance(iterations, list):
         return []
@@ -196,7 +181,7 @@ def _turn_from(rows: list[dict[str, Any]], tool_use_id: str, whole: bool) -> Tur
     if start is None and not whole:
         return None
     row = rows[issuing]
-    model = _message(row).get("model")
+    model = message(row).get("model")
     models: list[str] = [model] if isinstance(model, str) and model else []
     for earlier in rows[(start or 0) : issuing + 1]:
         for advisor in _advisor_models(earlier):
@@ -206,12 +191,36 @@ def _turn_from(rows: list[dict[str, Any]], tool_use_id: str, whole: bool) -> Tur
     return Turn(tuple(models), version if isinstance(version, str) and version else None)
 
 
+def _read_until(path: Path, wait_s: float, pick: Callable[[list[dict[str, Any]], bool], _T | None]) -> _T | None:
+    """Read the transcript's tail until ``pick`` finds what it looks for, or ``wait_s`` passes.
+
+    Each read starts at :data:`TAIL_START_BYTES` from the end and grows, up to
+    :data:`TAIL_CAP_BYTES`, while ``pick`` finds nothing; ``pick`` is told whether the rows it is
+    handed reach back as far as the read will go. A file without what is sought is read again
+    until ``wait_s`` has passed.
+    """
+    deadline = time.monotonic() + wait_s
+    while True:
+        nbytes = TAIL_START_BYTES
+        while True:
+            try:
+                rows, whole = read_tail(path, nbytes)
+            except OSError:
+                rows, whole = [], True
+            found = pick(rows, whole or nbytes >= TAIL_CAP_BYTES)
+            if found is not None or whole or nbytes >= TAIL_CAP_BYTES:
+                break
+            nbytes = min(nbytes * 4, TAIL_CAP_BYTES)
+        if found is not None or time.monotonic() >= deadline:
+            return found
+        time.sleep(min(_POLL_S, max(0.0, deadline - time.monotonic())))
+
+
 def find_issuing_turn(path: Path, tool_use_id: str, wait_s: float = ROW_WAIT_S) -> Turn | None:
     """Read the turn that issued a call, from the transcript's tail.
 
-    The read starts at :data:`TAIL_START_BYTES` from the end and grows, up to
-    :data:`TAIL_CAP_BYTES`, until it holds the issuing row and the prompt that began its turn.
-    A file without the row is read again until ``wait_s`` has passed.
+    The read grows from the tail until it holds the issuing row and the prompt that began its
+    turn, and waits for the row to land.
 
     Args:
         path: The transcript, from :func:`transcript_file`.
@@ -221,21 +230,35 @@ def find_issuing_turn(path: Path, tool_use_id: str, wait_s: float = ROW_WAIT_S) 
     Returns:
         The turn's models and version, or ``None`` when the row was not found in time.
     """
-    deadline = time.monotonic() + wait_s
-    while True:
-        nbytes = TAIL_START_BYTES
-        while True:
-            try:
-                rows, whole = _read_tail(path, nbytes)
-            except OSError:
-                rows, whole = [], True
-            turn = _turn_from(rows, tool_use_id, whole or nbytes >= TAIL_CAP_BYTES)
-            if turn is not None or whole or nbytes >= TAIL_CAP_BYTES:
-                break
-            nbytes = min(nbytes * 4, TAIL_CAP_BYTES)
-        if turn is not None or time.monotonic() >= deadline:
-            return turn
-        time.sleep(min(_POLL_S, max(0.0, deadline - time.monotonic())))
+    return _read_until(path, wait_s, lambda rows, whole: _turn_from(rows, tool_use_id, whole))
+
+
+def _call_input(rows: list[dict[str, Any]], tool_use_id: str) -> dict[str, Any] | None:
+    row = next((row for row in reversed(rows) if _issues(row, tool_use_id)), None)
+    if row is None:
+        return None
+    block = next(b for b in message(row)["content"] if isinstance(b, Mapping) and b.get("id") == tool_use_id)
+    found = block.get("input")
+    return dict(found) if isinstance(found, Mapping) else {}
+
+
+def find_call_input(path: Path, tool_use_id: str, wait_s: float = ROW_WAIT_S) -> dict[str, Any] | None:
+    """Read a call's input as it was issued, from its own row in the transcript's tail.
+
+    A hook whose payload carries an input rebuilt by the client, rather than the one the model
+    sent, reads the original here. The read grows from the tail until it holds the issuing row,
+    and waits for the row to land.
+
+    Args:
+        path: The transcript, from :func:`transcript_file`.
+        tool_use_id: The call's id, from the hook payload.
+        wait_s: How long to wait for the row to land.
+
+    Returns:
+        The call's ``tool_use`` input, ``{}`` when the block carries no object as its input, or
+        ``None`` when the row was not found in time.
+    """
+    return _read_until(path, wait_s, lambda rows, _whole: _call_input(rows, tool_use_id))
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -259,6 +282,9 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def plugin_identity(root: Path) -> PluginIdentity:
     """The plugin's version, commit and dirty flag.
 
+    A session snapshot names the commit it was exported from and is clean, and no ``git`` runs
+    for it; any other root is asked of ``git``.
+
     Args:
         root: The plugin root, the directory holding ``.claude-plugin/plugin.json``.
 
@@ -275,6 +301,13 @@ def plugin_identity(root: Path) -> PluginIdentity:
             gaps.append(f"{manifest} names no version")
     except (OSError, ValueError, AttributeError) as exc:
         gaps.append(f"plugin.json not read ({type(exc).__name__})")
+
+    snapshot = snapshot_identity(root)
+    if snapshot.is_snapshot:
+        if snapshot.sha is None:
+            gaps.append(f"the plugin's commit not read: {snapshot.problem}")
+            return PluginIdentity(version, None, None, False, tuple(gaps))
+        return PluginIdentity(version, snapshot.sha, False, False, tuple(gaps))
 
     try:
         head = _git(Path(root), "rev-parse", "HEAD")

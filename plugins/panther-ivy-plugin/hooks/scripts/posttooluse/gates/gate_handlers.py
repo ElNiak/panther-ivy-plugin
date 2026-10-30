@@ -33,7 +33,7 @@ continue to hold.
 Why dispatch is one function per gate (not parameterized):
 - G2/G3 systemMessage prefixes differ (`[G2 modeling gate]` vs
   `[G3 test-spec gate]`); G5 names the test and IUT instead of a basename.
-- G2 payload includes `layer`; G3 omits it; G5 nests an `artifacts`
+- G2 and G3 write the same payload keys; G5 nests an `artifacts`
   dict; G0b's `artifact` is the PLAN file and the action it judges
   rides beside it as `observed_action` (journal map ticket 15, from
   04: `artifact` is a path to the one thing the gate judged, never
@@ -60,7 +60,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from lib.gate_tally import HELD_ACTION
@@ -101,21 +101,6 @@ def _is_test_spec(file_path: str) -> bool:
         return False
     name = os.path.basename(file_path)
     return "_test_" in name or name.endswith("_test.ivy")
-
-
-def _resolve_layer_from_scaffold_state(
-    file_path: str,
-    scaffold_state: "dict[str, Any] | None",
-) -> Optional[str]:
-    """Resolve layer name from build-state.yaml `layers` map, if available."""
-    if not scaffold_state:
-        return None
-    layers = scaffold_state.get("layers") or {}
-    target = os.path.basename(file_path)
-    for name, entry in layers.items():
-        if isinstance(entry, dict) and os.path.basename(entry.get("file", "")) == target:
-            return name
-    return None
 
 
 def _resolve_workflow_phase(
@@ -222,6 +207,28 @@ def with_methodology(payload: dict, methodology: object) -> dict:
     return payload
 
 
+def with_preserved_output(payload: dict, result: dict | None) -> dict:
+    """Add the judged run's ``preserved_output`` to a G4 or G5 ``gate_dispatched``.
+
+    The gate's determination cites the tool output its critics judged, and
+    this row is where the gate tally writer finds it. The engine returns the
+    pointer, or the reason nothing was kept, beside every result; it is copied
+    as given, and OMITTED when the result carries none, as ``methodology`` is.
+
+    Args:
+        payload: The payload under construction; mutated and returned.
+        result: The reply header's values, or None when the reply opens
+            with no header.
+
+    Returns:
+        The same dict, with ``preserved_output`` set iff the result carried one.
+    """
+    pointer = (result or {}).get("preserved_output")
+    if pointer is not None:
+        payload["preserved_output"] = pointer
+    return payload
+
+
 def dispatch_g2(ctx: dict) -> None:
     """Build payload + directive, append journal, emit hook output (T2 systemMessage)."""
     file_path = ctx["file_path"]
@@ -234,7 +241,6 @@ def dispatch_g2(ctx: dict) -> None:
         or (os.path.basename(protocol_dir.rstrip("/")) if protocol_dir else "<unknown>")
     )
     methodology = scaffold_state.get("methodology")
-    layer_name = _resolve_layer_from_scaffold_state(file_path, scaffold_state)
 
     workflow, phase = _resolve_workflow_phase(workflow_ctx, protocol_dir)
     appended = False
@@ -247,7 +253,6 @@ def dispatch_g2(ctx: dict) -> None:
                     "gate": "g2",
                     "trigger": "run-gate.py --id g2",
                     "artifact": file_path,
-                    "layer": layer_name,
                 },
                 methodology,
             ),
@@ -256,11 +261,6 @@ def dispatch_g2(ctx: dict) -> None:
             session_id=payload_session_id(ctx.get("hook_input")),
         )
 
-    layer_line = (
-        f"- Layer (from build-state.yaml): {layer_name}"
-        if layer_name
-        else "- Layer: unknown — not resolved from build-state.yaml"
-    )
     methodology_line = (
         f"- Methodology: {methodology}"
         if methodology
@@ -274,7 +274,6 @@ def dispatch_g2(ctx: dict) -> None:
         f"[G2 modeling gate] An .ivy layer file has been written while the `{workflow}` workflow is active. "
         "G2 is OWED before the next layer.\n\n"
         f"Artifact under audit: `{file_path}` (protocol: {protocol}).\n"
-        f"{layer_line}\n"
         f"{methodology_line}{nsct_note}\n\n"
         f"{RECORD_AND_DEFER}"
         "\nWhen the orchestrator fans out at that boundary:\n"
@@ -284,7 +283,10 @@ def dispatch_g2(ctx: dict) -> None:
         "4. On VERDICT_UNSOUND, write `[GAP: #NN <reason>]` markers at the cited file:line locations per `.claude/rules/gap-markers.md` (orchestrator only — never let a critic edit the file).\n"
         "5. Append a `gate_verdict` event to the workflow journal via `ivy_workflow_state(action=\"append_journal\", event_type=\"gate_verdict\", state={...})`.\n"
         f"6. {VERDICT_BLOCK}\n\n"
-        "Do not proceed to the next layer until each `[GAP:]` is either resolved or deliberately promoted to `// DEFERRED YYYY-MM-DD: …`.\n"
+        "Do not proceed to the next layer until each `[GAP:]` is either fixed or deferred by the user. "
+        "Only the user defers: ask whether to defer it; on the answer write "
+        "`ivy_workflow_state(action=\"record\", act=\"defer\", protocol=\"<home>\", state={\"ticket_id\": \"<the GAP ticket's id>\", \"by\": \"user\", \"record_id\": \"<the id of the question record holding the answer>\"})`, "
+        "then replace the marker with `# DEFERRED t-<that id>`.\n"
         "On VERDICT_ABSTAIN: ABSTAIN is insufficient evidence, NOT a soft pass and NOT a WARN. "
         f"No second round of critics: {HELD_ACTION}."
     )
@@ -363,13 +365,13 @@ def dispatch_g3(ctx: dict) -> None:
         f"{RECORD_AND_DEFER}"
         "\nWhen the orchestrator fans out at that boundary:\n"
         "1. Read the G3 verbatim critic template at `skills/ivy/references/critic_prompts/g3_testspec.md`. Pass that template path as `gate_rubric` and the audited file as `artifact` in each critic's `<dispatch-context>` — both are required fields on g-fidelity-critic. The rubric carries its own catalog slice; the critics need nothing else.\n"
-        "2. Before spawning critics, gather inputs the template expects: the test file contents, the RFC requirement manifest (typically `{protocol}_requirements.yaml`), and the output of `ivy_coverage(mode=\"matrix\", relative_path=<file_path>)`.\n"
+        "2. Before spawning critics, gather inputs the template expects: the test file contents, the RFC requirement manifest (typically `{protocol}_requirements.yaml`), and the output of `ivy_coverage(mode=\"stats\", protocol=<protocol>, relative_path=<file_path>, compact=False)`: this test's coverage against its protocol's manifest, with every uncovered id in `_uncovered_ids_full`. If it returns `'RequirementGraph' object has no attribute 'get_test_scope'`, no full index is loaded: build every protocol's index with `ivy_index()` and call again. If the call fails the same way, call it with `protocol-testing/<protocol>/` as the path, and tell the critics the figure is protocol-wide.\n"
         "3. Apply the Adversarial Quality Gates discipline-layer rules: verbatim spawn prompts, dual context isolation, asymmetric 2-of-3 vote (3 critics: ≥2 UNSOUND halts; ≥2 SOUND with no UNSOUND dissent proceeds; any other distribution is ABSTAIN), calibrated abstention.\n"
         "4. Aggregate verdicts into VERDICT_SOUND / VERDICT_UNSOUND / VERDICT_ABSTAIN.\n"
         "5. On VERDICT_UNSOUND, write `[GAP: #NN <reason>]` markers at the cited file:line locations per `.claude/rules/gap-markers.md` (orchestrator only).\n"
         "6. Append a `gate_verdict` event to the workflow journal via `ivy_workflow_state(action=\"append_journal\", event_type=\"gate_verdict\", state={...})`.\n"
         f"7. {VERDICT_BLOCK}\n\n"
-        "A test spec that looks clean but silently fails to cover a MUST requirement or over-constrains the generator is the exact failure mode G3 exists to catch — read the coverage matrix carefully.\n"
+        "A test spec that looks clean but silently fails to cover a MUST requirement or over-constrains the generator is the exact failure mode G3 exists to catch — read the coverage result carefully.\n"
         "On VERDICT_ABSTAIN: ABSTAIN is insufficient evidence, NOT a soft pass and NOT a WARN. "
         f"No second round of critics: {HELD_ACTION}."
     )
@@ -390,46 +392,39 @@ def dispatch_g3(ctx: dict) -> None:
 
 
 def parse_g5(hook_input: dict) -> Optional[dict]:
-    """Extract the run's artifacts from an ivy_iut_test result.
+    """Extract the run's artifacts from an ivy_iut_test result's reply header.
 
-    ``ivy_iut_test`` has no formatter of its own, so ``format_tool_result``
-    falls through to ``_format_generic`` and the result reaches a hook as a
-    ```` ```json ```` fence -- the only path back to a structured dict. The
-    fields are those ``ivy_lsp/mcp/tools/iut_testing.py`` returns; the run
-    paths the pre-B3 handler read (``ivy_trace_path``, ``logs_path``,
-    ``pcap_path``, ``run_id``) are not among them and cannot be recovered.
+    The header states the run's ``output_dir``, ``verdict``, ``test_name``,
+    ``iut_name`` and ``protocol``, its preserved-output pointer, and the path
+    of the run's ``experiment_summary.json``, never the summary itself: it is
+    nested, and it is on disk in the output directory. The header opens the
+    reply and the server's ``max_result_chars`` cut applies to the body alone,
+    so a long run's artifacts are never lost to the cut. The run paths the
+    pre-B3 handler read (``ivy_trace_path``, ``logs_path``, ``pcap_path``,
+    ``run_id``) are not among the result's fields and cannot be recovered.
 
     Args:
         hook_input: Parsed PostToolUse stdin.
 
     Returns:
-        A ctx carrying ``artifacts``; a ctx carrying ``skip_reason`` when the
-        server truncated the result before its fence closed; or None when the
-        result carries no fence at all.
+        A ctx carrying ``artifacts`` (``experiment_summary`` is the summary
+        file's path, or ``""``) and the header's values as ``result``; or None
+        when the reply opens with no header.
     """
-    result = parse_rendered_result(
+    header = parse_rendered_result(
         unwrap_tool_response(hook_input.get("tool_response"))
-    )
-    if result.truncated and result.fenced_json is None:
-        return {
-            "artifacts": {},
-            "skip_reason": (
-                "g5 skipped: the ivy_iut_test result was truncated by the server "
-                "before its JSON fence closed, so no run artifacts are recoverable"
-            ),
-        }
-    payload = result.fenced_json
-    if not payload:
+    ).header
+    if not header:
         return None
     artifacts = {
-        "output_dir": payload.get("output_dir", ""),
-        "protocol": payload.get("protocol", ""),
-        "test_name": payload.get("test_name", ""),
-        "iut_name": payload.get("iut_name", ""),
-        "verdict": payload.get("verdict", ""),
-        "experiment_summary": payload.get("experiment_summary") or {},
+        "output_dir": header.get("output_dir", ""),
+        "protocol": header.get("protocol", ""),
+        "test_name": header.get("test_name", ""),
+        "iut_name": header.get("iut_name", ""),
+        "verdict": header.get("verdict", ""),
+        "experiment_summary": header.get("experiment_summary", ""),
     }
-    return {"artifacts": artifacts}
+    return {"artifacts": artifacts, "result": header}
 
 
 def predicate_g5(ctx: dict) -> bool:
@@ -453,25 +448,26 @@ def dispatch_g5(ctx: dict) -> None:
     appended = False
     if protocol_dir:
         workflow, phase = _resolve_workflow_phase(workflow_ctx, protocol_dir)
+        dispatched = with_preserved_output(
+            {
+                "gate": "g5",
+                "trigger": "run-gate.py --id g5",
+                # Primary artifact is the run output directory -- the only
+                # run path the rendered result carries -- or None when it
+                # named none: never `protocol_dir`, which is F4's shape
+                # (journal map ticket 15). The rest of the bundle stays in
+                # `artifacts` per contract §3's optional-field column.
+                "artifact": artifacts.get("output_dir") or None,
+                "artifacts": {
+                    k: v for k, v in artifacts.items() if k != "experiment_summary"
+                },
+            },
+            ctx.get("result"),
+        )
         appended = append_journal_event(
             protocol_dir,
             event_type="gate_dispatched",
-            payload=with_methodology(
-                {
-                    "gate": "g5",
-                    "trigger": "run-gate.py --id g5",
-                    # Primary artifact is the run output directory -- the only
-                    # run path the rendered result carries -- or None when it
-                    # named none: never `protocol_dir`, which is F4's shape
-                    # (journal map ticket 15). The rest of the bundle stays in
-                    # `artifacts` per contract §3's optional-field column.
-                    "artifact": artifacts.get("output_dir") or None,
-                    "artifacts": {
-                        k: v for k, v in artifacts.items() if k != "experiment_summary"
-                    },
-                },
-                methodology,
-            ),
+            payload=with_methodology(dispatched, methodology),
             workflow=workflow,
             phase=phase,
             session_id=payload_session_id(ctx.get("hook_input")),
@@ -755,8 +751,9 @@ def dispatch_g0b(ctx: dict) -> None:
         "On VERDICT_UNSOUND: halt the next actions and surface the drift to the user with direct code and plan "
         "quotes, citing the violated plan-task. Offer exactly these three options and no others: "
         "(a) revert -- `git restore <file>` to undo the action, then resume from plan-mode; "
-        "(b) override -- append `decision{kind=g0b_override, rationale=<text>}` and continue without the gate, "
-        "preserving the audit trail; "
+        "(b) override -- an accept: journal it as the hold's answer, "
+        '`gate_verdict{gate: "g0b", verdict: "sound", vote: "user"}` (the gate id in lower case, as the hold '
+        "reads it), and continue without the gate, appending nothing else; "
         "(c) return to plan-mode -- keep the action's filesystem effect but author a fresh plan incorporating the drift.\n"
         "On VERDICT_ABSTAIN: ABSTAIN is insufficient evidence, NOT a soft pass and NOT a WARN. "
         f"No second round of critics: {HELD_ACTION}. Put the three options above to the user for the action "

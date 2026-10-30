@@ -48,6 +48,17 @@ which both hooks call.
   when the session holds no ticket. An entry of another source is left where it is.
 - **It is refreshed** at session start, at every prompt and turn end, and right after this
   session's own Write or Edit of a ticket. A claim written through Bash shows at the turn's end.
+- **The hand-run maps under `/ivy status`.** On a typed `/ivy status` (or
+  `/panther-ivy-plugin:ivy status`), with the option on, `sync.py` reads every ticket header once
+  for both the claim and one row per map that has open tickets, and hands the rows to the model
+  under `[ivy-maps]`; the orchestrator's status view copies them, and nothing is written for them.
+  A row reads `<map> · <n> open · frontier <m> · yours: <numbers, or none>`. A ticket is open
+  unless the first word of its `Status:` is `resolved` or `closed`, so a `landed` one is open and
+  still blocks. It is on the frontier when its
+  `Status:` is exactly `open`, its `Claimed:` names nobody, and every ticket its `Blocked by:`
+  names is resolved or closed: the tickets it links to, in this map or another, and the bare
+  numbers outside its links and parentheses. A claimed blocker, or a link to no ticket the scan
+  read, holds it off. The rule is `ticket_claim.map_counts`.
 - **A scan that cannot finish** (no tracker root, a header that cannot be opened, a scan past 2 s)
   records nothing, leaves the value as it was, and its line says why.
 - **The notice.** When a Write or an Edit itself writes a `Claimed:` line that names someone and

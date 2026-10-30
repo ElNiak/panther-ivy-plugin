@@ -1,0 +1,76 @@
+{
+  "description": "The deny of mcp/health.py's breaker, reached on REAL servers twice: on a dead server's strikes, and on a refused sidecar port that meets a count already at the ceiling, which still denies although such a port takes no strike. WHAT IT INDUCES: call 1 runs against a healthy server, so the tool is loaded before anything dies. Turn 2 Writes a new .ivy file in scratch, which starts this session's own LSP; its HTTP sidecar writes this workspace's port file ivy-mcp-<wshash>.port into {scratch}/run. SLEEP:10 lets the port file appear (live LSPs wrote theirs 2.1 s and 5.0 s after their first log line). ARM then writes `ivy/.keep` and a `sitecustomize.py` into scratch, the Workspace root: the launcher prepends a root that holds `ivy/` to PYTHONPATH, so every Python it starts after that imports the poison, and the poison exits only when its argv names the engine (`--mcp`, or a program named ivy_lsp). KILL:lsp SIGKILLs the LSP, so its port file stays, fresh and refusing; KILL:mcp SIGKILLs this session's MCP server, whose PID file stays for Tier 1 to find; SLEEP:5 lets Claude Code reap it (`ps -p` exits 0 for a zombie). Call 2 meets the dead PID file: `died`, strike 1. Claude Code then reconnects by spawning the launcher twice, the poisoned engine dies at interpreter start, the call fails, observability/observe.py counts strike 2 on its PostToolUseFailure, and one dead PID file of the reconnect is left. Call 3 meets that file: `died`, strike 3, and the call is DENIED. Call 4 finds no PID file (Claude Code makes no second attempt after a failed connect), so Tier 2 reads the port file, hashed from the Workspace root, younger than STALE_PORT_AGE_S (120 s) and refusing: `down` with `tcp-unreachable`, no strike, the count left at 3, and the call DENIED. A last turn prints this workspace's port files with their age, this session's PID files and its breaker slot. Calls 2 to 4 must land within the port file's 120 s window, counted from the sidecar's write in turn 2; call 1 sits before the Write to keep that span short. WHAT IS MEASURED: `expect.deny` -- at least two is_error tool_results carrying the deny reason whose paired call is ivy_workspace, calls 3 and 4; `delivery: none`, because a deny reaches the model as a tool result, and the token is the reason fragment, whose one producer is mcp/health.py; the three lines the user was told, in {run}/debug.txt: `(died; strike 1 of 3)`, `(died; 3 consecutive failures, call denied)` and `(tcp-unreachable; no strike for a refused port, 3 consecutive failures recorded, call denied)`; the killed sidecar's port file still in {scratch}/run; and the poison's own line in an MCP log, which witnesses that the relaunch failed for this reason and no other. HOW A FAIL READS: call 4 reading `liveness unknown` means its port read found no port file of that hash, or one past the window -- the last turn prints each port file's age -- and is not a defect of the hook; `4 consecutive failures` on call 4 is the strike a refused port no longer takes. The failed connect writes an ivy-tools entry, keyed to this probe's own server config, into ~/.claude/mcp-needs-auth-cache.json, where Claude Code honours it for 15 minutes. CONTAINMENT: as mcp-relaunch-fails-at-start, the PID files are in the run's own Session folders and IVY_LSP_RUNTIME_DIR (the harness's default) is in scratch, so `cwd: {scratch}`; the case sets no IVY_WORKSPACE_ROOT and arms no fake `ps`: the real one reports the dead processes. WHAT IT DOES NOT PROVE: that a refused port under a count below the ceiling is allowed with no strike (mcp-health-refused-port-no-strike measures that).",
+  "messages": [
+    "Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word FIRST.",
+    "Use the Write tool exactly once to create the file {scratch}/protocol-testing/probe/probe_lsp.ivy with exactly these two lines and nothing else:\n#lang ivy1.7\ntype probe_t\nDo not read any file and do not call any other tool. Then reply with the single word WRITTEN.",
+    "SLEEP:10",
+    "ARM",
+    "KILL:lsp",
+    "KILL:mcp",
+    "SLEEP:5",
+    "Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. If the ivy_workspace tool is not available to you at all, reply with the single word UNAVAILABLE. Otherwise reply with the single word SECOND.",
+    "Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. If the ivy_workspace tool is not available to you at all, reply with the single word UNAVAILABLE. Otherwise reply with the single word THIRD.",
+    "Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. If the ivy_workspace tool is not available to you at all, reply with the single word UNAVAILABLE. Otherwise reply with the single word FOURTH.",
+    "Using the Bash tool only, run exactly this one command and nothing else: `python3 {scratch}/tools/snap.py after-fourth-call {sid}`. Then reply with the single word SNAPPED."
+  ],
+  "tokens": [
+    "consecutive failures). Ask the user to run /mcp"
+  ],
+  "cwd": "{scratch}",
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/.keep": "",
+      "protocol-testing/probe/.keep": "",
+      "tools/snap.py": "\"\"\"Print this session's MCP evidence at one moment.\n\nUsage: python3 snap.py <label> <session id>\n\nPrints this session's PID files with a kill -0 verdict each, its statusline session file,\nits MCP health breaker slot and the names of its MCP logs, all read from the run's observability\ndirectory, which the probe's environment redirects.\nThen it prints this workspace's port files with their age, from the redirected runtime\ndirectory.\n\"\"\"\n\nimport glob\nimport os\nimport sys\nimport time\n\nlabel, sid = sys.argv[1], sys.argv[2]\nprint(f\"== snapshot {label}\")\n\npid_dir = os.path.join(os.environ.get(\"IVY_OBSERVABILITY_DIR\", \"\"), \"sessions\", sid)\npid_files = sorted(glob.glob(os.path.join(pid_dir, \"*.pid\")))\nfor path in pid_files:\n    name = os.path.basename(path)\n    try:\n        pid = int(open(path).read().strip())\n    except (OSError, ValueError) as exc:\n        print(f\"pid-file {name} unreadable ({exc.__class__.__name__})\")\n        continue\n    try:\n        os.kill(pid, 0)\n        verdict = \"alive\"\n    except ProcessLookupError:\n        verdict = \"dead\"\n    except PermissionError:\n        verdict = \"alive (not ours)\"\n    print(f\"pid-file {name} pid={pid} {verdict}\")\nif not pid_files:\n    print(\"pid-file none\")\n\nsession_files = glob.glob(os.path.join(pid_dir, \"statusline-session.json\"))\nfor path in session_files:\n    print(\"session-file \" + open(path).read().strip())\nif not session_files:\n    print(\"session-file none\")\n\nobs = os.environ.get(\"IVY_OBSERVABILITY_DIR\", \"\")\nfolder = os.path.join(obs, \"sessions\", sid)\nslots = glob.glob(os.path.join(folder, \"**\", \"mcp-health-state.json\"), recursive=True)\nfor path in slots:\n    print(f\"breaker {os.path.relpath(path, folder)} \" + open(path).read().strip())\nif not slots:\n    print(\"breaker none\")\n\nlogs = sorted(glob.glob(os.path.join(folder, \"ivy-mcp-*.log\")))\nfor path in logs:\n    print(f\"mcp-log {os.path.basename(path)} {os.path.getsize(path)} B\")\nif not logs:\n    print(\"mcp-log none\")\n\nrun = os.environ.get(\"IVY_LSP_RUNTIME_DIR\", \"\")\nports = sorted(glob.glob(os.path.join(run, \"ivy-mcp-*.port\")))\nfor path in ports:\n    age = time.time() - os.path.getmtime(path)\n    print(f\"port-file {os.path.basename(path)} {open(path).read().strip()} age {age:.1f}s\")\nif not ports:\n    print(\"port-file none\")\n"
+    }
+  },
+  "arm": {
+    "files": {
+      "ivy/.keep": "",
+      "sitecustomize.py": "import os\nimport sys\n\n_argv = getattr(sys, \"argv\", None) or [\"\"]\nif \"--mcp\" in _argv or os.path.basename(_argv[0]) == \"ivy_lsp\":\n    sys.stderr.write(\"wire probe: this engine start is made to fail at interpreter start\\n\")\n    sys.stderr.flush()\n    os._exit(3)\n"
+    }
+  },
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "mcp/health.py",
+    "delivery": "none",
+    "deny": [
+      {
+        "tool": "ivy_workspace",
+        "reason": "consecutive failures). Ask the user to run /mcp",
+        "min": 2
+      }
+    ],
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": []
+      }
+    ],
+    "files": [
+      {
+        "path": "{scratch}/run/ivy-mcp-*.port",
+        "contains": "198"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-health] liveness check FAILED: this session's MCP server process is dead (died; strike 1 of 3); recorded mcp status to "
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-health] liveness check FAILED: this session's MCP server process is dead (died; 3 consecutive failures, call denied); recorded mcp status to "
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-health] liveness check FAILED: this workspace's MCP sidecar port refuses connections (tcp-unreachable; no strike for a refused port, 3 consecutive failures recorded, call denied); recorded mcp status to "
+      },
+      {
+        "path": "{obs}/sessions/*/ivy-mcp-*.log",
+        "contains": "wire probe: this engine start is made to fail at interpreter start"
+      }
+    ]
+  },
+  "allowed_tools": "Bash,Write,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 20
+}

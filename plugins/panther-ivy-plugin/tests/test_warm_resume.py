@@ -92,7 +92,6 @@ def test_stale_clear_leaves_project_md_consistent(tmp_path):
             "rfc_sections_covered": [],
             "open_counterexamples": [],
             "last_iut_run": None,
-            "deferred_layers": [],
         },
     )
 
@@ -128,11 +127,13 @@ def test_progressing_workflow_is_not_stale(tmp_path):
     """Phase progress must reset the staleness clock.
 
     A workflow that started 3h ago but advanced a phase a minute ago is
-    active, not abandoned. Clearing it discards a resumable workflow.
+    active, not abandoned. Clearing it discards a resumable workflow. A phase
+    change rewrites ``last_activity`` (the engine's ``set`` stamps it), so the
+    flag below keeps the old ``started`` beside a fresh ``last_activity``.
     """
     from datetime import datetime, timedelta, timezone
 
-    from lib.workflow_state.active import is_workflow_stale, update_workflow_phase
+    from lib.workflow_state.active import is_workflow_stale
 
     panther = tmp_path / ".panther-ivy"
     panther.mkdir(parents=True)
@@ -145,7 +146,17 @@ def test_progressing_workflow_is_not_stale(tmp_path):
 
     assert is_workflow_stale(str(tmp_path)), "3h with no progress is stale"
 
-    update_workflow_phase(str(tmp_path), "phase-2")
+    now = datetime.now(timezone.utc).isoformat()
+    (panther / "active-workflow").write_text(
+        yaml.safe_dump(
+            {
+                "workflow": "build",
+                "phase": "phase-2",
+                "started": long_ago,
+                "last_activity": now,
+            }
+        )
+    )
 
     assert not is_workflow_stale(str(tmp_path)), (
         "advancing a phase is activity; the workflow is not abandoned"

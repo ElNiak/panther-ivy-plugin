@@ -70,7 +70,7 @@ Each gate firing emits journal entries via `ivy_workflow_state(action="append_jo
 
 - Before sampling: `progress{kind: "sample_verify_start", workflow: "<name>", claim_count: <int>, sampled: <N>}`
 - Per-claim verdict: `progress{kind: "sample_verdict", verdict: "PASS"|"FAIL"|"ABSTAIN", claim_summary: "<short>"}`
-- On reject + re-dispatch: `decision{summary: "Re-dispatch <agent> after SAMPLE_FAIL", context: "<falsifying evidence>"}`
+- On reject + re-dispatch: `progress{kind: "escalation", summary: "Re-dispatch <agent> after SAMPLE_FAIL", context: "<falsifying evidence>"}`
 
 These reuse the cluster-7 structured `progress` payload schema so the journal (`ivy_workflow_state(action="get_journal")`) surfaces them alongside the other structured `progress` kinds.
 

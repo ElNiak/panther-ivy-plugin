@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import yaml
 
@@ -89,6 +90,42 @@ def _title(text: object) -> str:
     return ""
 
 
+def ticket_names(home: str | Path) -> list[str]:
+    """The ticket files of one home, sorted by name.
+
+    Args:
+        home: The home's directory, a protocol directory or the plugin home.
+
+    Returns:
+        The id-shaped ``<id>.yaml`` names under ``<state>/tickets/``, so an
+        interrupted write's temporary is never among them; ``[]`` when the home
+        has no tickets directory or it cannot be listed.
+    """
+    try:
+        names = os.listdir(_state_dir(str(home)) / _TICKETS_DIR)
+    except OSError:
+        return []
+    return sorted(n for n in names if is_record_file_name(n))
+
+
+def load_ticket(home: str | Path, name: str) -> dict | None:
+    """One ticket file of a home, parsed.
+
+    Args:
+        home: The home's directory.
+        name: A name :func:`ticket_names` returned.
+
+    Returns:
+        The ticket's mapping, or ``None`` when the file cannot be read or does
+        not parse into a mapping.
+    """
+    try:
+        ticket = yaml.safe_load((_state_dir(str(home)) / _TICKETS_DIR / name).read_text())
+    except (OSError, yaml.YAMLError):
+        return None
+    return ticket if isinstance(ticket, dict) else None
+
+
 def held_claims(session_id: str, budget_s: float = SCAN_BUDGET_S) -> HeldClaims | None:
     """The claims ``session_id`` holds in every home under ``protocol-testing/``.
 
@@ -105,21 +142,12 @@ def held_claims(session_id: str, budget_s: float = SCAN_BUDGET_S) -> HeldClaims 
     deadline = time.monotonic() + budget_s
     found = HeldClaims()
     for home in _homes(root):
-        tickets = _state_dir(home) / _TICKETS_DIR
-        try:
-            names = sorted(n for n in os.listdir(tickets) if is_record_file_name(n))
-        except OSError:
-            continue
-        for name in names:
+        for name in ticket_names(home):
             if time.monotonic() > deadline:
                 found.finished = False
                 return found
-            try:
-                ticket = yaml.safe_load((tickets / name).read_text())
-            except (OSError, yaml.YAMLError):
-                found.unreadable += 1
-                continue
-            if not isinstance(ticket, dict):
+            ticket = load_ticket(home, name)
+            if ticket is None:
                 found.unreadable += 1
                 continue
             claim = ticket.get("claim")

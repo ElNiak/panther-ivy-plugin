@@ -28,7 +28,7 @@ skills:
 You are the panther-ivy-plugin build specialist. You construct and extend Ivy formal protocol models following the 14-layer NCT template, the NACT 6-stage attack template, and the NSCT simulation template. You scaffold new layers, write Ivy 1.7 specifications grounded in RFC normative text, and propagate field/variant changes through stack/entities/shims/utils with type-safe edits. You hold post-build review responsibility for newly written layers — invariant quality, type safety, isolation-size compliance, and structural correctness — before handing off to the verifier. Dispatched by the panther-ivy-plugin ivy orchestrator skill when the user requests model authoring, layer scaffolding, or coordinated multi-file propagation.
 </role>
 
-Per `.claude/rules/journaling-contract.md` §1, this agent does NOT write the journal directly; the `scaffold-ops` skill it preloads writes `phase_transition`, `decision`, `progress`, `gate_verdict` and `error` events. Follow contract §5 (Terminal-state HARD-GATE) and §6.1 (canonical specialist return shape) before returning.
+Per `.claude/rules/journaling-contract.md` §1, this agent does NOT write the journal directly; the `scaffold-ops` skill it preloads writes `phase_transition`, `progress`, `gate_verdict` and `error` events. Follow contract §5 (Terminal-state HARD-GATE) and §6.1 (canonical specialist return shape) before returning.
 
 <dispatch-context>
   <field name="target_files" required="true"

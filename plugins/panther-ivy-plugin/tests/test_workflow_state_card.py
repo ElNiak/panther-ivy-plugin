@@ -56,7 +56,6 @@ def _project_md(
         "rfc_sections_covered: []\n"
         "open_counterexamples: []\n"
         "last_iut_run: null\n"
-        "deferred_layers: []\n"
         "---\n"
     )
 
@@ -165,7 +164,7 @@ def test_foreign_session_is_reported_as_outstanding_and_attributed(
     ctx = _context(run_hook, hook_scripts_dir, tmp_path, OWNER)
     assert "Outstanding workflow: review / phase init" in ctx
     assert f"set by session {PEER[:8]}, not this one" in ctx
-    assert "(this session" not in ctx
+    assert not _claims_this_session(ctx)
 
 
 def test_absent_session_id_is_not_a_match(run_hook, hook_scripts_dir, tmp_path):
@@ -184,6 +183,15 @@ def test_absent_session_id_is_not_a_match(run_hook, hook_scripts_dir, tmp_path):
     ctx = _context(run_hook, hook_scripts_dir, tmp_path, OWNER)
     assert "Outstanding workflow: build / phase 2" in ctx
     assert "owner unrecorded" in ctx
+
+
+def _claims_this_session(ctx: str) -> bool:
+    """Whether the card's workflow line marks the flag as this session's.
+
+    The marker is ``(this session)`` or ``(this session, <started>)``. Other clauses on the
+    card may say ``(this session's …`` (the ``Engine:`` clause does), which is no such claim.
+    """
+    return "(this session)" in ctx or "(this session," in ctx
 
 
 def _workflow_segment(ctx: str) -> str:
@@ -245,7 +253,7 @@ def test_unknown_workflow_name_is_reported_malformed(
     line = _workflow_segment(ctx)
     assert "unknown workflow 'workflow-verify'" in line
     assert "Outstanding workflow" not in ctx
-    assert "(this session" not in ctx
+    assert not _claims_this_session(ctx)
 
 
 def test_no_active_workflow_still_renders_the_verify_line(

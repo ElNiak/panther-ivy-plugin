@@ -32,7 +32,10 @@ _Avoid_: mode, stage, activity, pipeline.
 **Specialist**:
 The agent doing the work at this moment: **builder**, **refiner**, **reviewer**, **experimenter** or
 **triage**. A specialist stays active across turns and is re-checked every turn. Its name is shown to
-a user as *state* — what is happening — and never offered as a choice.
+a user as *state* — what is happening — and never offered as a choice. The status bar's `sp:` segment
+names the specialist dispatched last in this window and marks it with `▸` while it runs; ` +N` counts
+the other specialists still running. The segment also names **meta**, the agent of the maintainer
+command, which is not a specialist.
 _Avoid_: mode, agent (too general), role, worker.
 
 **The loop**:
@@ -138,8 +141,8 @@ _Avoid_: reason, message, summary (taken by `decision`).
 **Turn end**:
 The journal row the Stop hook writes when a turn ends while a workflow is active — `turn_end`, with
 a closed `reason` of `clean_stop` or `stale_workflow`. One per turn, so a session leaves many; it
-says nothing about the session ending. Named `session_end` until 2026-09-21, which is why the old
-name is read back as `turn_end` and never written again.
+says nothing about the session ending. Named `session_end` until 2026-09-21: the old name is never
+written again, and a row already on disk under it is read back as written.
 _Avoid_: session end (that is the `SessionEnd` *hook event*, a different thing), stop.
 
 ### How a decision is recorded
@@ -152,7 +155,9 @@ A question about how a protocol — or, in the plugin home, the plugin itself �
 verified, together with how it was settled: the alternatives considered, the answer, who settled it,
 why, and on what evidence. One question makes one determination. A routing or navigation choice is
 not one, and a tool result alone is evidence until it settles a question someone posed. Kept in its
-home and never rotated.
+home and never rotated. The model writes its own determinations, and those a tool result settled,
+through the record action, each gap it leaves opening a question ticket; the user's and a gate's are
+written by the hooks that see them settle.
 _Avoid_: decision (the journal event below), ruling (the maps' word for a question the user settled;
 not a plugin term), decision record (the plugin's name for an ADR), resolution, verdict (a gate's),
 outcome (a workflow's).
@@ -180,8 +185,14 @@ _Avoid_: reading the row as the determination itself.
 **Framing**:
 What the asker attaches to a question when posing it, so that the question can become a
 determination: that it is one, its subject, the home it names if it names one, and any discrepancy
-the asker saw and is leaving open, which the question itself also states. A question put to the user
-without a framing makes no determination.
+the asker saw and is leaving open, which the question itself also states. It may also name the
+reserved "Leave open" option, and, for an amendment, the determinations the question changes and
+the option that withdraws them or corrects one's subject. A question put to the user without a
+framing makes no determination. The question recorder writes the user's answer to a framed question
+as a determination, and opens a question ticket instead when the user leaves it open or does not
+answer it; a framing it cannot read is named on its line, and makes nothing. The orchestrator
+attaches a framing to each specification or verification question it puts to the user, a
+specialist's handed-back choice and the confirmation of a ruling given in prose included.
 _Avoid_: declaration (an Ivy declaration, or a side-state slot's), metadata (where a framing
 travels, not what it is).
 
@@ -218,7 +229,10 @@ A change recorded on a determination after its settling moment, kept inside the 
 supersession, a withdrawal or a correction. Each amendment says who made it, when and why, and keeps
 whatever it displaced, so nothing the determination ever held is lost; its standing (current,
 superseded or withdrawn) is read from its amendments, never kept beside them. Evidence added later is
-not an amendment, and neither is a determination's first write.
+not an amendment, and neither is a determination's first write. A session's amendment names
+that session on each record it wrote: the determination it amends, each determination a
+supersession names, and the question ticket a withdrawal reopens (the first, when it reopens
+several).
 _Avoid_: edit, revision, update, correction (one kind of amendment).
 
 **Supersession**:
@@ -236,7 +250,9 @@ different thing).
 **Withdrawal**:
 An amendment that takes a determination's answer back with nothing in its place, so its question is
 open again. It is final: the answer returns only through a supersession of the withdrawn
-determination. It carries the withdrawer's rationale, or says that none was given.
+determination. It carries the withdrawer's rationale, or says that none was given. The question
+ticket whose close cited the withdrawn answer is reopened, or, when none did, a new one is opened.
+The model withdraws only its own determinations.
 _Avoid_: retraction, voiding, leave open (the reserved alternative, which settles nothing and changes
 nothing).
 
@@ -249,15 +265,23 @@ _Avoid_: amendment (the general term), edit, fix.
 **Citation**:
 One piece of a determination's evidence: a closed kind, a pointer that names the store and home it
 points into, and a free note. A citation of a journal row carries a copy of that row as it stood when
-cited; one that does not resolve when written is kept and marked unresolved. Whether the evidence was
-run, read or reported is read from its kind, never stored.
+cited; one that does not resolve when written is kept and marked unresolved. Every writer resolves
+each pointer as it writes it: a certification check through the one citation it rests on, marked on
+its own citation; a question row cited by its row id alone, as the engine cites the user's answer,
+once the stamping hook has named the session whose Question record holds it; and a pointer a
+hook writer had no time left to read is marked unresolved for that reason. Whether the evidence
+was run, read or reported is read from its kind, never stored.
 _Avoid_: evidence path (a specialist's returned path:line list), server evidence, reference, source.
 
 **Certification check**:
 One of the five checks AI-generated output must pass (compilation, traceability, consistency, expert
 review, test execution), and what a determination records about it: the result in the words of
 whoever ran it, or "not verified" and why; who ran it, under what access, by what method; any
-anomaly. A determination citing AI output carries all five.
+anomaly. A determination citing AI output carries all five: the writer records each check it was
+given and writes "not verified: not run at settling" for the rest. Each check has fixed runners
+(only a tool compiles and executes tests, only the user gives expert review); a check claimed by
+another runner is written "not verified: <runner> may not run" that check, its claimed result not
+kept. A later outcome is appended to the determination as late evidence.
 _Avoid_: outcome (a workflow's), result, finding (it has a severity), check alone (ivy_check, the
 tree check).
 
@@ -294,7 +318,13 @@ Raw text kept whole and never rotated, named by its content digest: a prompt, an
 agent's reply, a tool's output or a derivation dossier. A citation carries its digest and size, so
 the text it names cannot change underneath it. Every run of `ivy_verify`, `ivy_compile`,
 `ivy_iut_test` and `ivy_coverage` keeps its whole output as one, in the home its `protocol` names,
-and its result's `preserved_output` gives the digest, or says why nothing was kept.
+and its result's `preserved_output` gives the digest, or says why nothing was kept. The user's
+prompt for each turn, and the dispatch prompt of each plugin specialist or critic, is kept as a
+prompt in the home whose workflow flag the session owns; a session that owns none keeps no prompt.
+In a gate fan-out that settles a specification or verification question, each critic's reply is
+kept as an agent's reply at its own return, and the file a modelling or test-spec gate judged is
+kept as an AI output when the vote completes; a verification or trace-analysis gate's dispatch row
+carries the judged run's preserved output, which its determination cites.
 _Avoid_: artifact (a gate's judged path), raw output (a tool result's truncated field), log,
 attachment.
 
@@ -303,8 +333,12 @@ A home's determinations, optionally narrowed to one effort or to one subject pre
 for word by the engine for a reader who has never seen the harness: each subject's current answer,
 then every determination on its chain oldest first, with what each cites reproduced beside a caption
 naming its source, every gap marked where it occurs, and the home's open tickets listed as its
-limitations, together with what the record cannot see. No model writes any of it. Each run is kept as a preserved output and copied, with the
-preserved outputs it references, into a dated directory in its home.
+limitations, together with what the record cannot see. No model writes any of it. Every pointer is
+read again when it is written, so a citation whose target has gone since reads "unresolvable now",
+apart from one already unresolved when it was cited. Each reproduced block is compared byte for byte
+with its source, and the header says how many matched. A preserved output larger than 64 KiB is
+carried beside the dossier rather than reproduced in it. Each run is kept as a preserved output and
+copied, with the preserved outputs it references, into a dated directory in its home.
 _Avoid_: spec (an Ivy specification, or a design spec), summary (the Session summary), report (the
 Standing report, which serves the session and the user), collapse (the act, not what it emits), pack,
 attachment.
@@ -329,7 +363,9 @@ tickets filed in it, its fog, and notes. The user opens and closes an effort, di
 confirming the model's proposal; the model then writes the act, citing the question record that holds
 the user's answer, and an act made for the user that cites none is refused. An effort that still
 holds an open ticket does not close. What it has settled, what is left and what it ruled out are read
-from its tickets, never kept beside them.
+from its tickets, never kept beside them. A build runs in a **build effort**, which the build state
+names; the orchestrator asks the user to open it before it dispatches the build, since a specialist
+cannot ask.
 _Avoid_: map (the hand-run wayfinder maps, which are not efforts), track (the hand-written
 `build-state.yaml` word that efforts replace), workflow (one intent's arc; a workflow run is how a
 work ticket gets done), project.
@@ -339,7 +375,8 @@ One unit of tracked work sized to one session, in an effort or loose in its home
 **question** (settled by a determination), **research** (answered by findings, which are evidence
 and not a determination) or **work** (done, with its evidence cited). It is opened on purpose, or by
 the plugin itself when a question settles nothing, a determination is withdrawn or leaves a gap, a
-gate marks a defect, or work is deferred.
+gate marks a defect, or work is deferred. A ticket opened on purpose may name its subject and cite
+the files it came from, each at the commit that held it.
 _Avoid_: task (taken by study participants' tasks and by Claude Code's own task tooling), item,
 issue, step (a documented procedure's).
 
@@ -349,8 +386,10 @@ any of its blockers is not closed.
 _Avoid_: dependency (the hand-written `dependency_order` blockers replace), prerequisite, parent.
 
 **Claim**:
-A session's record that it is working a ticket, with the clock time, made before any work on it. A
-ticket has at most one claim, and a blocked or closed ticket cannot be claimed; a blocker that cannot
+A session's record that it is working a ticket, with the clock time, made before its first write for
+the ticket. A session that plans the ticket in plan mode, where nothing may be written, claims right
+after the plan is approved, before any other write, and while it plans tells its peer sessions by
+message which ticket it is planning. A ticket has at most one claim, and a blocked or closed ticket cannot be claimed; a blocker that cannot
 be read counts as not closed. A claim never expires: it ends
 only when the ticket closes or the claim is released, and an old one shows its age. While a ticket
 is claimed, only its holder or the user may release it, close it, add a note to it or amend it: the
@@ -382,7 +421,8 @@ resolution, settling (a determination's).
 Where a determination or a ticket stands, read from its own history and never kept beside it. A
 determination is current, superseded or withdrawn. A ticket is open, blocked, claimed or closed; a
 work ticket kept open past its gate is also marked deferred, with the date. Only the user defers, and
-only a work ticket.
+only a work ticket. The deferred site in a model then carries one `# DEFERRED t-<id>` line naming that
+ticket and nothing after the id.
 _Avoid_: status (taken by tool outcomes), state, phase, stage.
 
 **Frontier**:
@@ -401,13 +441,17 @@ ticket).
 What a home answers, for a session or the user, when asked what is still undecided there, what is
 still to do and who decided the rest. It lists the open question and research tickets with each open
 effort's fog, then the open work tickets, then each subject's current answer with its decider and
-contribution. It is worked out afresh every time it is asked and never kept. It can be narrowed to
-one effort, and it always says what it cannot see: questions asked without a framing,
-determinations refused because they named no home, and dismissed questions.
+contribution. A gate's latest determination is listed once per subject and gate, with how many came
+before, and marked when the file it judged has changed since; two current answers on one subject
+are listed together as a prompt to check, never as a verdict. It is worked out afresh every time it
+is asked and never kept. It can be narrowed to one effort, whose answers it reaches only through the
+closes of that effort's question tickets, and a limit shortens a section while saying how many lines
+it left out. It always says what it cannot see (questions asked without a framing, determinations
+refused because they named no home, questions dismissed in a session that ended without its end
+hook, and rulings and gate verdicts from before the record began) and how much its home's store of preserved outputs holds.
 _Avoid_: status report (status is taken by tool outcomes), summary, ledger (the injection record),
 PROJECT.md (which says where a workflow is, not what is undecided), index (an effort's list of its
 tickets).
-*(Ruled by the Decision Provenance map, ticket 10, 2026-10-05. Decided, not landed.)*
 
 ### Where a journal row goes
 
@@ -503,6 +547,13 @@ ivy-tools MCP server and the Language Server) and `scripts/start-serena.sh` (Ser
 `scripts/workspace-common.sh`, which asks the plugin's Python code for the workspace root, the
 session id and the session folder, and each writes its own log.
 _Avoid_: launcher alone (the session launcher and the Python launcher are other scripts), wrapper.
+
+**Runtime directory**:
+The one directory where processes that share no Session folder find each other: the Language Server's
+pointer to its log, the MCP server's port file, and the hint naming the session that last started in a
+workspace. The engine, the hooks and the server launchers each compute it the same way, so it is one
+machine-wide directory, never a per-process or per-user temporary directory.
+_Avoid_: temp dir, `/tmp` (its default, not what it is), Session folder (one session's own records).
 
 **Stand-in**:
 What a server launcher takes in place of the answer of a call it delegates to Python, when that call
@@ -632,6 +683,11 @@ prefix: another plugin's agent, one of Claude Code's own, or one the Workflow to
 give it no contract and no line of its own. It is known by rule, never from a list.
 _Avoid_: generic agent, built-in agent, outside agent.
 
+**Default agent**:
+The agent Claude Code starts for an `Agent` call that names no type: `general-purpose`. The hooks
+name such a call by it, and treat it as a **Non-plugin agent**.
+_Avoid_: unnamed agent, absent agent, unspecified agent.
+
 **Hand-back**:
 A subagent's final report delivered by its own hand-back call, not as the result of the dispatch that
 started it. The dispatch's result then carries only a pointer naming the subagent, and the report is
@@ -639,6 +695,13 @@ kept in that subagent's transcript. A reader of a reply reads the hand-back, nev
 agent that ends without one, such as a fork or a named teammate, is read from its last message.
 _Avoid_: hand-off (a workflow passing to its next specialist), the pointer (the sentence in the
 result that says where the hand-back went), return (the reply however it arrived).
+
+**Resumption**:
+An agent that has already returned, sent a message and run again under the same agent id and the
+same transcript. It starts and stops again, and hands back again; the message's result carries the
+pointer, not the dispatch's. A resumed gate critic finishes the one vote it was dispatched to cast,
+so its verdict can fill only its own unreadable slot, never a slot that already read a verdict.
+_Avoid_: retry and re-dispatch (a new dispatch, with a new agent id: a further voter), follow-up.
 
 ### What the hooks read from the engine's log
 
@@ -663,16 +726,20 @@ a sentinel; "log line", which is the prose around the token and is never matched
 A server building its semantic model and its requirement graph in the background at start, before
 any tool asks for them. Each is a *pre-warm stage*, not a methodology **Stage**; a pre-warm stage
 that was not requested logs that it was skipped, and is built at the first tool call that needs it.
+The plugin options `enable_prewarm_model` and `enable_prewarm_graph`, or `IVY_LSP_PREWARM_MODEL=0`
+and `IVY_LSP_PREWARM_GRAPH=0`, turn a stage off; only the MCP server has a graph stage.
 _Avoid_: warm-up, preload; a bare "stage".
 
-*(The four terms below were ruled by the hook-to-tool-contract effort, ticket 15, 2026-09-18; **Log owner**, the fifth, by its ticket 23 on 2026-09-23.)*
+*(The four terms below were ruled by the hook-to-tool-contract effort, ticket 15, 2026-09-18; **Log owner**, the fifth, by its ticket 23 on 2026-09-23; **Log record**, the sixth, on 2026-10-29.)*
 
 **Server evidence**:
 Everything a hook can read about the MCP server's state without asking it: its readiness sentinels,
 its PID files, its sidecar port file, and the LSP's indexed-file count. It is typed by *kind*: a
 sentinel says the server reached one stage (tools registered, a model warm), a PID says a process is
 alive, a port says a socket answers. It is never a verdict; each hook decides which kinds satisfy its
-own question. It is *defined once*: every hook that reads it goes through one module, which owns the
+own question. Each server **Session section** (`mcp`, `lsp`, `model`) takes its value from this
+evidence by one rule, whichever hook writes it: a reading, never a gate. It is *defined once*: every
+hook that reads it goes through one module, which owns the
 sentinels, the log paths it reads and the log-owner gate. Defined once is not read once — hooks that
 fire together still each read the same files, in their own processes. The cleanup hooks keep their
 own paths, because they sweep those files rather than read evidence from them.
@@ -717,6 +784,10 @@ established. Its log is still read, and a line built from it names the doubt; th
 which shows a bare state rather than a line, is the one reader that does not.
 _Avoid_: "writer" for a process that merely appends to the file; "stale" for a log whose owner is
 only undetermined.
+
+**Log record**:
+One entry of a server's log: a timestamped header line naming its logger and level, and the
+untimestamped lines under it, such as a traceback. Its level is the header's.
 
 ### What the hooks keep between processes
 
@@ -772,9 +843,13 @@ merely *late*. *(Ruled by the hook review's ticket 12, 2026-09-21.)*
 _Avoid_: timed-out run, hung hook.
 
 **Build state**:
-The per-protocol record the build workflow keeps of what it has produced — its layers and their
-status, the methodology, its decisions. It lives in `<protocol>/.panther-ivy/build-state.yaml`,
-written by the engine's `set_build` and read by the hooks. *(Ruled by the hook review's ticket 41,
+The per-protocol record the build workflow keeps: the protocol, the methodology, when the build
+started, and the build effort it works in. It lives in `<protocol>/.panther-ivy/build-state.yaml`,
+written by the engine's `set_build` and read by the hooks. A build's plan and progress are not kept
+here: each planned file is a work ticket in the build effort, build order is its blockers, and a file
+compiled closes its ticket done, citing the compile. A `layers`, `decisions`, `tracks` or
+`open_items` block written before stays exactly as written: a `set_build` that leaves it out keeps
+it, and one that changes it, or names one the file never had, is refused. *(Ruled by the hook review's ticket 41,
 2026-09-22.)*
 _Avoid_: scaffold state.
 
@@ -804,9 +879,14 @@ A session's record of the questions put to the user and the answers given, one r
 user is asked. A session has one in each of its Session folders, so one for each workspace root it
 runs under, whatever workflow it was running. It says what was asked and what was answered, and
 nothing about what that settled: it is
-not a determination, and a row needs no framing. It is not side-state, and *record* in its name is
+not a determination, and a row needs no framing. A question the user dismissed gets its row too,
+written afterwards from the transcript, at the next prompt or at the session's end: it holds no
+answer, is marked dismissed, is dated when the user dismissed it, and names the call it records,
+so the call is never given a second row. It is not side-state, and *record* in its name is
 the plain word, not side-state's record kind: it is kept for people and for a later reading of
-history, and no hook reads it back. *(Named by the Session Folder map at charting, 2026-10-06;
+history. One hook reads one row of it back: the question recorder, checking that a re-ask which
+cites a row, by its id and its session's id, shows the user that row's question as the user saw it,
+and keeping the citation only if it does. *(Named by the Session Folder map at charting, 2026-10-06;
 ruled one per session and outside side-state by that map's ticket 03 the same day.)*
 _Avoid_: question log (**log** is the servers'), ledger (the injection record), question ticket (a
 **ticket** whose kind is question, which a determination settles), decision (the journal event).
@@ -914,7 +994,9 @@ An export of one commit of the plugin, taken from the plugin repo's `HEAD` when 
 launched through `scripts/launch/ivy-claude`, that the session runs for its whole life. It lives at
 `<PANTHER root>/.plugin-snapshots/<sha>/` and never contains an uncommitted edit, so a session
 running one is outside every broken-tree window. Committing is promoting: the next launch takes the
-new commit (ADR 0004).
+new commit (ADR 0004). It is no checkout, so what it records names the commit its
+`.session-snapshot.json` gives, clean, never the repository around it: a determination's AI stamp,
+a plugin-topic source stamp and a dossier's `Plugin:` line.
 _Avoid_: frozen copy (the GEPA harness's copy of the working tree, which can hold uncommitted
 edits); **copied install** (the plugin in Claude Code's own versioned cache, which is neither
 this nor the live tree).
@@ -936,7 +1018,11 @@ server never runs an uncommitted engine edit. Committing is promoting: a server 
 commit runs it, and one already running keeps its own. A server is **pinned** (it runs its
 snapshot), **live by choice** (launched with `IVY_ENGINE_LIVE=1`, it runs the engine's working tree)
 or **live after a failed export** (the working tree runs, and the launcher's log says why). With no
-local engine tree a server runs a published release and has no snapshot (ADR 0008).
+local engine tree a server runs a published release and has no snapshot (ADR 0008). Each server's
+own start-up line names the commit and mode it runs, or that it was not told. `ivy_status` names the
+commit of the server that answers and of the Language Server its delegated calls go to, and says
+whether they differ; it never states a match it cannot establish. The session card names the mode,
+the commit and the uncommitted engine file count of this session's MCP server.
 _Avoid_: session snapshot (the plugin's own export, one per session launch); frozen copy (a copy of a
 working tree, uncommitted edits included).
 
@@ -1021,6 +1107,14 @@ by a user who still works in a PANTHER checkout. The copy can be a different com
 checkout's. A session with no PANTHER checkout runs neither install and is unsupported.
 _Avoid_: installed copy, cache install; "the plugin" for either install without saying which.
 
+**Plugin directory**:
+The marketplace `source` directory: what a **copied install** copies and what both installs load. It
+holds the product only, meaning what a component, a hook or a launcher runs and what a reader is sent to.
+Maintainer material (tests, evaluations, maintainer scripts, audit reports) lives beside it in the
+plugin repo. There it is **carried text** in the **in-place install** and absent from a copied one.
+_Avoid_: plugin repo (the repository around it); plugin root, except as the value of
+`${CLAUDE_PLUGIN_ROOT}`.
+
 ### What shipped text may say
 
 **Authoring policy**:
@@ -1056,6 +1150,15 @@ specification whose work is done, or a dated report. It is left as written, and 
 text sends a reader to it.
 _Avoid_: decision record (an ADR, which the authoring policy binds), archive, legacy doc.
 
+**Shipped-text lint**:
+The test, one per repository, that reads every shipped file for what the **authoring policy** lets a
+pattern decide, and fails on a hit. Two files sit beside it. The **baseline** lists the hits the
+text held when the lint arrived; it only shrinks, and an entry that no longer matches a line fails.
+The **allow-list** holds the reviewed exceptions, one line of text each, naming the exception it
+claims; it is not debt, and an entry that no longer matches fails too. What a pattern cannot decide
+is printed in a report and never fails.
+_Avoid_: whitelist, ignore list, suppression.
+
 ### How a gate's critics are counted
 
 *(Added by the Hook Review and Repair effort, ticket 42, 2026-09-23.)*
@@ -1064,7 +1167,15 @@ _Avoid_: decision record (an ADR, which the authoring policy binds), archive, le
 The three critics dispatched for one gate in one turn, whose descriptions all name that gate. A
 hook counts each return into that gate's tally and, on the third, writes the gate's one verdict and
 tells both the user and the model the outcome and the next step. The fan-out is the unit of one
-vote; three critics dispatched for two gates are not one fan-out.
+vote; three critics dispatched for two gates are not one fan-out. For the five gates that judge how
+a protocol is specified or verified (exploration, modelling, test spec, verification and trace
+analysis), each return also keeps its verdict line, the critic's model and its whole reply, and the
+vote writes what it settled beside the verdict: a SOUND or UNSOUND vote is a determination the gate
+decided, about the file the dispatch judged, and an UNSOUND one also opens a work ticket for each
+distinct defect, a pattern at a place, that its replies cite; an ABSTAIN settles nothing and opens a
+question ticket. A tally's home is the home of the dispatch it answers: the fan-out of a gate whose
+dispatch was recorded before it opened is bound to that record, and its verdict and records go
+there, whichever workflow is live when the vote closes.
 _Avoid_: "the vote" (the rule applied to a closed tally, not the dispatch), "the critics" alone
 (which does not say they belong to one gate and one turn), review (a specialist's work).
 
@@ -1088,14 +1199,19 @@ A gate the loop drains (plan fidelity, exploration, modelling, test spec, verifi
 analysis) whose fan-out for this session did not vote SOUND, and whose question the user has not
 answered yet. It holds back specialist work on its protocol, and only there, until the user
 answers accept or fix; the answer is journalled as the gate's verdict with the vote `user`, and
-either answer releases the hold. A hold has no time limit.
+either answer releases the hold. A hold has no time limit. An UNSOUND vote's GAP tickets outlast
+the answer: while one is open and not deferred, the gate itself may not run again and its critics
+are refused; a ticket clears when it is closed after the repair fixed its finding, or when the user
+defers it.
 _Avoid_: blocked gate (the protocol's specialist work waits, not the gate), failed gate (an
 ABSTAIN is not a failure), owed gate (an owed gate has not been fanned out yet).
 
 **Knowledge capture**:
 The gate that judges which candidate learnings in a home's journal are worth keeping. A candidate
-learning is a journal row that records a decision, an error, a fix attempt, or another gate's
-UNSOUND verdict. When a **turn end** is written and the journal holds fresh ones, the plugin
+learning is a journal row that records what a phase taught (a `candidate_learning` progress row,
+written at a Knowledge Gate), an error, a fix attempt, or another gate's UNSOUND verdict; a
+`decision` row is never one, since it points at a determination. When a **turn end** is written and
+the journal holds fresh ones, the plugin
 records that the gate is owed, and its **gate fan-out** runs on a later turn in which the loop has
 no workflow to resume.
 _Avoid_: G6 for what the gate does (it is the gate's id, in journal rows and hook lines);
@@ -1132,9 +1248,10 @@ _Avoid_: acceptance probe (it names the job, and the acceptance surface also hol
 probes), tutorial test, smoke test.
 
 **Probe verdict**:
-What one wire probe comes to: **PASS**, **FAIL**, **VOID** (it says nothing about the plugin, and
-is launched again) or **INCONCLUSIVE** (the turn cap ended it). Always qualified: a bare *verdict*
-is a gate's.
+What one wire probe comes to: **PASS**, **FAIL** (the plugin loaded and the run did not do what its
+case expects: an expectation unmet, or a **recording error**), **VOID** (it says nothing about the
+plugin, and is launched again) or **INCONCLUSIVE** (the turn cap or the clock ended it). Always
+qualified: a bare *verdict* is a gate's.
 _Avoid_: verdict alone, outcome (why a workflow ended), status (a tool's), ABSTAIN (a gate verdict;
 a probe never abstains).
 
@@ -1150,6 +1267,13 @@ files its checks name there, it is everything its probe verdict is judged from; 
 launches nothing and costs nothing.
 _Avoid_: run directory (a **run** is an optimisation), record alone (a side-state record), output
 directory, results.
+
+**Recording error**:
+An error in the wire probe's own work after its first session started: a `KILL:` or `ARM` line it
+could not perform, a write that failed, a bug in the recorder. The probe record is completed with
+it, under `recording_error`, before the error goes on, and its probe verdict is FAIL unless a VOID
+cause holds.
+_Avoid_: harness error (bare *harness* is the plugin's scaffolding), probe error.
 
 ### Optimising the plugin's own text
 

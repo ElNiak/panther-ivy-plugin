@@ -470,7 +470,7 @@ Gates load only their range slice plus the active methodology overlay. The activ
 <catalog_entry>
 ### #304: Exports cover happy path only
 - **Trigger:** Exported actions exercise the protocol's nominal flow but not error or boundary cases.
-- **What to check:** Coverage matrix from `ivy_coverage(mode="matrix")`: every MUST requirement is tied to at least one exported action; error-handling MUSTs in particular are not orphaned.
+- **What to check:** The coverage result (`ivy_coverage(mode="stats")` with the protocol and the test file): no MUST requirement is among the uncovered ids, and Grep for each error-handling MUST's tag finds it on an exported action; error-handling MUSTs in particular are not orphaned.
 - **Source:** `ivy-syntax` + coverage-gap memory.
 - **Methodology tag:** `Plugin-Memory`
 
@@ -509,7 +509,7 @@ Gates load only their range slice plus the active methodology overlay. The activ
 
 <catalog_entry>
 ### #402: `ivy_verify` passes but trusted sub-isolate leaked actions
-- **Trigger:** `ivy_verify` returns `status: OK`, but the verified isolate depends on a trusted sub-isolate whose `NativeAction`s are propagated unverified.
+- **Trigger:** `ivy_verify` replies `**Outcome**: PASS`, but the verified isolate depends on a trusted sub-isolate whose `NativeAction`s are propagated unverified.
 - **What to check:** Inspect the isolate graph; any `trusted=true` ancestor whose `NativeAction`s appear in the verified isolate's `mod.actions` implies the OK verdict is conditional on unverified code.
 - **Source:** `feedback_ivy_check_trusted_isolate`; `ivy_isolate.py:1880`.
 - **Methodology tag:** `Plugin-Memory`
@@ -519,7 +519,7 @@ Gates load only their range slice plus the active methodology overlay. The activ
 <catalog_entry>
 ### #403: Error whitelisted via comment-out
 - **Trigger:** A `require` or `invariant` has been commented out, weakened, or replaced with `true` to get the verifier green.
-- **What to check:** Git diff of the verified file since the last SOUND verdict; any removed or weakened `require`/`invariant` without a `// RESOLVED` or `// DEFERRED` comment at that site is a whitelisting fix.
+- **What to check:** Git diff of the verified file since the last SOUND verdict; any removed or weakened `require`/`invariant` without a `# RESOLVED` comment or a `# DEFERRED t-<ticket id>` line (naming the work ticket the user deferred it to) at that site is a whitelisting fix.
 - **Source:** `feedback_no_error_whitelisting`.
 - **Methodology tag:** `Plugin-Memory`
 
@@ -528,7 +528,7 @@ Gates load only their range slice plus the active methodology overlay. The activ
 <catalog_entry>
 ### #404: Solver wall claimed sound
 - **Trigger:** `ivy_verify` hits a solver wall (Z3 timeout, unsat core not found, or a known-blocker pattern) and the orchestrator claimed `SOUND` anyway.
-- **What to check:** `ivy_verify` return schema — `status: OK` with `duration_s` near the `timeout` parameter, or `counterexample_trace` indicating Z3 gave up, is never `SOUND`. Correct verdict is `ABSTAIN` with `abstain_reason: solver wall`.
+- **What to check:** the `ivy_verify` reply — `**Outcome**: PASS` with a `**Duration**` near the `timeout` parameter, or a `### Counterexample` indicating Z3 gave up, is never `SOUND`. Correct verdict is `ABSTAIN` with `abstain_reason: solver wall`.
 - **Source:** Memory: `bgp-as-path-solver-blocker`.
 - **Methodology tag:** `Plugin-Memory`
 

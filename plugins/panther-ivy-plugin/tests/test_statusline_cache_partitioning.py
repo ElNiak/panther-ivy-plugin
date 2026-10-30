@@ -175,10 +175,12 @@ class TestWorkspaceWideSections:
     def test_the_constants_name_the_sections(self):
         assert sc.WORKSPACE_WIDE_SECTIONS == frozenset({"workspace"})
         assert sc.SESSION_SECTIONS == frozenset(
-            {"mcp", "lsp", "model", "claim", "selection"}
+            {"mcp", "lsp", "model", "claim", "selection", "specialist"}
         )
 
-    @pytest.mark.parametrize("section", ["mcp", "lsp", "model", "claim", "selection"])
+    @pytest.mark.parametrize(
+        "section", ["mcp", "lsp", "model", "claim", "selection", "specialist"]
+    )
     @pytest.mark.parametrize(
         "write",
         [

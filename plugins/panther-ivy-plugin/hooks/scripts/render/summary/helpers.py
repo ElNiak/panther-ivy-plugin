@@ -38,13 +38,17 @@ from lib.workflow_state.context import _find_protocol_testing_root, _homes
 # `lint/ivy.py` is its owner and this module is its only other reader.
 from posttooluse.lint.ivy import _STRING_OR_COMMENT
 
-CLAIM_PATTERNS = {
-    "resolved": re.compile(r"RESOLVED\("),
-    "iut_finding": re.compile(r"IUT_FINDING\("),
-    "deferred": re.compile(r"DEFERRED\("),
-    "guard_added": re.compile(r"GUARD_ADDED\("),
-    "n_a": re.compile(r"N/A\("),
-    "known_deviation": re.compile(r"KNOWN_DEVIATION\("),
+# Each claim kind, named once: the marker that counts it and the label the summary's
+# claims line gives it. The line lists the kinds in this order.
+CLAIM_KINDS: dict[str, tuple[re.Pattern[str], str]] = {
+    "resolved": (re.compile(r"RESOLVED\("), "confirmed"),
+    "iut_finding": (re.compile(r"IUT_FINDING\("), "IUT findings"),
+    "guard_added": (re.compile(r"GUARD_ADDED\("), "guards added"),
+    # A deferral is one `#` line naming the deferred work ticket and nothing else; the
+    # reason lives in the ticket. Only that form counts.
+    "deferred": (re.compile(r"# DEFERRED t-[0-9a-f]{12}\b"), "deferred"),
+    "n_a": (re.compile(r"N/A\("), "N/A"),
+    "known_deviation": (re.compile(r"KNOWN_DEVIATION\("), "known deviations"),
 }
 
 
@@ -254,9 +258,9 @@ def check_lint(content: str) -> list[str]:
 
 
 def count_claims(content: str) -> dict[str, int]:
-    """Count claim discussion markers in file content."""
-    counts: dict[str, int] = {k: 0 for k in CLAIM_PATTERNS}
-    for name, pattern in CLAIM_PATTERNS.items():
+    """Count claim discussion markers in file content, one count per kind of ``CLAIM_KINDS``."""
+    counts: dict[str, int] = {}
+    for name, (pattern, _label) in CLAIM_KINDS.items():
         counts[name] = len(pattern.findall(content))
     return counts
 
@@ -461,8 +465,6 @@ def session_rows(session_id: str) -> list[tuple[str, dict]]:
         ``(home label, row)`` pairs sorted by ``ts``. The label is the
         protocol directory's name, or ``plugin`` for the plugin home.
     """
-    if not session_id or session_id == "unknown":
-        return []
     root, _ = _find_protocol_testing_root()
     if root is None:
         return []

@@ -7,11 +7,15 @@ by ticket 15 on 2026-09-18): ``mcp/health.py`` (*liveness*, part of the prefligh
 *startup wait*, on SessionStart) and, since ticket 22, ``workspace/detect.py`` (the MCP status on
 the SessionStart workspace card). ``CONTEXT.md`` defines each of those words.
 
-**This module reads; it never rules.** Every function returns evidence typed by *kind* -- a PID
-says a process is alive, a port says a socket answers, a sentinel says the server reached one stage
-(tools registered, a model warm) -- and each hook decides which kinds satisfy its own question and
-what to do about the rest. It also never *acts*: it unlinks no PID file and no port file. ``health.py`` does that, on a definite ``dead`` or
-``stale``, because deciding that a file is garbage is a ruling.
+**This module reads, and its section functions are readings, not gates.** Every reader returns
+evidence typed by *kind* -- a PID says a process is alive, a port says a socket answers, a sentinel
+says the server reached one stage (tools registered, a model warm). Each server Session section --
+``mcp``, ``lsp``, ``model`` -- takes its value from that evidence by one rule here
+(:func:`mcp_section`, :func:`lsp_section`, :func:`model_section`), whichever hook writes it: a
+reading of what the evidence shows. Whether a tool call may proceed is never decided here; each hook
+decides which kinds satisfy its own question and what to do about the rest. It also never *acts*: it
+unlinks no PID file and no port file. ``health.py`` does that, on a definite ``dead`` or ``stale``,
+because deciding that a file is garbage is a ruling.
 
 Why one module (ticket 15's rulings 1 and 5): the three MCP hooks each grew their own copy of the same
 reads, and the copies drifted. ``health.py`` read the MCP log with no owner gate until
@@ -78,11 +82,13 @@ by what a reader here would trust.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import socket
 import time
 from collections import deque
+from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import Literal, NamedTuple
@@ -106,7 +112,7 @@ def _session() -> ModuleType:
 # The only contract between the engine and these hooks is a handful of strings in a log file, so
 # each is written down ONCE, here, and pinned to the engine files that write them --
 # ``ivy_lsp/mcp/server.py`` (pre-warm), ``ivy_lsp/mcp/startup.py`` and ``ivy_lsp/__main__.py``
-# (``[MCP-READY]``, ``[MCP-FATAL]``) -- by
+# (``[MCP-READY]``, ``[MCP-FATAL]``), ``ivy_lsp/infra/engine_code.py`` (``[ENGINE]``) -- by
 # ``tests/test_mcp_indexing.py::TestReadinessTokensMatchTheEngine``. Each asserts exactly one
 # outcome (ticket 19); each closes with ``]``, which is what makes a substring match safe --
 # ``[INDEX-PREWARM]`` cannot match inside a longer tag.
@@ -130,6 +136,9 @@ def _session() -> ModuleType:
 #             ``scan`` (read and lexed) or ``merge`` (in the symbol table) -- written to the *LSP*
 #             log by ``ivy_lsp/core/indexer/workspace_indexer.py`` (Statusline Repair ticket 21), at
 #             most 21 lines a phase; never readiness, which is ``Indexed N files``.
+#   engine    ``[ENGINE]``  which engine code the server runs, logged once at its start through
+#             ``log_phase``: a sentence, then `` | `` and a JSON object (:func:`engine_phrase`).
+#             Never readiness: it says what runs, not that it can answer.
 
 MCP_READY_TOKEN = "[MCP-READY]"
 MCP_FATAL_TOKEN = "[MCP-FATAL]"
@@ -143,6 +152,13 @@ PREWARM_DONE_TOKEN = "[MCP-PREWARM-DONE]"
 PREWARM_FAILED_TOKEN = "[MCP-PREWARM-FAILED]"
 PREWARM_STARTED_TOKEN = "[INDEX-PREWARM]"
 INDEX_PROGRESS_TOKEN = "[INDEX-PROGRESS]"
+ENGINE_TOKEN = "[ENGINE]"
+
+#: The keys of the engine line's JSON the evidence keeps; ``log_phase``'s ``call_id`` is dropped.
+_ENGINE_KEYS = ("told", "mode", "commit", "uncommitted", "snapshot_error")
+
+#: What ``log_phase`` puts between a line's message and its JSON.
+_JSON_SEPARATOR = " | "
 
 #: The whole progress line's shape after the token, as the engine logs it: ``<token> <phase>
 #: <k>/<N>``, the phase one of the engine's ``SCAN_PHASE`` / ``MERGE_PHASE``.
@@ -535,15 +551,23 @@ class PidEvidence(NamedTuple):
 
 
 class PortEvidence(NamedTuple):
-    """What the sidecar port file says (``reachable | closed | stale | none``).
+    """What the sidecar port file says (``reachable | closed | stale | none``), and what was read.
 
     ``closed`` is a port file fresher than :data:`STALE_PORT_AGE_S` whose port refuses a connection
-    (the sidecar crashed); ``stale`` is an older one that also refuses (left by a previous
-    session); ``none`` is no port file, or one that cannot be read -- stdio mode, no evidence.
+    (its sidecar is gone); ``stale`` is an older one that also refuses. The age is the file's own,
+    counted from its mtime, which the sidecar sets when it starts serving. ``none`` is no port
+    file, or one that cannot be read -- stdio mode, no evidence.
+
+    ``port_number`` is the port the file held and ``mtime_ns`` the ``st_mtime_ns`` its age was
+    taken from, so a caller that acts on the file afterwards can tell whether it was rewritten in
+    between. Both are ``None`` on ``none``, and ``mtime_ns`` is ``None`` when the file could not be
+    stat'ed.
     """
 
     state: PortState
     port_file: str | None
+    port_number: int | None = None
+    mtime_ns: int | None = None
 
 
 class McpLogEvidence(NamedTuple):
@@ -556,6 +580,11 @@ class McpLogEvidence(NamedTuple):
 
     ``model_late`` is an ``[INDEX-MODEL-DEADLINE]`` with no READY or FAILED after it: a model build
     past its reporting deadline and still running (Statusline Repair ticket 52).
+
+    ``engine`` is the JSON object the server's last ``[ENGINE]`` line ends with, cut to the keys
+    ``told``, ``mode``, ``commit``, ``uncommitted`` and ``snapshot_error`` (those it carries), its
+    text sanitised; None when the log has no such line, or the last one carries no JSON object with
+    a boolean ``told``. :func:`engine_phrase` says it in words.
     """
 
     exists: bool
@@ -568,6 +597,7 @@ class McpLogEvidence(NamedTuple):
     model: ModelState | None
     prewarm: PrewarmState | None
     model_late: bool = False
+    engine: dict[str, object] | None = None
 
 
 class LspLogEvidence(NamedTuple):
@@ -782,7 +812,8 @@ def mcp_pid_start_time(session_id: str | None) -> float | None:
         return None
 
 
-#: A port file older than this whose port refuses a connection is a previous session's leftover.
+#: A port file older than this whose port refuses a connection is stale. The age counts from the
+#: file's mtime, which its sidecar sets when it starts serving.
 STALE_PORT_AGE_S = 120
 
 #: One connect attempt, short enough to stay inside a PreToolUse hook's budget.
@@ -843,7 +874,11 @@ def sidecar_port(session_id: str | None) -> PortEvidence:
         return PortEvidence("none", port_file)
     # Aged BEFORE the connect, as health.py always did: the connect can take its whole 1.5 s, and
     # measuring after it would move the stale/closed boundary by that much.
-    age_s = _age_s(Path(port_file))
+    try:
+        mtime_ns: int | None = os.stat(port_file).st_mtime_ns
+    except OSError:
+        mtime_ns = None
+    age_s = float("inf") if mtime_ns is None else time.time() - mtime_ns / 1e9
     reachable = False
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -856,10 +891,10 @@ def sidecar_port(session_id: str | None) -> PortEvidence:
     except OSError:
         pass
     if reachable:
-        return PortEvidence("reachable", port_file)
+        return PortEvidence("reachable", port_file, port, mtime_ns)
     if age_s > STALE_PORT_AGE_S:
-        return PortEvidence("stale", port_file)
-    return PortEvidence("closed", port_file)
+        return PortEvidence("stale", port_file, port, mtime_ns)
+    return PortEvidence("closed", port_file, port, mtime_ns)
 
 
 def log_owner(path: Path | None) -> OwnerState:
@@ -904,6 +939,7 @@ def mcp_log(session_id: str | None) -> McpLogEvidence:
     prewarm_started = False
     thread: PrewarmState | None = None
     fatal = ""
+    engine_line = ""
     try:
         with open(path, "r", errors="replace") as f:
             for line in f:
@@ -931,6 +967,8 @@ def mcp_log(session_id: str | None) -> McpLogEvidence:
                     thread = "failed"
                 if PREWARM_STARTED_TOKEN in line:
                     prewarm_started = True
+                if ENGINE_TOKEN in line:
+                    engine_line = line
     except OSError:
         return McpLogEvidence(exists, False, owner, age_s, False, False, "", None, None)
 
@@ -958,7 +996,83 @@ def mcp_log(session_id: str | None) -> McpLogEvidence:
         model,
         prewarm,
         model_late,
+        engine=_engine_report(engine_line) if engine_line else None,
     )
+
+
+def _engine_report(line: str) -> dict[str, object] | None:
+    """The JSON object an ``[ENGINE]`` line ends with, cut to :data:`_ENGINE_KEYS`, or None.
+
+    The message before the JSON may itself hold `` | `` -- a snapshot error is quoted in it, and
+    the error is free text -- so no single split finds the JSON. The text after each `` | `` is
+    tried, left to right, and the first that parses whole as a JSON object is the line's tail: the
+    JSON is what the line ends with, so a remainder starting earlier carries the tail as extra text
+    and does not parse. Kept only when its ``told`` is a boolean; its text is sanitised, because the
+    phrase built from it reaches the model.
+    """
+    rest = line.split(ENGINE_TOKEN, 1)[1]
+    at = rest.find(_JSON_SEPARATOR)
+    while at != -1:
+        try:
+            report = json.loads(rest[at + len(_JSON_SEPARATOR) :])
+        except ValueError:
+            report = None
+        if isinstance(report, dict):
+            if not isinstance(report.get("told"), bool):
+                return None
+            return {
+                key: sanitise(value) if isinstance(value, str) else value
+                for key, value in report.items()
+                if key in _ENGINE_KEYS
+            }
+        at = rest.find(_JSON_SEPARATOR, at + 1)
+    return None
+
+
+def engine_phrase(engine: Mapping[str, object]) -> str:
+    """The words both SessionStart hooks say for the engine code this session's MCP server runs.
+
+    The one owner of that wording: ``workspace/detect.py``'s ``Engine:`` clause and
+    ``mcp/indexing-wait.py``'s `` Engine:`` phrase both call it, with what :func:`mcp_log` read
+    from the server's own start-up line -- never from a hook's environment, and never from the
+    launcher's own lines.
+
+    Args:
+        engine: The ``engine`` of :class:`McpLogEvidence`.
+
+    Returns:
+        ``pinned <commit7> (<n> uncommitted engine file(s) not running)``; ``LIVE by choice at
+        <commit7> (<n> uncommitted engine file(s) running)``; ``LIVE (snapshot failed: <error>) at
+        <commit7> (<n> uncommitted engine file(s) running)``; ``told an unrecognised mode
+        '<mode>'``; ``told without a mode``; or ``not told (started without the launcher's engine
+        variables)``. A count that is not a whole number reads ``(uncommitted engine files:
+        unknown)``, a missing commit ``an unknown commit``, and a missing error ``reason not
+        reported``.
+    """
+    if not engine.get("told"):
+        return "not told (started without the launcher's engine variables)"
+    mode = engine.get("mode")
+    if mode is None:
+        return "told without a mode"
+    commit = engine.get("commit")
+    commit7 = commit[:7] if isinstance(commit, str) and commit else None
+    count = engine.get("uncommitted")
+    known = isinstance(count, int) and not isinstance(count, bool)
+
+    def files(state: str) -> str:
+        if known:
+            return f"{count} uncommitted engine file(s) {state}"
+        return "uncommitted engine files: unknown"
+
+    if mode == "pinned":
+        return f"pinned {commit7 or 'at an unknown commit'} ({files('not running')})"
+    at = commit7 or "an unknown commit"
+    if mode == "live-optin":
+        return f"LIVE by choice at {at} ({files('running')})"
+    if mode == "live-fallback":
+        reason = engine.get("snapshot_error") or "reason not reported"
+        return f"LIVE (snapshot failed: {reason}) at {at} ({files('running')})"
+    return f"told an unrecognised mode '{mode}'"
 
 
 def model_status(mcp: McpLogEvidence) -> str:
@@ -1139,3 +1253,111 @@ def lsp_section(lsp: LspLogEvidence) -> dict[str, object]:
             "indexing": {"phase": phase, "done": done, "total": total},
         }
     return {"status": "starting"}
+
+
+# --- The mcp Session section ------------------------------------------------------------------
+
+#: Every status :func:`mcp_section` returns. ``scripts/statusline/segments/mcp.sh`` handles each,
+#: and shows ``unknown`` as ``?`` on purpose.
+MCP_STATUSES = ("up", "starting", "down", "unknown")
+
+#: The causes a ``down`` carries as ``last_error``: a closed set. The words a hook's line says for
+#: each stay the hook's.
+MCP_DOWN_CAUSES = frozenset({"crashed", "died", "startup-timeout", "tcp-unreachable"})
+
+#: What the startup wait saw while it waited for this launch's server: ``ready`` (tools registered
+#: and a readiness signal), ``crashed`` (``[MCP-FATAL]`` in a log it read) or ``died`` (a PID file of
+#: this launch naming a dead process).
+WaitOutcome = Literal["ready", "crashed", "died"]
+
+
+def mcp_section(
+    pids: PidEvidence | None,
+    *,
+    port: PortEvidence | None = None,
+    latency_ms: int | None = None,
+    log: McpLogEvidence | None = None,
+    wait_saw: WaitOutcome | None = None,
+    waited: bool = False,
+    call_registered: bool = False,
+) -> dict[str, object]:
+    """The statusline ``mcp`` Session section this server evidence supports, whole.
+
+    A reading, not a gate, like :func:`lsp_section` and :func:`model_section`: what this session's
+    MCP server is doing, by what a hook read about it. Whether a tool call may proceed stays each
+    hook's decision, and so does every act on the evidence: unlinking a dead PID file or a stale
+    port file, counting a strike toward the breaker. It does no I/O. Returned whole because a
+    section write replaces the section, so ``up`` drops a stale ``last_error``.
+
+    Its two writers hand it what they read. The startup wait (``mcp/indexing-wait.py``) hands the
+    PID evidence of this launch, its MCP log and what it saw while waiting; the liveness check
+    (``mcp/health.py``) hands its PID evidence, this workspace's sidecar port with the time the
+    read took, and the call's own registration. ``None`` is evidence not read.
+
+    Registered tools come in two kinds, never one flag. Owner-gated registration -- what the wait
+    saw, or ``[MCP-READY]`` in a readable log -- carries liveness with it and decides alone. The
+    call's own (an ivy-tools call names a tool its server listed) counts only beside a live PID: a
+    call over no readable PID file and a fresh refused port is a sidecar that refuses, ``down`` with
+    ``tcp-unreachable``, never ``up``.
+
+    The checks, in order; the first that holds decides:
+
+    1. the wait saw a crash: ``down``, ``crashed``;
+    2. the wait saw this launch's server die: ``down``, ``died``;
+    3. owner-gated registration: ``up``;
+    4. a live PID: ``up`` with the call's registration, else ``starting``;
+    5. every PID file names a dead process: ``down``, ``died``;
+    6. the port answers: ``up``;
+    7. the port refuses while its file is fresh: ``down``, ``tcp-unreachable``;
+    8. liveness undetermined: ``unknown``;
+    9. nothing: ``down``, ``startup-timeout`` after a wait, else ``unknown``.
+
+    Checks 1 to 3 decide every outcome the wait reports, whatever PID evidence is handed, so a wait
+    that reached one need not read its PID files. A crash is one the wait saw: the liveness check
+    reads no log, and a ``[MCP-FATAL]`` the wait never saw was logged after its last look. Every
+    ``up`` carries ``latency_ms`` when the port answered and its time was handed.
+
+    Args:
+        pids: This session's MCP PID evidence as the caller read it (the startup wait's of this
+            launch only), or None when not read.
+        port: This workspace's sidecar port evidence, or None when not read.
+        latency_ms: How long reading and connecting to an answering port took, in whole
+            milliseconds.
+        log: This session's MCP log evidence (:func:`mcp_log`), or None when not read.
+        wait_saw: What the startup wait saw, or None when it reached no outcome or no wait ran.
+        waited: Whether a startup wait ran, so that finding nothing at its deadline is a timeout.
+        call_registered: Whether an ivy-tools call is the evidence: the call names a tool its
+            server listed.
+
+    Returns:
+        ``{"status": s}`` with ``s`` one of :data:`MCP_STATUSES`; a ``down`` adds ``last_error``,
+        one of :data:`MCP_DOWN_CAUSES`, and an ``up`` may add ``latency_ms``.
+    """
+    if wait_saw == "crashed":
+        return {"status": "down", "last_error": "crashed"}
+    if wait_saw == "died":
+        return {"status": "down", "last_error": "died"}
+
+    def up() -> dict[str, object]:
+        value: dict[str, object] = {"status": "up"}
+        if port is not None and port.state == "reachable" and latency_ms is not None:
+            value["latency_ms"] = latency_ms
+        return value
+
+    if wait_saw == "ready" or (log is not None and log.readable and log.tools_registered):
+        return up()
+    pid_state = pids.state if pids is not None else "none"
+    if pid_state == "alive":
+        return up() if call_registered else {"status": "starting"}
+    if pid_state == "dead":
+        return {"status": "down", "last_error": "died"}
+    port_state = port.state if port is not None else "none"
+    if port_state == "reachable":
+        return up()
+    if port_state == "closed":
+        return {"status": "down", "last_error": "tcp-unreachable"}
+    if pid_state == "unknown":
+        return {"status": "unknown"}
+    if waited:
+        return {"status": "down", "last_error": "startup-timeout"}
+    return {"status": "unknown"}

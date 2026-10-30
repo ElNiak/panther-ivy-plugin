@@ -24,6 +24,23 @@ where it is: this module replaces its own entries and no others.
 The reader runs behind the plugin option ``enable_ticket_claim``, off by default. Off, nothing
 is scanned, and entries left from when it was on are removed at the next refresh.
 
+**The same scan counts the hand-run maps** for a typed ``/ivy status`` (:func:`map_counts`), so a
+turn that wants both reads every header once (:func:`scan_tracker`, then :func:`held_in` and
+:func:`map_counts` over its result). A map's row says how many of its tickets are open, how many
+are on its frontier, and which this session holds:
+
+    A ticket is open unless the first word of its ``Status:`` is ``resolved`` or ``closed``, so a
+    ``landed`` ticket is open, and as a blocker it still holds back the ticket it blocks. It is on
+    the frontier when its ``Status:`` is exactly ``open``, its ``Claimed:`` names nobody (absent,
+    empty, a dash, or ``none``), and every ticket blocking it is resolved or closed. Its blockers
+    are the tickets its ``Blocked by:`` line links to, in this map or another, and the bare numbers
+    outside its links and parentheses, each naming the ticket of this map with that number. A
+    blocker that is claimed, or a link that names no ticket the scan read, holds it off the
+    frontier; a bare number that names no ticket of the map is no blocker.
+
+That is the rule each map's own header states for its frontier, and it reads the tracker beside
+any record, never through it.
+
 **A second source.** A ticket of a home's lifecycle record is claimed through the record
 action, and the stamping hook (``record/journal-stamp.py``) keeps its entries, of source
 :data:`RECORD_SOURCE`, through :func:`record_claim_change`: one entry added at a claim, removed
@@ -100,17 +117,21 @@ class Ticket(NamedTuple):
 
 
 class Header(NamedTuple):
-    """The two header lines the join reads.
+    """The header lines the join and the frontier read.
 
     Attributes:
         status: The first word of the ``Status:`` line, lower-cased, without trailing
             punctuation; ``""`` when the header has no such line.
         claimed: The text after ``Claimed:`` on that line, stripped; ``None`` when the header
             has no such line.
+        status_line: The whole text after ``Status:``, stripped; ``""`` when there is none.
+        blocked_by: The text after ``Blocked by:``, stripped; ``None`` when there is none.
     """
 
     status: str
     claimed: str | None
+    status_line: str = ""
+    blocked_by: str | None = None
 
 
 class Scan(NamedTuple):
@@ -259,7 +280,7 @@ def ticket_of(path: str | os.PathLike[str], tracker_root: str | os.PathLike[str]
 
 
 def read_header(path: str | os.PathLike[str]) -> Header:
-    """Read the ``Status:`` and ``Claimed:`` lines of a ticket's header.
+    """Read the ``Status:``, ``Claimed:`` and ``Blocked by:`` lines of a ticket's header.
 
     The header is every line before the first ``## `` heading. The first line of each kind
     counts.
@@ -274,19 +295,24 @@ def read_header(path: str | os.PathLike[str]) -> Header:
         OSError: The file cannot be opened or read.
     """
     status = ""
+    status_line = ""
     seen_status = False
     claimed: str | None = None
+    blocked_by: str | None = None
     with open(path, encoding="utf-8", errors="replace") as lines:
         for line in lines:
             if line.startswith("## "):
                 break
             if line.startswith("Status:") and not seen_status:
                 seen_status = True
-                words = line[len("Status:") :].split()
+                status_line = line[len("Status:") :].strip()
+                words = status_line.split()
                 status = words[0].rstrip(",;:.").lower() if words else ""
             elif line.startswith("Claimed:") and claimed is None:
                 claimed = line[len("Claimed:") :].strip()
-    return Header(status, claimed)
+            elif line.startswith("Blocked by:") and blocked_by is None:
+                blocked_by = line[len("Blocked by:") :].strip()
+    return Header(status, claimed, status_line, blocked_by)
 
 
 def _held_by(header: Header, session_id: str) -> bool:
@@ -299,40 +325,70 @@ def _held_by(header: Header, session_id: str) -> bool:
     )
 
 
-def held_tickets(
+class TicketHeader(NamedTuple):
+    """One ticket's header, as a scan read it.
+
+    Attributes:
+        where: The map's directory name under ``.scratch/``.
+        id: The leading digits of the ticket's file name, as written.
+        path: The ticket file.
+        header: Its header lines.
+    """
+
+    where: str
+    id: str
+    path: Path
+    header: Header
+
+
+class TrackerScan(NamedTuple):
+    """Every ticket header of a tracker, read once.
+
+    Attributes:
+        headers: Each ticket's header, ordered by map directory name, then by number. Empty when
+            ``failed`` is set.
+        read: How many headers were read.
+        failed: Why the scan produced no result, in the words the caller's line carries;
+            ``None`` when it finished.
+    """
+
+    headers: tuple[TicketHeader, ...]
+    read: int
+    failed: str | None
+
+
+def scan_tracker(
     tracker_root: str | os.PathLike[str],
-    session_id: str,
     *,
     budget_s: float | None = None,
     clock: Callable[[], float] | None = None,
-) -> Scan:
-    """Scan every ticket header of a tracker for the tickets a session holds.
+) -> TrackerScan:
+    """Read every ticket header of a tracker, once.
 
     Only directories under ``.scratch/`` that hold a map file are read, and in them only the
     files named like a ticket.
 
     Args:
         tracker_root: The tracker root, from :func:`find_tracker_root`.
-        session_id: The session's full id.
         budget_s: The scan's time budget; :data:`SCAN_BUDGET_S` if omitted.
         clock: A monotonic clock; the module's own if omitted.
 
     Returns:
         The scan. ``failed`` names the first header that could not be opened, or says the scan
-        passed its budget; the held tickets are then empty, since part of a scan cannot say what
-        the rest holds.
+        passed its budget; the headers are then empty, since part of a scan cannot say what the
+        rest holds.
     """
     budget = SCAN_BUDGET_S if budget_s is None else budget_s
     now = clock or _now
     deadline = now() + budget
     root = Path(tracker_root)
     scratch = root / _TRACKER_DIR
-    held: list[tuple[str, int, str]] = []
+    found: list[tuple[str, int, TicketHeader]] = []
     read = 0
     try:
         maps = sorted(entry.name for entry in os.scandir(scratch) if entry.is_dir())
     except OSError:
-        return Scan((), read, f"{_TRACKER_DIR} could not be listed")
+        return TrackerScan((), read, f"{_TRACKER_DIR} could not be listed")
     for where in maps:
         if not (scratch / where / _MAP_FILE).is_file():
             continue
@@ -342,23 +398,195 @@ def held_tickets(
         except FileNotFoundError:
             continue
         except OSError:
-            return Scan((), read, f"{issues.relative_to(root).as_posix()} could not be listed")
+            return TrackerScan((), read, f"{issues.relative_to(root).as_posix()} could not be listed")
         for name in names:
             named = _TICKET_FILE.match(name)
             if named is None:
                 continue
             if now() > deadline:
-                return Scan((), read, f"the scan of {read} ticket headers passed {budget:g} s")
+                return TrackerScan((), read, f"the scan of {read} ticket headers passed {budget:g} s")
             try:
                 header = read_header(issues / name)
             except OSError:
                 shown = (issues / name).relative_to(root).as_posix()
-                return Scan((), read, f"{shown} could not be opened")
+                return TrackerScan((), read, f"{shown} could not be opened")
             read += 1
-            if _held_by(header, session_id):
-                held.append((where, int(named.group(1)), named.group(1)))
-    held.sort(key=lambda ticket: (ticket[0], ticket[1]))
-    return Scan(tuple(Ticket(where, ticket_id) for where, _number, ticket_id in held), read, None)
+            found.append(
+                (where, int(named.group(1)), TicketHeader(where, named.group(1), issues / name, header))
+            )
+    found.sort(key=lambda item: (item[0], item[1]))
+    return TrackerScan(tuple(item[2] for item in found), read, None)
+
+
+def held_in(scan: TrackerScan, session_id: str) -> Scan:
+    """The tickets a session holds, read from a finished scan.
+
+    Args:
+        scan: The scan, from :func:`scan_tracker`.
+        session_id: The session's full id.
+
+    Returns:
+        The held tickets, ordered by map directory name, then by number; none, with the scan's
+        reason, when the scan did not finish.
+    """
+    if scan.failed is not None:
+        return Scan((), scan.read, scan.failed)
+    held = tuple(
+        Ticket(ticket.where, ticket.id)
+        for ticket in scan.headers
+        if _held_by(ticket.header, session_id)
+    )
+    return Scan(held, scan.read, None)
+
+
+def held_tickets(
+    tracker_root: str | os.PathLike[str],
+    session_id: str,
+    *,
+    budget_s: float | None = None,
+    clock: Callable[[], float] | None = None,
+) -> Scan:
+    """Scan every ticket header of a tracker for the tickets a session holds.
+
+    Args:
+        tracker_root: The tracker root, from :func:`find_tracker_root`.
+        session_id: The session's full id.
+        budget_s: The scan's time budget; :data:`SCAN_BUDGET_S` if omitted.
+        clock: A monotonic clock; the module's own if omitted.
+
+    Returns:
+        The scan, as :func:`held_in` reads it from :func:`scan_tracker`'s.
+    """
+    return held_in(scan_tracker(tracker_root, budget_s=budget_s, clock=clock), session_id)
+
+
+class MapCount(NamedTuple):
+    """One hand-run map's row under ``/ivy status``.
+
+    Attributes:
+        where: The map's directory name under ``.scratch/``.
+        open: How many of its tickets are open: every one whose ``Status:`` does not start with
+            ``resolved`` or ``closed``.
+        frontier: How many of them are on its frontier.
+        yours: The tickets of the map the session holds, by number, as written.
+    """
+
+    where: str
+    open: int
+    frontier: int
+    yours: tuple[str, ...]
+
+
+#: The heading of the rows, the words the status view shows.
+MAPS_HEADING = "Hand-run maps (enable_ticket_claim):"
+
+_CLOSED_STATUSES = frozenset({"resolved", "closed"})
+_LINK = re.compile(r"\[[^\]]*\]\(([^)\s]*)\)")
+_PARENTHESES = re.compile(r"\([^)]*\)")
+# A number of one to three digits standing alone: not a piece of a date, a time, a path or a word.
+_BARE_NUMBER = re.compile(r"(?<![\w.:/-])(\d{1,3})(?![\w.:/-])")
+_NOBODY = re.compile(r"(?:[—–-]|none\b)", re.IGNORECASE)
+
+
+def _first_word(header: Header) -> str:
+    """The ``Status:`` line's first word, without the bold a hand-written header gives it."""
+    return header.status.strip("*")
+
+
+def _names_nobody(claimed: str | None) -> bool:
+    """Whether a ``Claimed:`` line leaves its ticket unclaimed."""
+    return claimed is None or not claimed or _NOBODY.match(claimed) is not None
+
+
+def _blockers(ticket: TicketHeader, numbered: Mapping[int, TicketHeader]) -> list[Path | None]:
+    """The ticket files a ``Blocked by:`` line names; ``None`` for a link to no readable ticket."""
+    line = ticket.header.blocked_by or ""
+    named: list[Path | None] = []
+    for target in _LINK.findall(line):
+        try:
+            named.append((ticket.path.parent / target.split("#", 1)[0]).resolve())
+        except (OSError, RuntimeError):
+            named.append(None)
+    rest = _PARENTHESES.sub(" ", _LINK.sub(" ", line))
+    for number in _BARE_NUMBER.findall(rest):
+        found = numbered.get(int(number))
+        if found is not None:
+            named.append(found.path.resolve())
+    return named
+
+
+def map_counts(scan: TrackerScan, session_id: str) -> tuple[MapCount, ...]:
+    """Each hand-run map's row, read from a finished scan.
+
+    Args:
+        scan: The scan, from :func:`scan_tracker`; a scan that did not finish holds no headers,
+            so it has no rows.
+        session_id: The session's full id, for the tickets it holds.
+
+    Returns:
+        One row per map that has an open ticket, ordered by map directory name.
+    """
+    by_path: dict[Path, TicketHeader] = {}
+    by_map: dict[str, list[TicketHeader]] = {}
+    for ticket in scan.headers:
+        try:
+            by_path[ticket.path.resolve()] = ticket
+        except (OSError, RuntimeError):
+            pass
+        by_map.setdefault(ticket.where, []).append(ticket)
+
+    def _closed(path: Path | None) -> bool:
+        found = by_path.get(path) if path is not None else None
+        return found is not None and _first_word(found.header) in _CLOSED_STATUSES
+
+    rows: list[MapCount] = []
+    for where in sorted(by_map):
+        tickets = by_map[where]
+        numbered = {int(ticket.id): ticket for ticket in tickets}
+        open_ = [ticket for ticket in tickets if _first_word(ticket.header) not in _CLOSED_STATUSES]
+        if not open_:
+            continue
+        frontier = sum(
+            1
+            for ticket in open_
+            if ticket.header.status_line == "open"
+            and _names_nobody(ticket.header.claimed)
+            and all(_closed(path) for path in _blockers(ticket, numbered))
+        )
+        yours = tuple(ticket.id for ticket in tickets if _held_by(ticket.header, session_id))
+        rows.append(MapCount(where, len(open_), frontier, yours))
+    return tuple(rows)
+
+
+def maps_block(counts: tuple[MapCount, ...]) -> str:
+    """The rows as the status view shows them, under :data:`MAPS_HEADING`.
+
+    Args:
+        counts: The rows, from :func:`map_counts`.
+
+    Returns:
+        The heading and one line per row, or the heading and ``none with open tickets``.
+    """
+    if not counts:
+        return f"{MAPS_HEADING} none with open tickets"
+    rows = [
+        f"  {count.where} · {count.open} open · frontier {count.frontier} · "
+        f"yours: {', '.join(count.yours) or 'none'}"
+        for count in counts
+    ]
+    return "\n".join([MAPS_HEADING, *rows])
+
+
+def maps_not_listed(why: str) -> str:
+    """What the status view shows in place of the rows when they could not be read.
+
+    Args:
+        why: The reason, in the words of the scan or the tracker walk.
+
+    Returns:
+        The heading followed by ``not listed (<why>)``.
+    """
+    return f"{MAPS_HEADING} not listed ({why})"
 
 
 def _entries(section: object) -> list[dict[str, object]]:
@@ -468,7 +696,22 @@ def refresh_claim_at(session_id: str, tracker_root: str | os.PathLike[str]) -> C
         The clause, and whether it reports a write, a removal or a failed one. A scan that did
         not finish records nothing and its clause says why.
     """
-    scan = held_tickets(tracker_root, session_id)
+    return refresh_claim_from(session_id, held_tickets(tracker_root, session_id))
+
+
+def refresh_claim_from(session_id: str, scan: Scan) -> ClaimRefresh:
+    """Record what a scan already made says the session holds.
+
+    For a caller that read the headers for something else too, so one turn reads them once.
+
+    Args:
+        session_id: The payload's session id.
+        scan: The held tickets, from :func:`held_in` or :func:`held_tickets`.
+
+    Returns:
+        The clause, and whether it reports a write, a removal or a failed one. A scan that did
+        not finish records nothing and its clause says why.
+    """
     if scan.failed is not None:
         return ClaimRefresh(f"claim not read ({scan.failed}); nothing recorded", False)
     return _record(

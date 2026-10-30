@@ -247,16 +247,16 @@ class TestGateDispatchedArtifactRequired:
     ):
         """`artifact` is `output_dir` — the only run path the render carries.
 
-        ``ivy_iut_test`` reaches a hook as ``_format_generic``'s JSON fence
-        of the dict at ``ivy_lsp/mcp/tools/iut_testing.py:372-383``, which
-        has no ``ivy_trace_path`` / ``logs_path`` / ``pcap_path`` / ``run_id``
+        ``ivy_iut_test`` reaches a hook as a reply whose header states the
+        run's ``output_dir`` and ``verdict``; the result has no
+        ``ivy_trace_path`` / ``logs_path`` / ``pcap_path`` / ``run_id``
         at all. The primary artifact is therefore the output directory the
         G5 critics are told to walk.
         """
         with tempfile.TemporaryDirectory() as tmpdir:
             ws = _make_workspace(tmpdir, workflow="refine", phase="iut-pass")
             output_dir = str(Path(tmpdir) / "outputs/run-001")
-            text = posttooluse_seeds.fence(
+            text = posttooluse_seeds.reply(
                 "ivy_iut_test_fail", output_dir=output_dir
             )
             _run(

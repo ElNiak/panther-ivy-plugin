@@ -203,6 +203,9 @@ def _clear_warnings():
         ("turn_end", {"reason": "banana"}, "reason"),
         ("gate_verdict", {"gate": "g2", "verdict": "SOUND", "vote": "2-of-3"}, "verdict"),
         ("verify_result", {"status": "SUCCESS", "isolate": "i"}, "status"),
+        # A retired reason: the outcome contract no longer lists it, so a new
+        # row carrying it is flagged, while archived rows are never re-checked.
+        ("verify_result", {"status": "ERROR", "reason": "compile_error", "isolate": "i"}, "reason"),
         (
             "workflow_ended",
             {"outcome": "wedged", "workflow": "refine", "last_phase": "compile"},

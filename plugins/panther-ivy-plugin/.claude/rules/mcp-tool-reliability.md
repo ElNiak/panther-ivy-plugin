@@ -63,15 +63,15 @@ reason and writes no `verify_result` without it; the result's `warnings` say so.
        `Agent(subagent_type="panther-ivy-plugin:ivy-triage-agent", prompt="Run the 9-step Ivy LSP + MCP health-check runbook and repair any failed steps.")`
        so the user sees the full diagnose-and-repair flow; when triage
        returns, continue at the current phase.
-     - **Skip this step** — proceed without the tool's output; record a
-       `decision` journal entry:
+     - **Skip this step** — proceed without the tool's output; record an
+       `escalation` progress row:
        ```
-       decision{summary: "Skip <tool_name> due to unavailability", context: <why>}
+       progress{kind: "escalation", summary: "Skip <tool_name> due to unavailability", context: <why>}
        ```
      - **Abandon phase** — clear the active-workflow flag with
        `ivy_workflow_state(action="clear", protocol="<protocol>", outcome="abandoned", detail="<tool_name> unavailable: <why>")`
        (the clear records `workflow_ended {abandoned}` itself) and append
-       `decision{summary: "Abandon <workflow> phase after MCP tool unavailability", context: "<tool_name>: <why>"}`.
+       `progress{kind: "escalation", summary: "Abandon <workflow> phase after MCP tool unavailability", context: "<tool_name>: <why>"}`.
        The orchestrator's next turn starts cold, which is the intended
        outcome.
 

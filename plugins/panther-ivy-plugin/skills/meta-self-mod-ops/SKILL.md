@@ -83,7 +83,7 @@ Decompose the user's request into one task per cohesive change. Each task names:
 
 #### Step 2: Update state
 
-Append a `decision` journal entry naming the task and target files, then set workflow phase via `ivy_workflow_state(action="set", workflow="meta", phase="1", protocol="plugin")`.
+Append a `progress{kind: "work_note", summary: "<the task>", context: "<target files>"}` row, then set workflow phase via `ivy_workflow_state(action="set", workflow="meta", phase="1", protocol="plugin")`.
 
 ### Phase 2 — Three-loop execution
 
@@ -153,7 +153,7 @@ The Terminal-state HARD-GATE (`clear_active_workflow` → emit §8 message → E
 The terminal state of meta-self-mod-ops is one of:
 
 - All three loops SOUND + completion-gate verdict PASS → claim emitted,
-  task complete; append `decision{summary: "ship <task>"}` journal entry.
+  task complete; append a `progress{kind: "work_note", summary: "ship <task>"}` row.
 - Any loop UNSOUND/ABSTAIN with implementer-retry budget exceeded →
   present `AskUserQuestion` with three options: retry with broader fix,
   accept the loop verdict and abandon the task, or escalate to a human

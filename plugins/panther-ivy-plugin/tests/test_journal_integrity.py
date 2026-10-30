@@ -24,7 +24,6 @@ from lib.workflow_state.journal import (  # noqa: E402
 )
 from lib.workflow_state.schema import (  # noqa: E402
     JournalUnreadableError,
-    alias_legacy_entry,
     dump_entries,
     load_entries,
 )
@@ -65,14 +64,12 @@ def _drain_for(fn) -> list[str]:
     return fn.__globals__["push_warning"].__globals__["drain_warnings"]()
 
 
-# ------------------------------------------------ legacy names are read, never rewritten
+# ------------------------------------------------ old rows are read and kept as written
 #
 # Journal map ticket 13 (2026-09-21): `session_end` -> `turn_end`. The rows
-# already on disk are a record. They come back under the current name at the
-# read door and are left byte-for-byte alone on disk -- including across a
-# rotation, which is exactly why the alias is not in `load_entries`. A row of a
-# retired type, here a `pending_dispatch` written under its old `reason` field,
-# is read back exactly as written.
+# already on disk are a record. Every read door returns them exactly as written,
+# the old `session_end` name and a retired type's old `reason` field included,
+# and they are left byte-for-byte alone on disk, across a rotation too.
 
 _LEGACY_ROWS = """\
 - ts: '2026-09-03T00:00:00+00:00'
@@ -111,28 +108,13 @@ def _legacy_entry(i: int) -> dict:
     }
 
 
-def test_alias_maps_session_end_and_nothing_else():
-    old = {"type": "session_end", "payload": {"reason": "clean_stop"}}
-    new = alias_legacy_entry(old)
-    assert new["type"] == "turn_end"
-    assert old["type"] == "session_end", "the caller's dict is not mutated"
-
-    retired = {"type": "pending_dispatch", "payload": {"target_workflow": "review", "reason": "why"}}
-    assert alias_legacy_entry(retired) is retired, "a retired type is read back as written"
-
-    current = {"type": "turn_end", "payload": {"reason": "clean_stop"}}
-    assert alias_legacy_entry(current) is current, "a current row passes through untouched"
-    other = {"type": "verify_result", "payload": {"status": "FAIL", "reason": "timeout"}}
-    assert alias_legacy_entry(other) is other, "verify_result.reason is a different, closed field"
-
-
-def test_legacy_rows_are_read_under_their_current_names(tmp_path):
+def test_legacy_rows_are_read_as_written(tmp_path):
     (tmp_path / ".panther-ivy").mkdir()
     _journal(tmp_path).write_text(_LEGACY_ROWS)
 
     entries = get_journal_entries(str(tmp_path))
 
-    assert [e["type"] for e in entries] == ["turn_end", "pending_dispatch"]
+    assert [e["type"] for e in entries] == ["session_end", "pending_dispatch"]
     assert entries[1]["payload"] == {"target_workflow": "review", "reason": "post-G0-SOUND"}
     assert _journal(tmp_path).read_text() == _LEGACY_ROWS, (
         "the journal is a record: the read door never rewrites it"
@@ -140,7 +122,7 @@ def test_legacy_rows_are_read_under_their_current_names(tmp_path):
 
 
 def test_rotation_keeps_legacy_rows_spelled_as_written(tmp_path):
-    """The reason the alias is NOT in load_entries: rotation re-dumps the kept half."""
+    """Rotation re-dumps the kept half, and both halves keep every row as written."""
     (tmp_path / ".panther-ivy").mkdir()
     dump_entries(_journal(tmp_path), [_legacy_entry(i) for i in range(201)])
 
@@ -154,9 +136,9 @@ def test_rotation_keeps_legacy_rows_spelled_as_written(tmp_path):
         assert entry["type"] in {"session_end", "pending_dispatch"}, entry
         assert "detail" not in entry["payload"], entry
     assert len(kept) + len(archived) == 201
-    # And the read door still reports the current names over the rotated file.
+    # And the read door reports the rotated file's rows as written.
     assert {e["type"] for e in get_journal_entries(str(tmp_path), last_n=500)} == {
-        "turn_end", "pending_dispatch",
+        "session_end", "pending_dispatch",
     }
 
 
@@ -183,8 +165,8 @@ def test_skip_if_declines_with_none_and_writes_nothing(tmp_path):
 
     assert result is None
     assert _journal(tmp_path).read_text() == _LEGACY_ROWS
-    assert [e["type"] for e in seen[0]] == ["turn_end", "pending_dispatch"], (
-        "the precondition sees the journal as the read door shows it"
+    assert [e["type"] for e in seen[0]] == ["session_end", "pending_dispatch"], (
+        "the precondition sees the journal as written"
     )
 
 
@@ -196,6 +178,26 @@ def test_skip_if_returning_false_appends(tmp_path):
 
     assert result is True
     assert [e["type"] for e in load_entries(_journal(tmp_path))] == ["decision"]
+
+
+def test_a_caller_minted_event_id_is_the_rows_id(tmp_path):
+    """A writer that must cite its own row mints the id and hands it in."""
+    result = append_journal_event(
+        str(tmp_path), "decision", {"summary": "s"}, "refine", "1",
+        event_id="0123456789ab",
+    )
+
+    assert result is True
+    assert [e["event_id"] for e in load_entries(_journal(tmp_path))] == ["0123456789ab"]
+
+
+def test_without_an_event_id_the_writer_mints_one(tmp_path):
+    append_journal_event(str(tmp_path), "decision", {"summary": "s"}, "refine", "1")
+    append_journal_event(str(tmp_path), "decision", {"summary": "t"}, "refine", "1")
+
+    ids = [e["event_id"] for e in load_entries(_journal(tmp_path))]
+    assert len(set(ids)) == 2
+    assert all(isinstance(i, str) and len(i) == 12 for i in ids)
 
 
 def test_load_entries_raises_on_corrupt_file(tmp_path):
@@ -356,19 +358,19 @@ def test_rotate_uses_atomic_writes_and_preserves_every_entry(tmp_path):
     assert not leftovers, f"no temp file may be left behind; found {leftovers}"
 
 
-# Module scope, not nested: macOS defaults to the `spawn` start method, which
-# pickles the target by qualified name. A nested function is unpicklable and
-# would fail for a reason unrelated to the race under test.
-def _journal_writer(protocol_dir: str, hooks_path: str, n: int) -> None:
-    import sys as _sys
+# Each writer is a fresh interpreter started by command line, as a hook is. It
+# imports nothing by this module's name: ivy-lsp's tests hold a file of the same
+# name, and a child that met that repository's `tests` package first on its path
+# could not load a writer from it.
+_JOURNAL_WRITER = """\
+import sys
 
-    _sys.path.insert(0, hooks_path)
-    from lib.workflow_state.journal import append_journal_event
+sys.path.insert(0, sys.argv[1])
+from lib.workflow_state.journal import append_journal_event
 
-    for i in range(n):
-        append_journal_event(
-            protocol_dir, "progress", {"detail": f"w{i}"}, "refine", "1"
-        )
+for i in range(int(sys.argv[3])):
+    append_journal_event(sys.argv[2], "progress", {"detail": f"w{i}"}, "refine", "1")
+"""
 
 
 def test_concurrent_appends_from_separate_processes_lose_nothing(tmp_path):
@@ -379,7 +381,8 @@ def test_concurrent_appends_from_separate_processes_lose_nothing(tmp_path):
     ivy-lsp mirror lands, against the MCP server, which is a different
     program entirely).
     """
-    import multiprocessing as mp
+    import os
+    import subprocess
 
     panther = tmp_path / ".panther-ivy"
     panther.mkdir(parents=True)
@@ -387,16 +390,23 @@ def test_concurrent_appends_from_separate_processes_lose_nothing(tmp_path):
 
     per_proc, procs_n = 50, 4
     procs = [
-        mp.Process(
-            target=_journal_writer, args=(str(tmp_path), hooks_scripts, per_proc)
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _JOURNAL_WRITER,
+                hooks_scripts,
+                str(tmp_path),
+                str(per_proc),
+            ],
+            env=dict(os.environ),
         )
         for _ in range(procs_n)
     ]
-    for p in procs:
-        p.start()
-    for p in procs:
-        p.join(timeout=120)
-        assert p.exitcode == 0, "a writer process died; the race test proves nothing"
+    for proc in procs:
+        assert proc.wait(timeout=120) == 0, (
+            "a writer process died; the race test proves nothing"
+        )
 
     entries = load_entries(_journal(tmp_path))
     assert len(entries) == per_proc * procs_n

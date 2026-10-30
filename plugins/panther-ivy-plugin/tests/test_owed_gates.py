@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytestmark = pytest.mark.unit
 
@@ -29,8 +30,10 @@ sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 
 from lib.workflow_state.owed_gates import (  # noqa: E402
     DEFERRED_GATES,
+    GAP_GATES,
     USER_ANSWER_VOTE,
     _parse,
+    gap_blocked_gates,
     held_gates,
     is_user_answer,
     owed_gates,
@@ -354,7 +357,7 @@ def _bgp_journal(tmp_path: Path) -> list[dict]:
 
 
 def test_a_hook_written_g1_is_owed_to_its_session(tmp_path):
-    import json
+    from tests._reply import reply_blocks
 
     protocol_dir = tmp_path / "protocol-testing" / "bgp"
     (protocol_dir / ".panther-ivy").mkdir(parents=True)
@@ -369,7 +372,9 @@ def test_a_hook_written_g1_is_owed_to_its_session(tmp_path):
                 "phase": "2",
                 "protocol": "bgp",
             },
-            "tool_response": json.dumps({"success": True, "protocol_dir": str(protocol_dir)}),
+            "tool_response": reply_blocks(
+                {"success": True, "protocol_dir": str(protocol_dir)}
+            ),
         },
         tmp_path,
     )
@@ -397,10 +402,14 @@ def test_a_hook_written_g6_record_is_not_drained(tmp_path):
             [
                 {
                     "ts": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
-                    "type": "decision",
+                    "type": "progress",
                     "workflow": "refine",
                     "phase": "compile",
-                    "payload": {"summary": "a fresh candidate", "context": "test"},
+                    "payload": {
+                        "kind": "candidate_learning",
+                        "summary": "a fresh candidate",
+                        "context": "test",
+                    },
                     "event_id": "dddddddddddd",
                     "session_id": _HOOK_SID,
                 }
@@ -612,3 +621,166 @@ def test_a_user_answer_is_known_by_its_vote(payload, expected):
 def test_malformed_entries_never_raise_on_the_held_read():
     journal = [None, "x", {"type": "gate_verdict"}, {"payload": "x"}]
     assert held_gates(journal, session_id=OURS) == []
+
+
+# --------------------------------------------------------------- the GAP tickets a gate waits on
+#
+# An UNSOUND vote of G1-G5 opens one work ticket per finding (the gate tally
+# writer). While any of a gate's tickets is open and not deferred, the gate's
+# next run is refused. The tickets are read from their files alone: each keeps
+# its gate in the copied verdict payload, so journal rotation cannot release one.
+
+
+def _gap(home: Path, n: int, gate: str = "g2", **fields) -> str:
+    """Write a GAP ticket shaped as the gate tally writer writes it; return its id."""
+    tid = f"t-{n:012x}"
+    folder = home / ".panther-ivy" / "tickets"
+    folder.mkdir(parents=True, exist_ok=True)
+    row = {"home": home.name, "event_id": "v-unsound"}
+    ticket = {
+        "id": tid,
+        "kind": "work",
+        "text": f"[GAP: #201] a missing guard at a.ivy:3 ({gate.upper()} UNSOUND)",
+        "opened_at": "2026-10-12T07:00:00+00:00",
+        "opened_by": "gate_tally_writer",
+        "blockers": [],
+        "notes": [],
+        "history": [],
+        "opener": {"kind": "journal_row", **row},
+        "opened_citations": [
+            {
+                "kind": "journal_row",
+                "pointer": row,
+                "attached_at": "2026-10-12T07:00:00+00:00",
+                "attached_by": OURS,
+                "at_settling": True,
+                "note": f"the {gate.upper()} gate_verdict",
+                "payload_copy": {"gate": gate, "verdict": "unsound", "vote": "2-of-3"},
+            }
+        ],
+    }
+    ticket.update(fields)
+    (folder / f"{tid}.yaml").write_text(yaml.safe_dump(ticket))
+    return tid
+
+
+def test_an_open_gap_ticket_blocks_its_gate(tmp_path):
+    tid = _gap(tmp_path, 1)
+    assert gap_blocked_gates(str(tmp_path)).by_gate == {"g2": [tid]}
+
+
+def test_a_closed_gap_ticket_blocks_nothing(tmp_path):
+    _gap(tmp_path, 1, close={"by": "holder", "at": "2026-10-12T08:00:00+00:00", "word": "done"})
+    assert gap_blocked_gates(str(tmp_path)).by_gate == {}
+
+
+def test_a_deferred_gap_ticket_blocks_nothing(tmp_path):
+    _gap(tmp_path, 1, deferral={"on": "2026-10-12", "citations": []})
+    assert gap_blocked_gates(str(tmp_path)).by_gate == {}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"kind": "question"}, id="a-question-ticket"),
+        pytest.param({"opened_by": "session"}, id="charted-by-a-session"),
+        pytest.param({"opened_by": "question_recorder"}, id="opened-by-the-question-recorder"),
+    ],
+)
+def test_a_ticket_the_gate_tally_writer_did_not_open_as_work_blocks_nothing(tmp_path, fields):
+    _gap(tmp_path, 1, **fields)
+    assert gap_blocked_gates(str(tmp_path)).by_gate == {}
+
+
+def test_a_ticket_blocks_only_its_own_gate_and_ids_come_sorted(tmp_path):
+    later = _gap(tmp_path, 9, "g2")
+    earlier = _gap(tmp_path, 3, "g2")
+    other = _gap(tmp_path, 5, "g3")
+    assert gap_blocked_gates(str(tmp_path)).by_gate == {"g2": [earlier, later], "g3": [other]}
+
+
+def test_a_peers_gap_ticket_blocks_the_gate_too(tmp_path):
+    """Every GAP ticket in the home counts, whichever session's fan-out opened it."""
+    cite = {
+        "kind": "journal_row",
+        "pointer": {"home": tmp_path.name, "event_id": "v-peer"},
+        "attached_at": "2026-10-12T07:00:00+00:00",
+        "attached_by": THEIRS,
+        "at_settling": True,
+        "note": "the G2 gate_verdict",
+        "payload_copy": {"gate": "g2", "verdict": "unsound", "vote": "3-of-3"},
+    }
+    tid = _gap(tmp_path, 1, opened_citations=[cite])
+    assert gap_blocked_gates(str(tmp_path)).by_gate == {"g2": [tid]}
+
+
+def test_an_unreadable_ticket_file_is_named_and_blocks_nothing(tmp_path):
+    folder = tmp_path / ".panther-ivy" / "tickets"
+    folder.mkdir(parents=True)
+    (folder / "t-00000000000a.yaml").write_text("{not: [a list")
+    (folder / "t-00000000000b.yaml").write_text("- a list, not a mapping\n")
+    found = gap_blocked_gates(str(tmp_path))
+    assert found.by_gate == {}
+    assert found.unreadable == ["t-00000000000a.yaml", "t-00000000000b.yaml"]
+
+
+def test_a_gap_ticket_naming_no_gate_is_named_not_guessed(tmp_path):
+    """Its text says '(G2 UNSOUND)', but only the copied verdict names a gate."""
+    tid = _gap(tmp_path, 1, opened_citations=[])
+    found = gap_blocked_gates(str(tmp_path))
+    assert found.by_gate == {}
+    assert found.unattributed == [tid]
+
+
+def test_an_interrupted_writes_temporary_is_never_read(tmp_path):
+    _gap(tmp_path, 1)
+    folder = tmp_path / ".panther-ivy" / "tickets"
+    (folder / "t-000000000002.yaml.tmp").write_text("{not: [a list")
+    found = gap_blocked_gates(str(tmp_path))
+    assert list(found.by_gate) == ["g2"] and found.unreadable == []
+
+
+def test_a_home_with_no_tickets_blocks_nothing(tmp_path):
+    found = gap_blocked_gates(str(tmp_path))
+    assert (found.by_gate, found.unreadable, found.unattributed) == ({}, [], [])
+
+
+@pytest.mark.parametrize("gate", ["g0", "g0b", "g6", "g7", "g8"])
+def test_a_gate_that_opens_no_gap_ticket_is_never_blocked(tmp_path, gate):
+    _gap(tmp_path, 1, gate)
+    assert gap_blocked_gates(str(tmp_path)).by_gate == {}
+
+
+def test_the_gap_gates_are_the_gates_whose_vote_writes_records():
+    from lib.gate_tally import DETERMINATION_GATES
+
+    assert GAP_GATES == DETERMINATION_GATES
+
+
+def test_a_ticket_the_record_writer_opened_blocks_its_gate(tmp_path, monkeypatch):
+    """Through the writer the gate tally writer calls, so a change of shape is seen here."""
+    from lib.workflow_state import record_writer
+
+    home_dir = tmp_path / "protocol-testing" / "minip"
+    home_dir.mkdir(parents=True)
+    monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
+    home = record_writer.Home("minip", str(home_dir))
+    payload = {"gate": "g4", "verdict": "unsound", "vote": "2-of-3", "tally": "UNSOUND/UNSOUND/SOUND"}
+    with record_writer.record_hold(home, session_id=OURS) as hold:
+        row = record_writer.citation(
+            "journal_row",
+            {"home": "minip", "event_id": "v-g4"},
+            attached_at=hold.now,
+            attached_by=OURS,
+            note="the G4 gate_verdict",
+            payload_copy=payload,
+        )
+        tid = record_writer.open_ticket(
+            hold,
+            kind="work",
+            text="[GAP: #403] a check commented out at a.ivy:9 (G4 UNSOUND)",
+            by="gate_tally_writer",
+            opener={"kind": "journal_row", "home": "minip", "event_id": "v-g4"},
+            opened_citations=[row],
+        )
+    assert gap_blocked_gates(str(home_dir)).by_gate == {"g4": [tid]}

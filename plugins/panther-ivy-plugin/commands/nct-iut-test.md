@@ -42,7 +42,7 @@ in contract §5 binds the dispatched agent.
 <instructions>
   <step n="1">Accept the arguments. If required arguments are missing, ask the user: protocol ("Which protocol? e.g., bgp, quic"), test_name ("Which test? e.g., bgp_speaker_test_join"), iut_name ("Which IUT implementation? e.g., frr_bgp").</step>
   <step n="2">Call `mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_iut_test` with `protocol`, `test_name`, `iut_name`; include `version` and `timeout` only if supplied.</step>
-  <step n="3">Parse the JSON result (`verdict`, `test_name`, `iut_name`, `protocol`, `test_stdout`, `test_stderr`, `iut_logs`, `duration_seconds`, `output_dir`, `experiment_summary`, `error`).</step>
+  <step n="3">Read the reply. Its header states `**Outcome**`, `**Verdict**`, `**Test**`, `**IUT**`, `**Protocol**`, `**Duration**`, `**Output dir**`, `**Experiment summary**` (the path of the run's `experiment_summary.json`) and `**Preserved**`; its body holds the `Experiment summary`, `Error`, `Test output (tail)`, `Test errors (tail)` and `IUT logs (tail)` sections.</step>
   <step n="4">Present results using the outcome templates below.</step>
 </instructions>
 
@@ -76,7 +76,7 @@ Test executed successfully against the IUT.
 {iut_logs}
 
 ### Experiment Summary
-{Format experiment_summary test results: status, error_message if any}
+{The reply body's Experiment summary section: each test's status, error_message if any}
 
 **Output directory:** {output_dir}
 
@@ -105,6 +105,6 @@ Test executed successfully against the IUT.
 ```
 </outcome>
 
-**IMPORTANT**: Do NOT run `panther run` directly via Bash. Always use `mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_iut_test`. The MCP tool wraps `panther run` with structured output, error-coded failures, and test-result JSON that the PostToolUse render hook formats per the active workflow; direct `panther run` returns raw stdout the render hook cannot reshape.
+**IMPORTANT**: Do NOT run `panther run` directly via Bash. Always use `mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_iut_test`. The MCP tool wraps `panther run` with an outcome, error-coded failures and a reply whose header the PostToolUse hooks read (the render hook's verdict line, the G5 gate's artifacts); direct `panther run` returns raw stdout no hook can read.
 
 On an `InputValidationError` from `ivy_iut_test` (deferred-tool schema not loaded, MCP server unavailable), follow the canonical recovery pattern in `.claude/rules/mcp-tool-reliability.md`: one retry via `ToolSearch({query: "select:ivy_iut_test"})`, then AskUserQuestion with triage / skip / abandon options.

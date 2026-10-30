@@ -72,6 +72,8 @@ class TestPluginJson:
             "performance_profile",
             "tool_timeout_scale",
             "enable_rfc_offline",
+            "enable_prewarm_model",
+            "enable_prewarm_graph",
         }
 
     def test_the_performance_profile_is_a_closed_choice_that_defaults_to_balanced(
@@ -162,6 +164,48 @@ class TestPluginJson:
             "file; an RFC in neither is refused with an error that names this mode, and RFC "
             "search is unavailable. Off by default. The variable IVY_LSP_RFC_OFFLINE=1 also "
             "turns it on; while this option is on, the variable cannot turn it off. A change "
+            "applies at the next server start."
+        )
+
+    def test_model_pre_warm_is_on_by_default_and_says_where_the_build_moves(self, plugin_root):
+        """Off, the model is built at the first ivy-tools call that needs it, and that call
+        waits for it or is asked to retry, so the description promises no call never builds
+        it. The launchers read the option when they start a server, and under ADR 0005 the
+        old variable can turn the stage off but, while the option is off, not on.
+        """
+        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
+        option = data["userConfig"]["enable_prewarm_model"]
+        assert option["title"] == "Pre-warm the Semantic Model"
+        assert option["type"] == "boolean"
+        assert option["default"] is True
+        assert option["sensitive"] is False
+        assert option["description"] == (
+            "Build each server's semantic model in the background when the server starts, "
+            "before any ivy-tools call asks for it. On by default. Off, the first ivy-tools "
+            "call that needs the model starts its build, and waits for it or is asked to "
+            "retry; the status bar reads model:off. The variable IVY_LSP_PREWARM_MODEL=0 also "
+            "turns it off; while this option is off, the variable cannot turn it on. A change "
+            "applies at the next server start."
+        )
+
+    def test_graph_pre_warm_is_on_by_default_and_names_the_one_server_it_acts_on(
+        self, plugin_root
+    ):
+        """Only the MCP server pre-warms a requirement graph; the language server's sidecar
+        reads the model flag alone, so the description says the option acts on one server.
+        """
+        data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
+        option = data["userConfig"]["enable_prewarm_graph"]
+        assert option["title"] == "Pre-warm the Requirement Graph"
+        assert option["type"] == "boolean"
+        assert option["default"] is True
+        assert option["sensitive"] is False
+        assert option["description"] == (
+            "Build the ivy-tools MCP server's requirement graph in the background when it "
+            "starts. On by default. Off, the first ivy-tools call that needs the graph starts "
+            "its build, and waits for it or is asked to retry. Only the MCP server pre-warms a "
+            "graph; the language server has none. The variable IVY_LSP_PREWARM_GRAPH=0 also "
+            "turns it off; while this option is off, the variable cannot turn it on. A change "
             "applies at the next server start."
         )
 
@@ -275,7 +319,7 @@ class TestHooksJson:
         "PreToolUse", "PostToolUse", "PostToolUseFailure",
         "SessionStart", "SessionEnd",
         "Stop", "SubagentStart", "SubagentStop",
-        "PreCompact", "UserPromptSubmit",
+        "PreCompact", "UserPromptSubmit", "UserPromptExpansion",
         "Notification", "PermissionRequest",
     }
 
@@ -402,6 +446,23 @@ class TestMcpJson:
                     f"MCP start script not found: {script_path}"
                 )
 
+    def test_no_server_block_declares_claude_session_id(self, plugin_root):
+        """An ``env`` entry replaces the variable the server would inherit.
+
+        Claude Code hands an MCP server its id as ``CLAUDE_CODE_SESSION_ID``, and
+        the session-id resolver skips an empty value, so a ``CLAUDE_SESSION_ID``
+        entry here does nothing but hide the value the user's shell exports.
+        """
+        data = json.loads((plugin_root / ".mcp.json").read_text())
+        declaring = [
+            name
+            for name, server in data["mcpServers"].items()
+            if "CLAUDE_SESSION_ID" in server.get("env", {})
+        ]
+        assert (
+            declaring == []
+        ), f"server blocks declaring CLAUDE_SESSION_ID in .mcp.json: {declaring}"
+
 
 # ===================================================================
 # .lsp.json (unified plugin)
@@ -439,3 +500,15 @@ class TestLspJson:
         ivy_config = data["ivy"]
         assert "command" in ivy_config, ".lsp.json ivy entry missing 'command'"
         assert "args" in ivy_config, ".lsp.json ivy entry missing 'args'"
+
+    def test_the_ivy_server_declares_no_workspace_hint(self, ivy_lsp_root):
+        """The launcher exports ``IVY_WORKSPACE_ROOT`` on every launch, and the
+        engine's workspace detection reads that before the hint, so a hint
+        declared here is never read.
+        """
+        data = json.loads((ivy_lsp_root / ".lsp.json").read_text())
+        env = data["ivy"].get("env", {})
+        assert "IVY_LSP_WORKSPACE_HINT" not in env, (
+            f".lsp.json ivy env declares IVY_LSP_WORKSPACE_HINT: "
+            f"{env['IVY_LSP_WORKSPACE_HINT']!r}"
+        )

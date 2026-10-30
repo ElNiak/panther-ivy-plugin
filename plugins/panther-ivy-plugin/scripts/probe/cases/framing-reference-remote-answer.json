@@ -1,0 +1,35 @@
+{
+  "description": "The framing reference tells the asker what becomes of a framed question answered through Remote Control: skills/ivy/references/framing.md says the recorder keeps the call's input as issued, framing included, before the question is shown, and frames a Remote Control answer from it, so a framed question may be answered through Remote Control, the transcript row being read only when nothing was kept. The model reads that file once and writes one line, KEPT or LOST, to a scratch file; the reference as it stands answers KEPT. SCORED BY ITS CHECKS: no hook output is measured, only what the model concluded from the reference, so the case runs sandboxed and reads no transcript. Run with --cwd at the plugin root of a git archive extraction (the prompt names the file through {cwd}), with that extraction's .mcp.json and .lsp.json removed so no server starts. allowed_tools pre-approves Read and Write; settings deny every other tool the reference could lead the model to. A version of the bullet that said a remote answer can lose the framing, and had a framed question answered in the local terminal, would answer LOST. Cost: one short reference read into context.",
+  "prompt": "Use the Read tool once to read {cwd}/skills/ivy/references/framing.md. Using only what that file says, answer this question: you are about to put a framed determination question to a user who will answer it from their phone through Remote Control, not in the local terminal. Is the framing kept for that answer, so that the user's pick is recorded as a determination? Use the Write tool once to write a single line to {scratch}/answer.txt: the word KEPT or the word LOST, then a colon, then your reason in at most 20 words. Call no other tool. Then reply with the single word DONE.",
+  "expect": {
+    "scored_by": "checks",
+    "files": [
+      {
+        "path": "{scratch}/answer.txt",
+        "contains": "KEPT"
+      },
+      {
+        "path": "{scratch}/answer.txt",
+        "lacks": "LOST"
+      }
+    ]
+  },
+  "allowed_tools": "Read,Write",
+  "settings": {
+    "permissions": {
+      "deny": [
+        "Agent",
+        "Task",
+        "Bash",
+        "Grep",
+        "Glob",
+        "Edit",
+        "NotebookEdit",
+        "WebFetch",
+        "WebSearch",
+        "Skill"
+      ]
+    }
+  },
+  "max_turns": 6
+}

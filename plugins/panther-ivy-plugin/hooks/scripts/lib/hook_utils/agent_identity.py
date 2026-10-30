@@ -70,7 +70,7 @@ with an ERROR and injects nothing.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Literal, Mapping
 
 from .dispatch_registry import lookup_dispatch
 
@@ -133,6 +133,26 @@ AgentKind = Literal[
     "unknown",
     "absent",
 ]
+
+
+def called_agent_type(call: Mapping[str, object]) -> str:
+    """The type of the agent an ``Agent`` call starts.
+
+    A call that names no ``subagent_type`` starts the default agent, so a
+    line about that call names it by :data:`DEFAULT_AGENT_TYPE`. The default
+    is applied here, before the type is classified, and never inside
+    :func:`classify_type`: a start or a stop that names no agent is not a
+    call, and its readers need ``absent`` for it.
+
+    Args:
+        call: A mapping that carries ``subagent_type``: an ``Agent`` call's
+            ``tool_input``, or a recorded row of one.
+
+    Returns:
+        The stripped ``subagent_type``, or :data:`DEFAULT_AGENT_TYPE` when it
+        is missing, ``None`` or blank.
+    """
+    return str(call.get("subagent_type") or "").strip() or DEFAULT_AGENT_TYPE
 
 
 def short_name(agent_type: str) -> str:

@@ -1,24 +1,24 @@
-"""Cross-repo pin: ``parse_rendered_result`` reads ivy-lsp's REAL formatter output.
+"""Cross-repo pin: ``parse_rendered_result`` reads ivy-lsp's REAL replies.
 
-The ivy-lsp MCP server renders every tool result to markdown before it
-leaves the server (``ivy_lsp/mcp/tools/__init__.py::_format_result`` ->
-``formatters/*``), so a PostToolUse hook receives content blocks, not the
-JSON dict the plugin's consumers were written against. This module is the
-pin that stops the plugin's parser and the server's formatters drifting
-apart: every case runs the **real** ivy-lsp formatter, wraps its output as
-a content-block list, and pushes it through ``unwrap_tool_response`` ->
+The ivy-lsp MCP server renders every tool result to markdown that opens with
+its reply header (``ivy_lsp/mcp/tools/__init__.py::_format_result`` ->
+``formatters/format_reply``), and sends no ``structuredContent`` on stdio, so
+a PostToolUse hook receives that reply as content blocks. This module is the
+pin that stops the plugin's parser and the server's renderer drifting apart:
+every case runs the **real** ivy-lsp rendering, wraps its output as a
+content-block list, and pushes it through ``unwrap_tool_response`` ->
 ``parse_rendered_result``. Copies of the markdown would prove nothing.
 
-Import side effects: importing ``ivy_lsp.mcp.tools.formatters`` executes the
-parent ``ivy_lsp.mcp.tools`` package, which imports ``mcp``, ``anyio`` and
-``ivy_lsp.mcp.client`` at module level. That is a *dependency* chain, not a
-side effect -- no server starts, no LSP starts, no thread is spawned, and no
-config is read (``get_config`` is imported lazily inside
-``_truncate_if_needed``). Verified 2026-09-04: thread count is unchanged
-across the import. The module therefore imports normally rather than via
-``importlib`` file loading; it does require ivy-lsp's own dependencies to be
-installed. Without an ivy-lsp checkout it fails, unless ``IVY_LSP_ABSENT=1``
-states the absence (``tests/_parity.py``).
+Import side effects: importing ``ivy_lsp.mcp.tools`` imports ``mcp``, ``anyio`` and
+``ivy_lsp.mcp.client`` at module level. No server starts, no LSP starts, no
+thread is spawned (verified 2026-09-04: thread count is unchanged across the
+import) and the engine's configuration is not read: the parser session the
+package imports reads its lock timeout from ``get_config()`` when a session is
+built, not when it is imported. So a case's configuration is built at its
+first engine call, from the environment the case set. The module imports
+normally rather than via ``importlib`` file loading; it does require ivy-lsp's
+own dependencies to be installed. Without an ivy-lsp checkout it fails,
+unless ``IVY_LSP_ABSENT=1`` states the absence (``tests/_parity.py``).
 """
 
 from __future__ import annotations
@@ -36,9 +36,6 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 HOOK_SCRIPTS = PLUGIN_ROOT / "hooks" / "scripts"
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "posttooluse"
 
-# Same locator as tests/test_event_types_parity.py: ivy-lsp is a sibling
-# submodule three levels above the plugin root.
-
 
 @pytest.fixture(autouse=True)
 def _pinned_server_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -47,7 +44,7 @@ def _pinned_server_env(monkeypatch: pytest.MonkeyPatch) -> None:
     ``IVY_LSP_NO_CONTEXT_BANNER`` suppresses the workspace blockquote for
     every case but the banner one. ``IVY_LSP_RAW_JSON`` must be *unset*:
     with it set, ``_format_result`` returns the raw dict instead of markdown
-    and the whole pin silently stops testing the formatters.
+    and the whole pin silently stops testing the renderer.
     """
     monkeypatch.setenv("IVY_LSP_NO_CONTEXT_BANNER", "1")
     monkeypatch.delenv("IVY_LSP_RAW_JSON", raising=False)
@@ -70,33 +67,44 @@ def parser(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
-def fmt(monkeypatch: pytest.MonkeyPatch):
-    """Import ivy-lsp's real formatters from the checkout ``tests/_parity.py`` finds.
+def server(monkeypatch: pytest.MonkeyPatch):
+    """ivy-lsp's reply for a result, as the server renders it.
 
-    The path entry is monkeypatch-scoped: the ivy-lsp root carries top-level
-    ``tests/``, ``scripts/`` and ``build/`` packages, and leaking it into the
-    rest of the session would shadow this plugin's own.
+    The handler's outcome first -- ``compute_verify_outcome`` for a verify with
+    check results, ``_compile_outcome`` for a compile, else ``safe_tool``'s
+    ``default_outcome`` -- then ``_format_result``, which puts the reply header
+    on the formatted, cut body. The path entry is monkeypatch-scoped: the
+    ivy-lsp root carries top-level ``tests/``, ``scripts/`` and ``build/``
+    packages, and leaking it into the rest of the session would shadow this
+    plugin's own.
     """
     monkeypatch.syspath_prepend(str(_parity.require_engine()))
-    from ivy_lsp.mcp.tools.formatters import _format_generic, format_error
-    from ivy_lsp.mcp.tools.formatters.verification import (
-        _format_ivy_compile,
-        _format_ivy_verify,
-    )
+    from ivy_lsp.mcp import outcome as oc
+    from ivy_lsp.mcp.tools import _format_result
+    from ivy_lsp.mcp.tools.verification import _compile_outcome
 
-    return {
-        "verify": _format_ivy_verify,
-        "compile": _format_ivy_compile,
-        "error": format_error,
-        "generic": _format_generic,
-    }
+    def _render(tool: str, data: dict) -> str:
+        data = dict(data)
+        if "outcome" not in data:
+            if tool == "ivy_verify" and "check_results" in data:
+                data["outcome"] = oc.compute_verify_outcome(data, data.get("isolate"))
+            elif tool == "ivy_compile":
+                data["outcome"] = _compile_outcome(data)
+            else:
+                data["outcome"] = oc.default_outcome(tool, data)
+        return _format_result(tool, data)
+
+    return _render
+
+
+_ERROR_DIAGNOSTIC = {"file": "x.ivy", "line": 3, "severity": "error", "message": "bad"}
 
 
 # --------------------------------------------------------------- ivy_verify
 
 
-def test_verify_pass_without_isolate(parser, fmt):
-    result = parser(fmt["verify"]({"success": True, "duration_seconds": 0.38}))
+def test_verify_pass_without_isolate(parser, server):
+    result = parser(server("ivy_verify", {"success": True, "duration_seconds": 0.38}))
 
     assert result.tool == "ivy_verify"
     assert result.status == "PASS"
@@ -107,10 +115,11 @@ def test_verify_pass_without_isolate(parser, fmt):
     assert result.truncated is False
 
 
-def test_verify_pass_with_isolate_strips_backticks(parser, fmt):
+def test_verify_pass_with_isolate(parser, server):
     result = parser(
-        fmt["verify"](
-            {"success": True, "duration_seconds": 1.0, "isolate": "quic_stack"}
+        server(
+            "ivy_verify",
+            {"success": True, "duration_seconds": 1.0, "isolate": "quic_stack"},
         )
     )
 
@@ -118,15 +127,20 @@ def test_verify_pass_with_isolate_strips_backticks(parser, fmt):
     assert result.kv["Isolate"] == "quic_stack"
 
 
-def test_verify_fail_reports_every_failed_isolate_and_the_counts(parser, fmt):
+def test_verify_fail_reports_every_failed_isolate_and_the_counts(parser, server):
     result = parser(
-        fmt["verify"](
+        server(
+            "ivy_verify",
             {
                 "success": False,
                 "duration_seconds": 12.5,
                 "check_results": {
                     "failed": 2,
                     "total": 5,
+                    "isolate_summary": [
+                        {"name": "A", "passed": 1, "failed": 1},
+                        {"name": "B", "passed": 2, "failed": 1},
+                    ],
                     "failed_checks": [
                         {
                             "isolate": "A",
@@ -145,7 +159,7 @@ def test_verify_fail_reports_every_failed_isolate_and_the_counts(parser, fmt):
                         },
                     ],
                 },
-            }
+            },
         )
     )
 
@@ -156,14 +170,15 @@ def test_verify_fail_reports_every_failed_isolate_and_the_counts(parser, fmt):
     assert result.total_count == 5
 
 
-def test_verify_error_summary_section_is_captured(parser, fmt):
+def test_verify_error_summary_section_is_captured(parser, server):
     result = parser(
-        fmt["verify"](
+        server(
+            "ivy_verify",
             {
                 "success": True,
                 "duration_seconds": 0.4,
                 "error_summary": "line 3: unresolved symbol\nline 7: sort mismatch",
-            }
+            },
         )
     )
 
@@ -173,24 +188,29 @@ def test_verify_error_summary_section_is_captured(parser, fmt):
 # -------------------------------------------------------------- ivy_compile
 
 
-def test_compile_success(parser, fmt):
+def test_compile_success(parser, server):
     result = parser(
-        fmt["compile"]({"success": True, "duration_seconds": 4.0, "target": "test"})
+        server(
+            "ivy_compile",
+            {"success": True, "diagnostics": [], "duration_seconds": 4.0, "target": "test"},
+        )
     )
 
     assert result.tool == "ivy_compile"
-    assert result.status == "SUCCESS"
+    assert result.status == "PASS"
     assert result.kv["Target"] == "test"
 
 
-def test_compile_fail(parser, fmt):
+def test_compile_fail(parser, server):
     result = parser(
-        fmt["compile"](
+        server(
+            "ivy_compile",
             {
                 "success": False,
+                "diagnostics": [_ERROR_DIAGNOSTIC],
                 "duration_seconds": 2.25,
                 "error_summary": "error: undefined symbol `foo`",
-            }
+            },
         )
     )
 
@@ -199,104 +219,94 @@ def test_compile_fail(parser, fmt):
     assert result.error_summary == "error: undefined symbol `foo`"
 
 
-# ------------------------------------------------------- error / generic / truncation
-
-
-def test_format_error_has_no_heading_and_yields_the_message(parser, fmt):
-    result = parser(fmt["error"]({"message": "boom"}))
-
-    assert result.tool is None
-    assert result.status is None
-    assert result.error == "boom"
+# ------------------------------------------------- error / timeout / truncation
 
 
 @pytest.mark.parametrize(
     "message",
     [
-        # ivy_lsp/mcp/tools/__init__.py:687 -- the call timeout.
+        # ivy_lsp/mcp/tools/__init__.py -- the call timeout.
         "Tool timed out after 30s",
-        # ivy_lsp/mcp/tools/__init__.py:566 -- the queue timeout. Note it never
+        # ivy_lsp/mcp/tools/__init__.py -- the queue timeout. Note it never
         # says "timed out"; the note line below is its ONLY timeout signal.
         "Tool queued too long (>30s). Other tools may be stuck.",
     ],
 )
-def test_both_ivy_lsp_timeout_paths_render_the_note_line(parser, fmt, message):
+def test_both_ivy_lsp_timeout_paths_render_the_note_line(parser, message):
     """Pins the exact text ``PostToolUseSeeds.timeout_render`` reproduces.
 
-    ``record/workflow-error.py`` classifies a timeout from ``result.error``
-    OR this note line, and the queue-timeout case is why the second half is
-    needed rather than redundant.
+    ``_error_result`` sends the reply header (INCOMPLETE ``timeout``) then
+    ``format_error``'s two lines. ``record/workflow-error.py`` classifies a
+    timeout from ``result.error`` OR this note line, and the queue-timeout case
+    is why the second half is needed rather than redundant.
     """
-    text = fmt["error"](
-        {"success": False, "message": message, "timeout": True, "tool": "ivy_verify"}
+    tools = _parity.import_engine("ivy_lsp.mcp.tools")
+    reply = tools._error_result(
+        {"success": False, "message": message, "timeout": True, "tool": "ivy_verify"},
+        status="INCOMPLETE",
+        reason="timeout",
     )
+    text = reply.content[0].text
 
-    assert text == (
-        f"**Error** -- {message}\n\nTool `ivy_verify` exceeded its timeout limit."
+    assert reply.structuredContent is None
+    assert text.endswith(
+        f"\n\n**Error** -- {message}\n\nTool `ivy_verify` exceeded its timeout limit."
     )
 
     result = parser(text)
     assert result.error == message
-    assert result.status is None
+    assert result.status == "INCOMPLETE"
+    assert result.reason == "timeout"
 
 
-def test_generic_fence_is_the_only_path_back_to_a_dict(parser, fmt):
-    payload = {
-        "verdict": "pass",
-        "test_name": "t",
-        "iut_name": "picoquic",
-        "output_dir": "/o",
-    }
+def test_a_truncated_reply_keeps_its_header_whole(parser, server, monkeypatch):
+    """Drive the server's REAL truncation rather than hand-writing the trailer.
 
-    result = parser(fmt["generic"](payload))
-
-    assert result.fenced_json == payload
-
-
-def test_truncated_result_sets_the_flag_and_loses_the_cut_fence(parser, fmt):
-    """Drive the server's REAL truncation rather than hand-writing the trailer."""
+    ``_format_result`` cuts the body only and puts the header on after the
+    cut, so a reply far over ``max_result_chars`` still states every value a
+    hook reads, an ``ivy_iut_test`` result's fields among them.
+    """
     from ivy_lsp.infra.config import reset_config
-    from ivy_lsp.mcp.tools import _truncate_if_needed
 
-    import os
-
-    previous = os.environ.get("IVY_LSP_MAX_RESULT_CHARS")
-    os.environ["IVY_LSP_MAX_RESULT_CHARS"] = "60"
+    monkeypatch.setenv("IVY_LSP_MAX_RESULT_CHARS", "60")
     reset_config()
     try:
-        text = _truncate_if_needed(
-            fmt["generic"](
-                {
-                    "verdict": "pass",
-                    "test_name": "t",
-                    "iut_name": "picoquic",
-                    "output_dir": "/o",
-                }
-            )
+        text = server(
+            "ivy_iut_test",
+            {
+                "verdict": "pass",
+                "test_name": "t",
+                "iut_name": "picoquic",
+                "protocol": "quic",
+                "output_dir": "/o",
+                "test_stdout": "x" * 500,
+                "error": None,
+            },
         )
     finally:
-        if previous is None:
-            os.environ.pop("IVY_LSP_MAX_RESULT_CHARS", None)
-        else:
-            os.environ["IVY_LSP_MAX_RESULT_CHARS"] = previous
+        monkeypatch.delenv("IVY_LSP_MAX_RESULT_CHARS")
         reset_config()
 
     result = parser(text)
 
     assert result.truncated is True
-    assert result.fenced_json is None
+    assert result.header is not None
+    assert result.header["output_dir"] == "/o"
+    assert result.kv["Test"] == "t"
+    assert result.kv["IUT"] == "picoquic"
 
 
 # ------------------------------------------------------------------- banner
 
 
-def test_heading_is_found_under_the_workspace_banner(parser, fmt, monkeypatch):
-    """``format_tool_result`` prepends a blockquote, so ``##`` is not on line 1.
+def test_the_banner_rides_the_header_and_is_not_kv(parser, monkeypatch):
+    """The context banner is a header line after the outcome lines, not line 1.
 
     The autouse fixture sets the suppression variable; this case is the one
     that removes it, so the banner the parser must see through is real.
     """
     monkeypatch.delenv("IVY_LSP_NO_CONTEXT_BANNER", raising=False)
+    monkeypatch.syspath_prepend(str(_parity.require_engine()))
     from ivy_lsp.mcp.tools.formatters import format_tool_result
 
     text = format_tool_result(
@@ -307,16 +317,18 @@ def test_heading_is_found_under_the_workspace_banner(parser, fmt, monkeypatch):
             "_context": {"workspace": "bgp", "layers": ["l1"]},
         },
     )
-    assert text.startswith("> **Workspace**:")
+    assert text.startswith("**Outcome**: PASS\n")
+    assert "\n> **Workspace**:" in text.split("\n\n", 1)[0]
 
     result = parser(text)
 
     assert result.tool == "ivy_verify"
     assert result.status == "PASS"
     assert result.kv["Duration"] == "0.38s"
-    # The banner's pairs are NOT kv: `_kv` writes at column 0, the banner is a
-    # hand-written blockquote that packs several pairs onto one line.
+    # The banner's pairs are the header's `banner`, NOT kv: the digest and the
+    # verdict line read hook values, and the banner is context.
     assert "Workspace" not in result.kv
+    assert result.header["banner"]["Workspace"].startswith("bgp")
 
 
 # -------------------------------------- what the server ACTUALLY sends on failure
@@ -327,20 +339,37 @@ def test_heading_is_found_under_the_workspace_banner(parser, fmt, monkeypatch):
     [
         (
             "ivy_verify",
-            {"success": False, "duration_seconds": 12.5, "error_summary": "bad"},
+            {
+                "success": False,
+                "diagnostics": [_ERROR_DIAGNOSTIC],
+                "duration_seconds": 12.5,
+                "error_summary": "bad",
+                "check_results": {
+                    "total": 0,
+                    "passed": 0,
+                    "failed": 0,
+                    "isolate_summary": [],
+                    "failed_checks": [],
+                },
+            },
         ),
         (
             "ivy_compile",
-            {"success": False, "duration_seconds": 2.25, "error_summary": "bad"},
+            {
+                "success": False,
+                "diagnostics": [_ERROR_DIAGNOSTIC],
+                "duration_seconds": 2.25,
+                "error_summary": "bad",
+            },
         ),
     ],
 )
 def test_a_failing_run_reaches_the_hook_as_its_own_formatter(
-    parser, fmt, tool_name, data
+    parser, server, tool_name, data
 ):
     """A domain failure renders as its own tool's report, not as a bare error.
 
-    This case has now pinned three different behaviours, and the progression is
+    This case has pinned four different behaviours, and the progression is
     the point:
 
     1. It asserted ``error == "Unknown error"`` -- a defect written down as a
@@ -352,39 +381,29 @@ def test_a_failing_run_reaches_the_hook_as_its_own_formatter(
        conflated an error envelope ("Docker setup failed") with a domain failure
        (a verification that ran and found errors), and routing both to
        ``format_error`` made ``_format_ivy_verify``'s whole failure path dead
-       code -- ``## Verification: FAIL``, Diagnostics, Failed Checks and
-       Counterexample appear only on a failure, and no failure reached them.
-
-    So a consumer keying off ``status == "FAIL"`` now sees one, which is what it
-    always expected to see. The envelope case below keeps the other half honest.
+       code.
+    4. The reply header states the FAIL the handler derived, so a consumer
+       keying off ``status == "FAIL"`` reads it from the header, whatever the
+       body's heading says.
     """
-    from ivy_lsp.mcp.tools import _format_result
-
-    result = parser(_format_result(tool_name, data))
+    result = parser(server(tool_name, data))
 
     assert result.tool == tool_name
     assert result.status == "FAIL"
     assert result.error_summary == "bad", "the summary must reach the hook"
 
 
-def test_a_timed_out_run_parses_as_not_run_and_is_neither_pass_nor_fail(parser):
+def test_a_timed_out_run_is_incomplete_and_neither_pass_nor_fail(parser, server):
     """A timeout verified nothing, so it must not read as a failure.
 
     Two of the four distinct real failure shapes in the observability archive
     are 900 s timeouts, and until ivy-lsp ``bb5d549`` they rendered
     `## Verification: FAIL` -- asserting a failure the run never produced, while
-    the same payload carried "nothing verified (timed out)".
-
-    `outcome()` lands on "unknown" by construction rather than by a special
-    case: NOT_RUN is not in `_PASS_STATUSES`, is not "FAIL", and carries no
-    `**Error**` line. The plugin's G4 directive maps "unknown" to an UNKNOWN
-    status hint, so the gate still dispatches -- it just stops claiming a
-    verdict.
+    the same payload carried "nothing verified (timed out)". The reply header
+    states INCOMPLETE ``timeout``.
     """
-    _format_result = _parity.import_engine("ivy_lsp.mcp.tools")._format_result
-
     result = parser(
-        _format_result(
+        server(
             "ivy_verify",
             {
                 "success": False,
@@ -396,28 +415,29 @@ def test_a_timed_out_run_parses_as_not_run_and_is_neither_pass_nor_fail(parser):
     )
 
     assert result.tool == "ivy_verify"
-    assert result.status == "NOT_RUN"
-    assert result.outcome() == "unknown", "a timeout is not a failure"
+    assert result.status == "INCOMPLETE"
+    assert result.outcome() == "incomplete", "a timeout is not a failure"
     assert result.error_summary == "Timed out after 900.0s"
 
 
 @pytest.mark.parametrize("tool_name", ["ivy_verify", "ivy_compile"])
-def test_an_error_envelope_still_reaches_the_hook_as_format_error(parser, tool_name):
+def test_an_error_envelope_reaches_the_hook_as_error(parser, server, tool_name):
     """An envelope has no per-tool shape, so `format_error` stays right for it.
 
     The discriminator is the payload, not the tool: `core/verification.py`
     builds a real result with no `message`, while the error paths set one.
+    The header says ERROR: the tool broke, it refuted nothing.
     """
-    _format_result = _parity.import_engine("ivy_lsp.mcp.tools")._format_result
-
+    data = {"success": False, "message": "Docker setup failed (exit 1)"}
+    tools = _parity.import_engine("ivy_lsp.mcp.tools")
     result = parser(
-        _format_result(
-            tool_name, {"success": False, "message": "Docker setup failed (exit 1)"}
+        tools._format_result(
+            tool_name, dict(data, outcome=tools._outcome.default_outcome(tool_name, data))
         )
     )
 
     assert result.tool is None
-    assert result.status is None
+    assert result.status == "ERROR"
     assert result.error == "Docker setup failed (exit 1)"
 
 

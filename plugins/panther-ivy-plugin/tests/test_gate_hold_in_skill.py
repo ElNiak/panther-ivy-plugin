@@ -89,6 +89,32 @@ def test_the_hold_asks_the_user_and_dispatches_nothing():
     )
 
 
+def test_the_read_computes_the_gates_whose_gap_tickets_stand_through_the_library():
+    from lib.workflow_state import owed_gates
+
+    assert "`gap_blocked_gates(<the home's directory>)`" in _flat(PHASE_14)
+    assert callable(owed_gates.gap_blocked_gates)
+
+
+def test_the_hold_says_gap_tickets_outlast_the_answer_and_how_each_clears():
+    hold = _flat(THE_HOLD)
+    assert "**An UNSOUND vote's GAP tickets outlast the answer.**" in hold
+    assert "the gate does not run again while any of its tickets is open and not deferred" in hold
+    assert '`act="claim"`, then `act="close"` with `"word": "done"`' in hold
+    assert 'write `act="defer"` with `"by": "user"`' in hold
+    assert "Only the user defers" in hold
+
+
+def test_the_gate_verdicts_rule_says_the_tickets_refuse_the_next_fan_out():
+    rule = _flat((PLUGIN_ROOT / ".claude" / "rules" / "gate-verdicts.md").read_text())
+    assert (
+        "An UNSOUND vote of G1 to G5 also opens one GAP work ticket per cited finding, and those "
+        "outlast the answer" in rule
+    )
+    assert "the gate's next fan-out is refused" in rule
+    assert "only the user defers" in rule
+
+
 def test_the_answer_row_the_skill_shows_releases_the_hold_in_the_library():
     (block,) = re.findall(r"```\n(ivy_workflow_state\(.*?)\n```", THE_HOLD, re.S)
     state = json.loads(re.search(r"state='(\{.*\})'", block).group(1))

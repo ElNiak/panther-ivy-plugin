@@ -552,10 +552,7 @@ class TestObsPreToolUseSummarization:
                 "tool_use_id": "tu_sum",
                 "tool_input": tool_input,
             },
-            env_extra={
-                "IVY_OBSERVABILITY_DIR": str(tmp_path),
-                "IVY_OBSERVABILITY_ALL_TOOLS": "1",
-            },
+            env_extra={"IVY_OBSERVABILITY_DIR": str(tmp_path)},
             event_type="PreToolUse",
         )
         assert result.returncode == 0
@@ -625,10 +622,7 @@ class TestObsPreToolUseActorIdentity:
     """
 
     def _run(self, tmp_path, payload, env_extra=None):
-        env = {
-            "IVY_OBSERVABILITY_DIR": str(tmp_path),
-            "IVY_OBSERVABILITY_ALL_TOOLS": "1",
-        }
+        env = {"IVY_OBSERVABILITY_DIR": str(tmp_path)}
         env.update(env_extra or {})
         result = _run_python_hook(
             _OBSERVE_SCRIPT, payload, env_extra=env, event_type="PreToolUse"

@@ -31,7 +31,6 @@ def _idle_state(protocol: str = "bgp") -> dict:
         "rfc_sections_covered": [],
         "open_counterexamples": [],
         "last_iut_run": None,
-        "deferred_layers": [],
     }
 
 
@@ -47,7 +46,6 @@ def test_schema_keys_locked():
             "rfc_sections_covered",
             "open_counterexamples",
             "last_iut_run",
-            "deferred_layers",
         }
     )
 
@@ -81,9 +79,23 @@ def test_load_rejects_empty_phase(tmp_path):
         "journal_pointer: '.panther-ivy/workflow-journal.yaml#null'\n"
         "last_verify:\n  status: NOT_RUN\n  timestamp: null\n  isolate: null\n"
         "rfc_sections_covered: []\nopen_counterexamples: []\n"
-        "last_iut_run: null\ndeferred_layers: []\n---\n"
+        "last_iut_run: null\n---\n"
     )
     with pytest.raises(ProjectMdSchemaError, match="phase must be a non-empty string"):
+        load_project_md(target)
+
+
+def test_load_rejects_a_deferred_layers_key(tmp_path):
+    """A deferred layer is a work ticket marked deferred, so PROJECT.md has no list of them.
+
+    A file rendered before the key went still carries it and is refused until
+    the renderer writes it again.
+    """
+    target = tmp_path / "PROJECT.md"
+    write_project_md(target, _idle_state())
+    head, fence, tail = target.read_text().rpartition("---\n")
+    target.write_text(f"{head}deferred_layers: []\n{fence}{tail}")
+    with pytest.raises(ProjectMdSchemaError, match="unknown keys: \\['deferred_layers'\\]"):
         load_project_md(target)
 
 

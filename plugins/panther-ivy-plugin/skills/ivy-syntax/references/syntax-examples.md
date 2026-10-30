@@ -126,16 +126,16 @@ attribute frame.rst_stream.handle.weight = "0.02"  # Rarely generate resets
 
 ---
 
-## RFC Bracket-Tag Annotations
+## RFC Tag Annotations
 
-### Bracket Tag Syntax
+### RFC Tag Syntax
 
-Every `require`, `ensure`, `assume`, or `assert` statement should include a bracket tag comment:
+A `require`, `ensure`, `assume`, or `assert` statement that checks a requirement carries that requirement's RFC tag as a comment; one that only relates to a requirement carries none:
 
 ```ivy
-require conn_state = open;                  # [rfc9000:4.1]
-require pkt.size <= max_packet_size;        # [rfc9000:14.1, rfc9000:8.1]
-ensure stream_data_delivered;               # [rfc9000:2.2]
+require ~sent_pkt(scid,pkt.ptype,pkt.seq_num);  # [rfc9000:12.3:no_packet_number_reuse]
+require stream_id_allowed(dcid,f.id,e);  # [rfc9000:19.11:no_open_beyond_limit, rfc9000:4.6:stream_limit]
+require e ~= quic_packet_type.zero_rtt;  # [rfc9000:19.6:crypto_not_in_0rtt]
 ```
 
 ### Tag ID Convention
@@ -143,14 +143,15 @@ ensure stream_data_delivered;               # [rfc9000:2.2]
 | Component | Format | Example |
 |---|---|---|
 | RFC number | `rfc` + number (no space) | `rfc9000` |
-| Section | colon + section number | `:4.1` |
+| Section | colon + section number, or appendix id (one capital letter, then optional `.number` groups) | `:4.1`, `:A`, `:A.1` |
 | Sub-section | dot-separated | `:4.1.2` |
-| Full tag | `rfc{N}:{S}` | `rfc9000:4.1` |
+| Name | colon + lowercase snake_case name | `:no_send_beyond_limits` |
+| Full tag | `rfc{N}:{S}:{name}` | `rfc9000:4.1:no_send_beyond_limits` |
 
 ### Annotation Workflow
 
 1. **Identify requirements**: Consult RFC text and `*_requirements.yaml` manifest
-2. **Write assertions with tags**: Tag each require/ensure/assert
+2. **Write assertions with RFC tags**: tag each assertion that checks a requirement with that requirement's RFC tag; one that only relates to a requirement carries none
 3. **Check coverage**: Use `ivy_coverage` (mode="stats") MCP tool
 4. **Review diagnostics**: Use `ivy_diagnostics` MCP tool
 
@@ -161,17 +162,19 @@ Create `{rfc}_requirements.yaml` files for full traceability:
 ```yaml
 rfc: "rfc9000"
 requirements:
-  rfc9000:4.1:
-    text: "A sender MUST NOT send data on a stream beyond the current limit"
+  rfc9000:4.1:no_send_beyond_limits:
+    text: "Senders MUST NOT send data in excess of either limit."
     section: "4.1"
-    level: MUST
-    layer: stream
+    level: MUST NOT
+    layer: flow-control
     testable: true
 ```
 
+An entry's `level:` takes one of six values: MUST, MUST NOT, SHOULD, SHOULD NOT, MAY or NONE. NONE marks an entry whose RFC sentence carries no BCP 14 keyword; such an entry is admitted only when the sentence states exactly what the tagged require checks.
+
 ### Best Practices
 
-1. **Tag every assertion** -- even trivial ones, for complete traceability
+1. **Tag the assertions that check a requirement** -- an assertion that checks a requirement carries its RFC tag, one that only relates to a requirement carries none, and a trivial one (`require true`) credits nothing even when tagged
 2. **One requirement per tag** -- don't combine unrelated requirements
 3. **Use multi-tags sparingly** -- only when an assertion genuinely covers multiple requirements
 4. **Keep manifests updated** -- add new requirements as you discover them

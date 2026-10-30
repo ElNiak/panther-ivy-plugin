@@ -30,6 +30,11 @@ HOOK_SCRIPTS = PLUGIN_ROOT / "hooks" / "scripts"
 DETECT = HOOK_SCRIPTS / "workspace" / "detect.py"
 SESSION_ID = "card-index-line-test"
 
+if str(HOOK_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(HOOK_SCRIPTS))
+
+from lib.freshness import INDEX_FORMAT_VERSION  # noqa: E402
+
 #: Spends the walk's budget, then runs the hook as Claude Code would.
 _SPENT_BUDGET_WRAPPER = (
     "import runpy, sys\n"
@@ -40,12 +45,19 @@ _SPENT_BUDGET_WRAPPER = (
 )
 
 
-def _workspace(tmp_path: Path, *, noise: tuple[str, ...] = ()) -> None:
+def _workspace(
+    tmp_path: Path,
+    *,
+    noise: tuple[str, ...] = (),
+    stored_format: int = INDEX_FORMAT_VERSION,
+) -> None:
     """A PANTHER layout whose ``bgp`` group has a built index over one model.
 
     Args:
         tmp_path: The test's temp directory, used as the session cwd.
         noise: ``.ivy`` files to add under ``bgp/`` after the index is built.
+        stored_format: The format number the manifest records; the engine's by
+            default.
     """
     root = tmp_path / "panther" / "plugins" / "services" / "testers" / "panther_ivy"
     proto = root / "protocol-testing" / "bgp"
@@ -60,7 +72,7 @@ def _workspace(tmp_path: Path, *, noise: tuple[str, ...] = ()) -> None:
     (index / "manifest.json").write_text(
         json.dumps(
             {
-                "version": 2,
+                "version": stored_format,
                 "protocol": "bgp",
                 "files": {
                     "a.ivy": {
@@ -109,4 +121,16 @@ def test_a_walk_the_budget_cut_short_reads_undecided(tmp_path):
     assert (
         "Index: undecided -- the .ivy walk was cut short by its time budget, "
         "so files the index never saw cannot be counted."
+    ) in context, context
+
+
+def test_an_index_stored_in_another_format_reads_stale_and_says_why(tmp_path):
+    """The engine will not load it, so its untouched file still counts, and the line says why."""
+    old = INDEX_FORMAT_VERSION - 1
+    _workspace(tmp_path, stored_format=old)
+    context = _card(tmp_path, [str(DETECT)])
+    assert (
+        "Index: stale_major -- 1 of 1 files differ from the manifest "
+        f"(stored in index format {old}; the engine loads only format "
+        f"{INDEX_FORMAT_VERSION})."
     ) in context, context

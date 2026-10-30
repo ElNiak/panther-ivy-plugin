@@ -110,6 +110,7 @@ from lib.hook_utils.session import (  # noqa: E402
     workspace_hash,
 )
 from lib.plugin_option import option_env, parse_number  # noqa: E402
+from lib.plugin_snapshot import snapshot_identity  # noqa: E402
 from lib.side_state import newest_mtime, rotate_log, sessions_root  # noqa: E402
 from lib.workspace_root import load_ivyworkspace  # noqa: E402
 from lib.statusline_cache import (  # noqa: E402
@@ -1071,7 +1072,9 @@ def _index_session_dir(session_id: str, workspace_root: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _mcp_status(session_id: str | None) -> tuple[str, str]:
+def _mcp_status(
+    session_id: str | None, mcp: server_evidence.McpLogEvidence | None = None
+) -> tuple[str, str]:
     """Report this session's MCP server state for the workspace card, from server evidence.
 
     The log is read through ``server_evidence.mcp_log`` (hook-to-tool
@@ -1101,6 +1104,9 @@ def _mcp_status(session_id: str | None) -> tuple[str, str]:
     Args:
         session_id: The payload's session id (``payload_session_id``), never
             the ambient chain; None when the payload names none.
+        mcp: This session's MCP log evidence when the caller has read it
+            already (``main`` reads it once for this and the ``Engine:``
+            clause); None reads it here.
 
     Returns:
         ``(status, owner_note)``. ``status`` is ``"not started"``,
@@ -1114,7 +1120,8 @@ def _mcp_status(session_id: str | None) -> tuple[str, str]:
     """
     if session_id is None:
         return "not judged (the hook input names no session)", ""
-    mcp = server_evidence.mcp_log(session_id)
+    if mcp is None:
+        mcp = server_evidence.mcp_log(session_id)
     if not mcp.exists:
         if server_evidence.mcp_pid_start_time(session_id) is not None:
             return "starting", ""
@@ -1486,12 +1493,6 @@ def _workflow_state_card(
     return " ".join(parts)
 
 
-#: A session snapshot lives at ``<PANTHER root>/.plugin-snapshots/<sha>/``
-#: (``scripts/session-snapshot.py``, hook-review ticket 36).
-_SNAPSHOTS_DIRNAME = ".plugin-snapshots"
-_SNAPSHOT_MANIFEST = ".session-snapshot.json"
-
-
 def _plugin_line(plugin_root: Path, env: Mapping[str, str]) -> str:
     """Return the card's ``Plugin:`` line: which plugin bytes this session runs.
 
@@ -1516,11 +1517,8 @@ def _plugin_line(plugin_root: Path, env: Mapping[str, str]) -> str:
     Returns:
         One sentence, or ``""`` for an installed copy.
     """
-    if plugin_root.parent.name == _SNAPSHOTS_DIRNAME:
-        sha = plugin_root.name
-        manifest = plugin_root / _SNAPSHOT_MANIFEST
-        if manifest.is_file():
-            sha = str(json.loads(manifest.read_text("utf-8")).get("sha") or sha)
+    snapshot = snapshot_identity(plugin_root)
+    if snapshot.is_snapshot:
         count = env.get("IVY_PLUGIN_UNCOMMITTED", "").strip()
         if count.isdigit():
             running = (
@@ -1528,7 +1526,9 @@ def _plugin_line(plugin_root: Path, env: Mapping[str, str]) -> str:
             )
         else:
             running = "uncommitted plugin changes in the live tree: unknown"
-        return f"Plugin: snapshot {sha[:7]} ({running})."
+        if snapshot.sha is None:
+            return f"Plugin: snapshot (identity not read: {snapshot.problem}) ({running})."
+        return f"Plugin: snapshot {snapshot.sha[:7]} ({running})."
     is_checkout = (
         plugin_root.parent.name == "plugins"
         and (plugin_root.parent.parent / ".git").exists()
@@ -1542,6 +1542,41 @@ def _plugin_line(plugin_root: Path, env: Mapping[str, str]) -> str:
         reason = env.get("IVY_PLUGIN_SNAPSHOT_ERROR", "").strip() or "unknown"
         return f"Plugin: LIVE (snapshot failed: {reason})."
     return "Plugin: LIVE (not launched through the wrapper)."
+
+
+def _engine_line(session_id: str | None, mcp: server_evidence.McpLogEvidence) -> str:
+    """Return the card's ``Engine:`` clause: which engine code this session's MCP server runs.
+
+    Read from that server's own ``[ENGINE]`` start-up line in this session's
+    MCP log (``server_evidence.mcp_log``, owner-gated like every other read
+    of it), and worded by ``server_evidence.engine_phrase``. Never from the
+    hook's own ``IVY_ENGINE_*`` variables: those say what a launcher would
+    hand a server, not what this session's server was handed. The card is
+    usually built before the server has logged anything, so at a fresh start
+    the clause often says unknown; on a resume or after a compaction the log
+    is there.
+
+    Args:
+        session_id: The payload's session id, or None when it names none.
+        mcp: This session's MCP log evidence.
+
+    Returns:
+        One sentence starting ``Engine:``.
+    """
+    if session_id is None:
+        return "Engine: not judged (the hook input names no session)."
+    if not mcp.exists:
+        return (
+            "Engine: unknown (this session's MCP server had not logged its start "
+            "when this card was built)."
+        )
+    if mcp.owner == "dead":
+        return "Engine: unknown (this session's MCP log is a previous server's)."
+    if not mcp.readable:
+        return "Engine: unknown (this session's MCP log could not be read)."
+    if mcp.engine is None:
+        return "Engine: unknown (this session's MCP log carries no engine line)."
+    return f"Engine: {server_evidence.engine_phrase(mcp.engine)}."
 
 
 #: The plugin's output style, as a settings file names it.
@@ -1758,7 +1793,9 @@ def main() -> None:
     sweep = _sweep_session_residue(hook_input, detected_path)
     _index_session_dir(session_id, detected_path)
 
-    mcp_status_text, mcp_owner_note = _mcp_status(payload_sid)
+    # This session's MCP log, read once for the MCP status and the Engine: clause.
+    mcp_evidence = server_evidence.mcp_log(payload_sid)
+    mcp_status_text, mcp_owner_note = _mcp_status(payload_sid, mcp_evidence)
     model_info = ""
     if detected_type == "panther":
         proto = detected_path / "protocol-testing"
@@ -1801,6 +1838,21 @@ def main() -> None:
     if plugin_line:
         context += " " + plugin_line
 
+    # Guarded the same way: a bad engine phrase costs this clause, never the banner.
+    # Said for a detected PANTHER or standalone project, never the no-project fallback.
+    engine_line = ""
+    # The no-project card carries no MCP status either, so it names no server state.
+    if detected_type != "fallback":
+        try:
+            engine_line = _engine_line(payload_sid, mcp_evidence)
+        except Exception as exc:  # noqa: BLE001 - one bad read, one lost clause
+            push_warning(
+                f"[ivy-workspace] Engine: line lost: {type(exc).__name__}: {exc}"
+            )
+            engine_line = f"Engine: ({type(exc).__name__}: {exc})."
+    if engine_line:
+        context += " " + engine_line
+
     # Guarded the same way: an odd settings file costs this line, never the banner.
     try:
         style_line = _output_style_line(os.environ, Path.home(), cwd)
@@ -1822,6 +1874,8 @@ def main() -> None:
     )
     if plugin_line:
         status_line += " " + plugin_line
+    if engine_line:
+        status_line += " " + engine_line
     if style_line:
         status_line += " " + style_line
     cleanup = _cleanup_clause(sweep)

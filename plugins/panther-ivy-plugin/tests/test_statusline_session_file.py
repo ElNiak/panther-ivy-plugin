@@ -489,6 +489,43 @@ class TestClearPreviousLaunchSections:
         assert outcome.reason == "write failed: OSError"
         assert _read(_session_file(ws))["lsp"]["status"] == "ready"
 
+    def test_a_specialist_keeps_its_name_and_loses_its_running_list(self, ws: Path):
+        """No agent of the previous launch runs in this one.
+
+        The name is the specialist dispatched last in this session and stays; the running list
+        names agents of the launch that ended, so the reset empties it. The outcome names it
+        apart from the sections it removed.
+        """
+        running = {
+            "agent": "ivy-refiner-agent",
+            "running": [{"id": "a1", "agent": "ivy-refiner-agent"}],
+        }
+        assert sc.update_session_sections(
+            str(ws), SESSION, {"mcp": {"status": "up"}, "specialist": running}
+        ).written
+
+        outcome = sc.clear_previous_launch_sections(str(ws), SESSION)
+
+        assert outcome.written is True
+        assert list(outcome.previous) == ["mcp", "running specialists"]
+        assert outcome.previous["running specialists"] == running
+        assert _read(_session_file(ws))["specialist"] == {
+            "agent": "ivy-refiner-agent",
+            "running": [],
+        }
+
+    def test_a_specialist_with_nothing_running_is_left_alone(self, ws: Path):
+        stopped = {"agent": "ivy-meta-agent", "running": []}
+        assert sc.update_session_section(
+            str(ws), SESSION, "specialist", stopped
+        ).written
+
+        outcome = sc.clear_previous_launch_sections(str(ws), SESSION)
+
+        assert outcome.written is False
+        assert outcome.reason == NOTHING_TO_CLEAR
+        assert _read(_session_file(ws))["specialist"] == stopped
+
 
 class TestTheHookSideReader:
     """Statusline Repair ticket 62: a hook reads its own Session section before deciding to act.
@@ -500,14 +537,14 @@ class TestTheHookSideReader:
 
     def test_it_reads_this_sessions_section_whole(self, ws: Path):
         assert sc.update_session_section(
-            str(ws), SESSION, "mcp", {"status": "down", "last_error": "pid-check-failed"}
+            str(ws), SESSION, "mcp", {"status": "down", "last_error": "died"}
         ).written
 
         section = sc.read_session_section_from_hook(SESSION, "mcp")
 
         assert section == _read(_session_file(ws))["mcp"]
         assert section["status"] == "down"
-        assert section["last_error"] == "pid-check-failed"
+        assert section["last_error"] == "died"
         assert "last_checked_at" in section
 
     def test_another_sessions_section_is_not_this_ones(self, ws: Path):
@@ -556,6 +593,57 @@ class TestTheHookSideReader:
 
         assert sc.read_session_section_from_hook(SESSION, "mcp") is None
 
+    def test_a_failed_read_pushes_one_warning_naming_the_function_and_the_error(
+        self, ws: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The read still falls back to ``None``; the warning says why, word for word."""
+        import lib.hook_utils
+
+        warned: list[str] = []
+        monkeypatch.setattr(lib.hook_utils, "push_warning", warned.append)
+        path = _session_file(ws)
+        path.mkdir(parents=True)
+
+        assert sc.read_session_section_from_hook(SESSION, "mcp") is None
+
+        assert warned == [
+            "[ivy-statusline] read_session_section_from_hook: the mcp section was not read "
+            f"(IsADirectoryError: [Errno 21] Is a directory: '{path}'); treated as absent"
+        ]
+
+    def test_the_failed_read_warning_reaches_the_runs_emitted_line(
+        self, ws: Path, capsys: pytest.CaptureFixture[str]
+    ):
+        """Every caller emits after the read, so the warning rides that line."""
+        from lib.hook_utils import emit_hook_output
+
+        _session_file(ws).mkdir(parents=True)
+        sc.read_session_section_from_hook(SESSION, "mcp")
+        emit_hook_output(
+            "PostToolUse", system_message="[ivy-activity] the caller's line"
+        )
+
+        line = json.loads(capsys.readouterr().out)["systemMessage"]
+        assert "read_session_section_from_hook: the mcp section was not read" in line
+        assert "IsADirectoryError" in line
+        assert line.endswith("[ivy-activity] the caller's line")
+
+    def test_a_read_that_succeeds_pushes_no_warning(
+        self, ws: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A section read, and one absent, are not failures: neither warns."""
+        import lib.hook_utils
+
+        warned: list[str] = []
+        monkeypatch.setattr(lib.hook_utils, "push_warning", warned.append)
+        assert sc.update_session_section(
+            str(ws), SESSION, "mcp", {"status": "up"}
+        ).written
+
+        assert sc.read_session_section_from_hook(SESSION, "mcp")["status"] == "up"
+        assert sc.read_session_section_from_hook(SESSION, "lsp") is None
+        assert warned == []
+
     def test_no_resolvable_root_reads_none(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
@@ -587,9 +675,14 @@ class TestTheClaimSection:
     a new launch of the same session still holds its tickets.
     """
 
-    def test_the_server_sections_are_the_session_sections_but_claim_and_selection(self):
+    def test_the_server_sections_are_the_session_sections_but_three(self):
+        """``claim``, ``selection`` and ``specialist`` are no readings of a server."""
         assert sc.SERVER_SECTIONS == frozenset({"mcp", "lsp", "model"})
-        assert sc.SESSION_SECTIONS == sc.SERVER_SECTIONS | {"claim", "selection"}
+        assert sc.SESSION_SECTIONS == sc.SERVER_SECTIONS | {
+            "claim",
+            "selection",
+            "specialist",
+        }
 
     def test_a_claim_lands_in_the_session_file_as_written(self, ws: Path):
         outcome = sc.update_session_section(str(ws), SESSION, "claim", CLAIM)

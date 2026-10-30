@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""The heal of ``mcp``: a recorded ``down`` becomes ``up`` once a newer server of this session is alive.
+"""The rules that read this session's recorded ``mcp``: the heal, and keep-down.
+
+**The heal**: a recorded ``down`` becomes ``up`` once a newer server of this session is alive.
+**Keep-down**: an ``unknown`` never replaces a recorded ``down``. They are one rule read two ways --
+only evidence of life replaces a recorded ``down`` -- which is why both live here. Which value the
+server evidence supports is ``server_evidence.mcp_section``'s; what reads the cached record is this
+module's.
 
 Statusline Repair ticket 62, landing ticket 45's rulings R1 and R5. After this session's MCP server
 dies, Claude Code starts a new one for the next ivy-tools call (a *relaunch*; ``CONTEXT.md``).
@@ -20,17 +26,25 @@ heal (``mcp/activity.py``, ticket 62) and the turn-boundary heal (ticket 63) cal
 record judged an earlier server. In the relaunch case it always holds, because the hook that wrote
 ``down`` ran before the reconnect (ticket 44's measurement).
 
-What the rule never does: it unlinks nothing, it never reads or resets the breaker (31's R7), and
-it never replaces ``starting`` or a provisional value. ``mcp/health.py`` does not change (R6).
+What the heal never does: it unlinks nothing, it never reads or resets the breaker (31's R7), and
+it never replaces ``starting`` or a provisional value.
 
-**Why not in** ``lib/server_evidence.py``, beside ``lsp_section`` and ``model_section``: that
-module reads and never rules or writes, and this rule reads the session file and writes it. It
-takes its evidence from there (:func:`server_evidence.mcp_pids`) and its storage from
-``lib/statusline_cache``.
+**Keep-down** (:func:`keep_down`) is the write condition ``mcp/health.py`` puts on the value it
+records. A call that finds no evidence either way records ``unknown``, and over a recorded ``down``
+it writes nothing: a server whose relaunch failed leaves no PID file and no port file, so writing
+``unknown`` there would turn a death a hook saw into a ``?`` on the bar. The ``down`` and its
+``last_error`` stay until a writer finds the server alive, the heal finds a newer one, or a new
+launch clears the section.
+
+**Why not in** ``lib/server_evidence.py``, beside ``mcp_section``, ``lsp_section`` and
+``model_section``: those readings judge the evidence a hook hands them and do no I/O, while this
+rule reads this session's recorded ``mcp`` and writes it. It takes its evidence from there
+(:func:`server_evidence.mcp_pids`) and its storage from ``lib/statusline_cache``.
 """
 from __future__ import annotations
 
 import os
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import NamedTuple
 
@@ -148,3 +162,28 @@ def heal_mcp_section(session_id: str) -> McpHeal:
         None,
         update_session_section_from_hook(session_id, "mcp", {"status": "up"}, skip_if=changed),
     )
+
+
+def records_down(section: dict | None) -> bool:
+    """True when ``section``, an ``mcp`` Session section, records ``down``.
+
+    Args:
+        section: The section as read, under the lock when it is a write's condition; None when
+            there is none.
+    """
+    return isinstance(section, dict) and section.get("status") == "down"
+
+
+def keep_down(value: Mapping[str, object]) -> Callable[[dict | None], bool] | None:
+    """The write condition keep-down puts on a new ``mcp`` value.
+
+    An ``unknown`` never replaces a recorded ``down``: no evidence either way is no evidence of life.
+
+    Args:
+        value: The section's whole new value.
+
+    Returns:
+        :func:`records_down`, to hand to the write as its ``skip_if`` (checked under the lock), for
+        an ``unknown`` value; None, no condition, for any other.
+    """
+    return records_down if value.get("status") == "unknown" else None

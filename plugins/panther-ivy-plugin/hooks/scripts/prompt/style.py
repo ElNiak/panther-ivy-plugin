@@ -7,7 +7,11 @@ section of the specialist most recently dispatched in this workflow, by this
 session, is marked ``[ACTIVE SPECIALIST]`` -- read from the
 ``progress{kind: agent_dispatch_start}`` rows ``record/agent-dispatch.py``
 writes, because at UserPromptSubmit no specialist is running and "active" can
-only mean the last one dispatched. The per-phase modifiers this hook used to
+only mean the last one dispatched. The tag marks a subset: a specialist whose
+dispatch row is among the last 200 journal rows and no older than the
+workflow's start, and only when this workflow's overlay has a
+``### When <agent> returns`` section for it. Otherwise no section is tagged,
+and the overlay applies untagged. The per-phase modifiers this hook used to
 highlight are gone: phases were free labels then (22 distinct in 28 transitions)
 and the exact-match highlight fired on about 6% of compositions. Phases are
 numeral strings now, and the modifiers were not brought back.
@@ -94,13 +98,11 @@ _JOURNAL_WINDOW = 200
 
 
 def _reported_store(session_id: str):
-    """The side-state handle for this session, or None when the id is unusable.
+    """The side-state handle for this session.
 
     The cwd-as-tempdir refusal that lived here (a sandbox once put this file
     into the plugin's working tree) is now the store's own rule.
     """
-    if not session_id or session_id == "unknown":
-        return None
     from lib.side_state import side_state
 
     return side_state({"session_id": session_id})
@@ -110,8 +112,6 @@ def _load_reported(session_id: str) -> set[str]:
     from lib.side_state import RETURN_SHAPE_REPORTED
 
     store = _reported_store(session_id)
-    if store is None:
-        return set()
     return set((store.read(RETURN_SHAPE_REPORTED) or {}).get("ids", []))
 
 
@@ -119,8 +119,6 @@ def _save_reported(session_id: str, ids: set[str]) -> None:
     from lib.side_state import RETURN_SHAPE_REPORTED
 
     store = _reported_store(session_id)
-    if store is None:
-        return
     store.update(
         RETURN_SHAPE_REPORTED,
         lambda d: {"ids": sorted(set((d or {}).get("ids", [])) | ids)},
@@ -138,9 +136,7 @@ def _discard_abandoned_fan_outs(session_id: str) -> str:
         newline-joined, or "" when nothing was open.
     """
     store = _reported_store(session_id)
-    if store is None:
-        return ""
-    from lib.gate_tally import is_complete
+    from lib.gate_tally import is_complete, tally_entries
     from lib.side_state import DELETE, GATE_TALLY
 
     lines = []
@@ -148,14 +144,15 @@ def _discard_abandoned_fan_outs(session_id: str) -> str:
         # Re-checked under the slot's lock: only a short tally is discarded.
         change = store.update(
             GATE_TALLY,
-            lambda v: v if v is not None and is_complete(v) else DELETE,
+            lambda v: v if v is not None and is_complete(tally_entries(v)) else DELETE,
             key=gate,
         )
         if not change.applied or change.previous is None or change.current is not None:
             continue
+        returned = len(tally_entries(change.previous))
         lines.append(
             f"[ivy-gate] {gate.upper()} fan-out abandoned "
-            f"({len(change.previous)} of 3 returned); tally discarded, gate still owed"
+            f"({returned} of 3 returned); tally discarded, gate still owed"
         )
     return "\n".join(lines)
 
@@ -168,16 +165,24 @@ def _unreported_violations(ctx: "WorkflowContext | None", session_id: str) -> st
         session_id: The calling session, used to scope the already-reported set.
 
     Returns:
-        A model-directed block, or "" when there is nothing new to report.
+        A model-directed block, or "" when there is nothing new to report --
+        including when the journal read fails, which warns on the user's line.
     """
-    if ctx is None or not session_id or session_id == "unknown":
+    if ctx is None:
         return ""
     try:
         entries = get_journal_entries(ctx.protocol_dir, last_n=_JOURNAL_WINDOW)
     except JournalParserMissingError:
         # A broken install, not a missed report: the crash guard names it.
         raise
-    except Exception:
+    except Exception as exc:
+        # The overlay still composes; the warning is what tells a failed read
+        # apart from a turn with no violation to report, which reads the same.
+        push_warning(
+            "[ivy-style] _unreported_violations: the journal was not read "
+            f"({type(exc).__name__}: {exc}); "
+            "no return-shape violation surfaced this turn"
+        )
         return ""
 
     already = _load_reported(session_id)
@@ -241,17 +246,23 @@ def _active_agent(ctx: "WorkflowContext", session_id: str) -> str | None:
     Returns:
         The ``agent`` of the newest ``agent_dispatch_start`` row whose envelope
         carries this session's id and which is no older than the workflow's
-        ``started`` stamp, or None -- including on any read failure, since a
-        missing mark costs only the section highlight, never the overlay.
+        ``started`` stamp, or None -- also when the journal read fails, which
+        warns on the user's line: a missing mark costs only the section
+        highlight, never the overlay.
     """
-    if not session_id or session_id == "unknown":
-        return None
     try:
         entries = get_journal_entries(ctx.protocol_dir, last_n=_JOURNAL_WINDOW)
     except JournalParserMissingError:
         # A broken install, not a missed highlight: the crash guard names it.
         raise
-    except Exception:
+    except Exception as exc:
+        # The overlay still composes, untagged; the warning is what tells a
+        # failed read apart from a session that dispatched no specialist.
+        push_warning(
+            "[ivy-style] _active_agent: the journal was not read "
+            f"({type(exc).__name__}: {exc}); "
+            "no specialist section marked active"
+        )
         return None
     started = ctx.started or ""
     for entry in reversed(entries):

@@ -23,6 +23,7 @@ import json
 
 import pytest
 
+from tests._reply import reply_text
 from tests.test_gate_hooks import (
     IVY_VERIFY,
     RECORD_WORKFLOW_ERROR,
@@ -46,7 +47,8 @@ def _verify_response(status: str, reason: str | None = None, **extra) -> str:
         **extra: Extra top-level result keys (``isolate``, ``duration_seconds``).
 
     Returns:
-        ``structuredContent`` as the runtime delivers it -- a bare JSON string.
+        The reply as the runtime delivers it: the reply header the engine
+        writes for the result, as text.
     """
     payload = {
         "success": status in ("PASS", "VACUOUS"),
@@ -58,7 +60,7 @@ def _verify_response(status: str, reason: str | None = None, **extra) -> str:
         },
     }
     payload.update(extra)
-    return json.dumps(payload)
+    return reply_text(payload)
 
 
 def _g4_run(tmpdir: str, response: str) -> "tuple[dict | None, list]":
@@ -308,75 +310,59 @@ def test_a_compile_that_evaluated_nothing_also_renders_a_non_verdict(tmp_path):
 # heading, because that decides whether a queue timeout reaches
 # `_GATED_OUTCOMES` as "failed".
 #
-# Read 2026-09-11. It does not: `format_error` emits `**Error** -- <msg>` and no
-# `##` heading. So `outcome()` finds no status, falls to
-# `if self.error is not None: return "failed"`, and the result IS gated.
-#
-# The obvious repair -- treat "no status + an error" as a non-run and decline the
-# gate -- is NOT AVAILABLE, and the plugin already knew why:
-# `ivy_lsp/mcp/tools/__init__.py:378` routes ANY result whose `success` is falsy
-# through `format_error` before the per-tool formatter runs, and `run_ivy_check`
-# always sets that key. A genuine verification FAIL therefore arrives in exactly
-# the same shape as a transport timeout -- no heading, an error string -- which
-# `test_g4_reports_fail_on_the_shape_the_current_server_sends` in
-# `tests/test_gate_hooks.py` has pinned all along.
-#
-# So at this layer the two are INDISTINGUISHABLE, and a narrowing keyed on the
-# absent status would silence G4 on every real failure to avoid one spurious
-# fan-out. That trade is plainly the wrong way round: G4 exists to audit
-# failures. Separating them needs a distinguishable response shape from the
-# server -- an ivy-lsp change, outside this plugin and outside wave 2.
-#
-# These tests pin the behaviour as it is, and the reason, so the next reader does
-# not re-derive the "fix" and ship it.
+# `format_error`'s line, `**Error** -- <msg>`, carries no status, and a genuine
+# verification FAIL renders through it too, so that line alone cannot tell the
+# two apart. The reply header does: a call the server timed out reads INCOMPLETE
+# `timeout` (`_error_result`'s status and reason), a real failure reads FAIL,
+# and a reply with no header reads UNKNOWN -- never "failed". These tests pin
+# the routing that follows: a transport timeout is not gated, a real FAIL is.
 
 
 def _transport_error(message: str = "MCP request timed out after 120s") -> str:
-    """A transport failure as `format_error` renders it: no heading, no status."""
-    return f"**Error** -- {message}"
-
-
-def test_a_transport_timeout_is_gated_because_it_looks_like_a_fail(tmp_path):
-    """Pins the conflation, deliberately, with its reason in the name.
-
-    A timed-out call gates G4: three critics are asked to audit a verification
-    that never ran. That is a real cost and a real defect -- but it is the
-    SERVER's response shape that causes it, and the cheaper-looking fix here
-    would suppress G4 on genuine failures instead.
-    """
-    _, events = _g4_run(str(tmp_path), _transport_error())
-    assert _dispatched_g4(events), (
-        "G4 stopped gating a no-status error render. If that was deliberate, "
-        "check tests/test_gate_hooks.py::"
-        "test_g4_reports_fail_on_the_shape_the_current_server_sends first: a "
-        "real verification FAIL arrives in this same shape, so this change very "
-        "likely just silenced the gate on every failure it exists to audit."
+    """A transport timeout as the server sends it: its header, then `format_error`'s line."""
+    return reply_text(
+        {
+            "success": False,
+            "tool": "ivy_verify",
+            "message": message,
+            "timeout": True,
+            "outcome": {
+                "status": "INCOMPLETE",
+                "reason": "timeout",
+                "detail": message,
+                "evidence": {},
+                "partial": True,
+            },
+        },
+        f"**Error** -- {message}",
     )
 
 
-def test_a_real_fail_and_a_transport_timeout_are_indistinguishable_here(tmp_path):
-    """The measurement behind the decision above, asserted rather than asserted-to.
+def test_a_transport_timeout_is_not_gated(tmp_path):
+    """A timed-out call ran no check, and its header says so: no critic is asked."""
+    _, events = _g4_run(str(tmp_path), _transport_error())
+    assert not _dispatched_g4(events)
 
-    If this ever fails, the server has started distinguishing them and 03-I's
-    narrowing becomes available. That is the trigger to revisit it.
-    """
+
+def test_a_real_fail_and_a_transport_timeout_route_differently(tmp_path):
+    """The measurement behind the narrowing, asserted rather than asserted-to."""
     a = tmp_path / "timeout"
     b = tmp_path / "failed"
     a.mkdir()
     b.mkdir()
     _, timeout_events = _g4_run(str(a), _transport_error())
-    _, fail_events = _g4_run(str(b), _transport_error("check failed: inv_x"))
-    assert _dispatched_g4(timeout_events) == _dispatched_g4(fail_events), (
-        "a transport timeout and a failing check now route differently — "
-        "re-read 03-I; the narrowing it wanted may now be safe"
-    )
+    _, fail_events = _g4_run(str(b), _verify_response("FAIL", "check_failed"))
+    assert not _dispatched_g4(timeout_events)
+    assert _dispatched_g4(fail_events)
+
+
+def test_an_error_render_with_no_header_is_not_gated(tmp_path):
+    """A reply the hook cannot read is no verdict, so it is never a failure to audit."""
+    _, events = _g4_run(str(tmp_path), "**Error** -- MCP request timed out after 120s")
+    assert not _dispatched_g4(events)
 
 
 def test_a_server_produced_error_status_is_still_ungated(tmp_path):
-    """The path that DOES work: a status the server derived routes correctly.
-
-    Kept next to the two above so the boundary is legible — the problem is
-    confined to results that reach the hook with no status at all.
-    """
+    """A status the server derived routes correctly: ERROR evaluated nothing."""
     _, events = _g4_run(str(tmp_path), _verify_response("ERROR", "tool_error"))
     assert not _dispatched_g4(events)

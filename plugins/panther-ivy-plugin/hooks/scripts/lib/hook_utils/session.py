@@ -114,10 +114,14 @@ def claude_sessions_dir() -> Path:
 
 
 def process_start_utc(pid: int) -> str | None:
-    """``ps -o lstart=`` of ``pid`` in UTC, whitespace-normalised.
+    """``ps -o lstart=`` of ``pid`` in UTC and the C locale, whitespace-normalised.
 
     The form Claude Code records as ``procStart`` (measured on 2.1.289 for two
-    live processes, Statusline Repair 61).
+    live processes, Statusline Repair 61): the month before the day, whatever the
+    user's locale. ``ps`` orders ``lstart`` by the locale it is handed, so under
+    ``LANG=en_NZ.UTF-8`` it prints ``Wed 21 Oct 12:30:24 2026`` where the record
+    holds ``Wed Oct 21 12:30:24 2026``; read that way no record ever matched, and
+    every launch fell to the shared hint. ``LC_ALL=C`` fixes the order.
 
     Args:
         pid: The process to read.
@@ -132,7 +136,7 @@ def process_start_utc(pid: int) -> str | None:
             capture_output=True,
             text=True,
             timeout=2,
-            env={**os.environ, "TZ": "UTC"},
+            env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
         )
     except (OSError, subprocess.SubprocessError):
         return None

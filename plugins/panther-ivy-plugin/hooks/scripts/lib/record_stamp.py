@@ -8,23 +8,40 @@ null fields that carry it. A field of another act, a peer's above all, never mat
 never given this session's id; and a field already written is never rewritten, because a stamp
 says who wrote the record.
 
-The rewrite runs under the home's record lock (``locking.record_lock``), which is taken before
-the journal's lock and never inside it. The engine and this module both dump with
+An act cites a question row by its row id alone when it cannot name the session whose Question
+record holds it, as a user's act citing the user's answer does: the engine cannot. The stamp
+completes such a pointer of this act, one naming neither ``log`` nor ``home``, with ``log``, the
+session's id, and resolves it then through the hooks' resolver; a row that is not there is kept,
+marked ``unresolved`` with the reason, and named in :attr:`RecordStamp.unresolved`.
+
+An act can write records besides the one its result names: a supersession's entry on each
+determination it supersedes, and a withdrawal's reopen entry on the question ticket it reopened.
+Those are stamped in the same pass (``also``), by the same rule; one that cannot be read is named
+in :attr:`RecordStamp.skipped` and never holds the act's own record back.
+
+The rewrite runs under the home's record lock (``locking.record_lock``), held once for every record
+the pass stamps, which is taken before the journal's lock and never inside it. The engine and this module both dump with
 ``yaml.safe_dump(..., default_flow_style=False)``, so a rewrite changes only the stamped lines.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import yaml
 
 from lib.workflow_state.locking import record_lock
+from lib.workflow_state.pointer_resolver import Unresolvable, resolve
 from lib.workflow_state.record_schema import RECORD_ID_RE, RECORD_KINDS
+from lib.workflow_state.record_writer import Deadline
 from lib.workflow_state.schema import dump_yaml_atomic
 
 _KIND_BY_PREFIX = {prefix: kind for kind, (prefix, _directory) in RECORD_KINDS.items()}
+
+#: The time one stamp gives the question rows it completes.
+_RESOLVE_BUDGET_S = 2.0
 
 
 class RecordStampError(Exception):
@@ -39,11 +56,18 @@ class RecordStamp(NamedTuple):
         sites: The fields filled, in the record's order (``claim.session_id``,
             ``notes[2].by``, ...); empty when none matched, and then nothing was written.
         record: The record as it stands after the stamp.
+        unresolved: ``<citation site>: <reason>`` for each question row the stamp completed and
+            could not find; each is also marked on its citation.
+        also: What the same pass did to each other record the act wrote, in the order named.
+        skipped: ``(record id, why)`` for each other record the pass could not stamp.
     """
 
     path: Path
     sites: tuple[str, ...]
     record: dict[str, Any]
+    unresolved: tuple[str, ...] = ()
+    also: tuple[RecordStamp, ...] = ()
+    skipped: tuple[tuple[str, str], ...] = ()
 
 
 def record_path(state_dir: Path, record_id: str) -> Path:
@@ -73,20 +97,51 @@ def _fill(item: Any, key: str, at_key: str, at: str, value: Any) -> bool:
     return False
 
 
-def _citations(citations: Any, prefix: str, at: str, session_id: str) -> list[str]:
+def _completes_question(citation: Any, at: str, session_id: str) -> bool:
+    """Write ``log`` into this act's question-record pointer that names no session and no home."""
+    if not (
+        isinstance(citation, dict)
+        and citation.get("attached_at") == at
+        and citation.get("kind") == "question_record"
+        and "unresolved" not in citation
+    ):
+        return False
+    pointer = citation.get("pointer")
+    if not isinstance(pointer, dict) or {"log", "home"} & set(pointer):
+        return False
+    pointer["log"] = session_id
+    return True
+
+
+class _Pass(NamedTuple):
+    """One stamp's walk over a record: its act, its session, its budget and what did not resolve."""
+
+    at: str
+    session_id: str
+    budget: Deadline
+    unresolved: list[str]
+
+
+def _citations(citations: Any, prefix: str, walk: _Pass) -> list[str]:
     if not isinstance(citations, list):
         return []
-    return [
-        f"{prefix}[{index}].attached_by"
-        for index, citation in enumerate(citations)
-        if _fill(citation, "attached_by", "attached_at", at, session_id)
-    ]
+    sites: list[str] = []
+    for index, citation in enumerate(citations):
+        site = f"{prefix}[{index}]"
+        if _fill(citation, "attached_by", "attached_at", walk.at, walk.session_id):
+            sites.append(f"{site}.attached_by")
+        if _completes_question(citation, walk.at, walk.session_id):
+            sites.append(f"{site}.pointer.log")
+            got = resolve("", "question_record", citation["pointer"], walk.budget)
+            if isinstance(got, Unresolvable):
+                citation["unresolved"] = got.reason
+                walk.unresolved.append(f"{site}: {got.reason}")
+    return sites
 
 
-def _fill_record(
-    record: dict[str, Any], at: str, session_id: str, ai_stamp: dict[str, Any] | None
-) -> list[str]:
+def _fill_record(record: dict[str, Any], walk: _Pass, ai_stamp: dict[str, Any] | None) -> list[str]:
     """Fill the act's null session fields of one record, and name each one filled."""
+    at, session_id = walk.at, walk.session_id
     sites: list[str] = []
     if _fill(record, "session_id", "timestamp", at, session_id):
         sites.append("session_id")
@@ -102,12 +157,37 @@ def _fill_record(
             if _fill(entry, "by", "at", at, session_id):
                 sites.append(f"{name}[{index}].by")
             if isinstance(entry, dict):
-                sites += _citations(entry.get("citations"), f"{name}[{index}].citations", at, session_id)
-    sites += _citations(record.get("citations"), "citations", at, session_id)
+                sites += _citations(entry.get("citations"), f"{name}[{index}].citations", walk)
+    sites += _citations(record.get("citations"), "citations", walk)
+    sites += _citations(record.get("opened_citations"), "opened_citations", walk)
+    sites += _citations(record.get("closed_citations"), "closed_citations", walk)
+    deferral = record.get("deferral")
+    if isinstance(deferral, dict):
+        sites += _citations(deferral.get("citations"), "deferral.citations", walk)
     close = record.get("close")
     if isinstance(close, dict):
-        sites += _citations(close.get("citations"), "close.citations", at, session_id)
+        sites += _citations(close.get("citations"), "close.citations", walk)
     return sites
+
+
+def _stamp_one(
+    state_dir: Path, record_id: str, walk: _Pass, ai_stamp: dict[str, Any] | None
+) -> RecordStamp:
+    """Stamp one record with a walk of its own; the caller holds the record lock."""
+    path = record_path(state_dir, record_id)
+    kind = _KIND_BY_PREFIX[record_id[:2]]
+    try:
+        record = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise RecordStampError(f"no {kind} {record_id} at {path}") from None
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise RecordStampError(f"{kind} {record_id} is unreadable: {exc}") from None
+    if not isinstance(record, dict):
+        raise RecordStampError(f"{kind} {record_id} is unreadable: not a mapping")
+    sites = _fill_record(record, walk, ai_stamp)
+    if sites:
+        dump_yaml_atomic(path, record)
+    return RecordStamp(path, tuple(sites), record, tuple(walk.unresolved))
 
 
 def stamp_record(
@@ -116,39 +196,43 @@ def stamp_record(
     at: str,
     session_id: str,
     ai_stamp: dict[str, Any] | None = None,
+    also: Sequence[str] = (),
 ) -> RecordStamp:
-    """Fill the null session fields one act left on a record, under the home's record lock.
+    """Fill the null session fields one act left on its records, under the home's record lock.
 
     Args:
         state_dir: The home's state directory, ``<home>/.panther-ivy``.
         record_id: The record the act wrote, as the act's result names it.
         at: The act's timestamp, as the act's result names it.
         session_id: The bare id of the session whose act it was.
-        ai_stamp: A determination's AI stamp, written only into a determination whose
-            ``ai_stamp`` is null; ``None`` leaves it as it is.
+        ai_stamp: A determination's AI stamp, written only into the record ``record_id`` names
+            and only when its ``ai_stamp`` is null; ``None`` leaves it as it is.
+        also: The other records the act wrote, as its result names them: the determinations
+            it superseded, the question ticket it reopened. Each is stamped in the same hold.
 
     Returns:
-        The file, the fields filled and the record as it now stands.
+        The file, the fields filled and the record as it now stands, with the same for each
+        record in ``also`` the pass could read, and the reason for each it could not.
 
     Raises:
-        RecordStampError: When the id is not a record id, or the record is missing or unreadable.
+        RecordStampError: When ``record_id`` is not a record id, or its record is missing or
+            unreadable; the records in ``also`` are then left as they are.
         LockOrderError: When this thread already holds the journal's lock.
     """
-    path = record_path(state_dir, record_id)
-    kind = _KIND_BY_PREFIX[record_id[:2]]
+    budget = Deadline(_RESOLVE_BUDGET_S)
+    others: list[RecordStamp] = []
+    skipped: list[tuple[str, str]] = []
     with record_lock(Path(state_dir)):
-        try:
-            record = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            raise RecordStampError(f"no {kind} {record_id} at {path}") from None
-        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-            raise RecordStampError(f"{kind} {record_id} is unreadable: {exc}") from None
-        if not isinstance(record, dict):
-            raise RecordStampError(f"{kind} {record_id} is unreadable: not a mapping")
-        sites = _fill_record(record, at, session_id, ai_stamp)
-        if sites:
-            dump_yaml_atomic(path, record)
-    return RecordStamp(path, tuple(sites), record)
+        primary = _stamp_one(
+            Path(state_dir), record_id, _Pass(at, session_id, budget, []), ai_stamp
+        )
+        for other_id in also:
+            try:
+                walk = _Pass(at, session_id, budget, [])
+                others.append(_stamp_one(Path(state_dir), other_id, walk, None))
+            except RecordStampError as exc:
+                skipped.append((other_id, str(exc)))
+    return primary._replace(also=tuple(others), skipped=tuple(skipped))
 
 
 def ended_claim_holder(record: dict[str, Any], act: str, at: str) -> str | None:

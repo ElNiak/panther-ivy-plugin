@@ -75,13 +75,13 @@ STATUSLINE_SESSION_FILE_NAME="statusline-session.json"
 STATUSLINE_CURRENT_TEST_FILE_NAME="statusline-current-test.json"
 
 # Read every scalar the segments need out of ONE cache file, into the global
-# array _STC_FIELDS (16 entries, one per line, in the fixed order below).
+# array _STC_FIELDS (19 entries, one per line, in the fixed order below).
 #
 # A while-read loop is portable across bash 3.2 (macOS system bash) and 4+
 # (Linux); mapfile/readarray is 4+ only. Reading line-by-line preserves empty
 # fields that an `IFS=$'\t' read` would otherwise collapse.
 #
-# Returns 3 when the file is **unreadable**: fewer than 16 fields (a corrupt
+# Returns 3 when the file is **unreadable**: fewer than 19 fields (a corrupt
 # or non-object JSON body), or a `version` other than 1 — absent included,
 # since every writer stamps it and the writers' `_read_cache` treats a
 # mismatch the same way (statusline-renderer map, ticket 06 Q5).
@@ -103,6 +103,13 @@ STATUSLINE_CURRENT_TEST_FILE_NAME="statusline-current-test.json"
 # -- so a `claim` of any other shape hides the token and never makes the file
 # unreadable. The number is never converted, so `04` stays `04`. They come
 # last, where a stray newline in one could garble only the token itself.
+#
+# The three `specialist` fields (16 to 18) are the specialist
+# dispatched last, `1` while an entry of `running` names it, and how many other
+# entries `running` holds (empty for none). Guarded like the claim's: a name
+# that is not a string hides the token, a `running` that is not a list, or an
+# entry without a string `id` and `agent`, marks and counts nothing, and no
+# shape makes the file unreadable.
 _statusline_read_cache_fields() {
     local cache_file="$1"
     _STC_FIELDS=()
@@ -126,9 +133,19 @@ _statusline_read_cache_fields() {
         ((.claim | objects | .tickets | arrays | .[0] | objects | .where | strings) // ""),
         ((.claim | objects | .tickets | arrays | .[0] | objects | .id | strings) // ""),
         (((.claim | objects | .tickets | arrays | length) // 0) as $n
-            | if $n > 1 then ($n - 1 | tostring) else "" end)
+            | if $n > 1 then ($n - 1 | tostring) else "" end),
+        ((.specialist | objects | .agent | strings) // ""),
+        ((.specialist | objects | (.agent | strings) as $a
+            | [(.running | arrays // [])[] | objects
+                | select((.id | type) == "string" and (.agent | type) == "string")]
+            | if any(.[]; .agent == $a) then "1" else "" end) // ""),
+        ((.specialist | objects | (.agent | strings) as $a
+            | [(.running | arrays // [])[] | objects
+                | select((.id | type) == "string" and (.agent | type) == "string")]
+            | length - (if any(.[]; .agent == $a) then 1 else 0 end)
+            | if . > 0 then tostring else "" end) // "")
     ' "$cache_file" 2>/dev/null)
-    [ "${#_STC_FIELDS[@]}" -ge 16 ] || return 3
+    [ "${#_STC_FIELDS[@]}" -ge 19 ] || return 3
     [ "${_STC_FIELDS[10]}" = "1" ] || return 3
     return 0
 }
@@ -139,11 +156,13 @@ _statusline_read_cache_fields() {
 #   STC_MCP_STATUS, STC_MCP_LATENCY
 #   STC_MODEL_STATUS, STC_MODEL_LATE
 #   STC_CLAIM_WHERE, STC_CLAIM_ID, STC_CLAIM_MORE
+#   STC_SPECIALIST_AGENT, STC_SPECIALIST_RUNNING, STC_SPECIALIST_MORE
 #   STC_TESTFILE, STC_TESTFILE_PATH
 #
 # The three STC_CLAIM_* come from the session file's `claim` and from nowhere
 # else: the tickets a session holds are its own, so a `claim` in a group file
-# is not read, and an unreadable session file leaves them empty.
+# is not read, and an unreadable session file leaves them empty. The three
+# STC_SPECIALIST_* come from its `specialist` the same way.
 #
 # Takes `<session> <group>`. The **session** file is this session's own and
 # carries its Session sections, `mcp`, `lsp` and, since ticket 52, `model`
@@ -177,6 +196,7 @@ statusline_cache_load() {
     STC_MCP_STATUS=""; STC_MCP_LATENCY=""
     STC_MODEL_STATUS=""; STC_MODEL_LATE=""
     STC_CLAIM_WHERE=""; STC_CLAIM_ID=""; STC_CLAIM_MORE=""
+    STC_SPECIALIST_AGENT=""; STC_SPECIALIST_RUNNING=""; STC_SPECIALIST_MORE=""
     STC_TESTFILE=""; STC_TESTFILE_PATH=""
     STC_SESSION_ERROR=0; STC_GROUP_ERROR=0
 
@@ -201,6 +221,9 @@ statusline_cache_load() {
         STC_CLAIM_WHERE="${_STC_FIELDS[13]}"
         STC_CLAIM_ID="${_STC_FIELDS[14]}"
         STC_CLAIM_MORE="${_STC_FIELDS[15]}"
+        STC_SPECIALIST_AGENT="${_STC_FIELDS[16]}"
+        STC_SPECIALIST_RUNNING="${_STC_FIELDS[17]}"
+        STC_SPECIALIST_MORE="${_STC_FIELDS[18]}"
         if [ "$same" = "1" ]; then
             STC_WF_NAME="${_STC_FIELDS[0]}"
             STC_WF_PHASE="${_STC_FIELDS[1]}"
@@ -224,6 +247,7 @@ statusline_cache_load() {
         STC_LSP_STATUS STC_LSP_IDX_DONE STC_LSP_IDX_TOTAL STC_LSP_IDX_PHASE \
         STC_MCP_STATUS STC_MCP_LATENCY STC_MODEL_STATUS STC_MODEL_LATE \
         STC_CLAIM_WHERE STC_CLAIM_ID STC_CLAIM_MORE \
+        STC_SPECIALIST_AGENT STC_SPECIALIST_RUNNING STC_SPECIALIST_MORE \
         STC_TESTFILE STC_TESTFILE_PATH STC_SESSION_ERROR STC_GROUP_ERROR
     return 0
 }

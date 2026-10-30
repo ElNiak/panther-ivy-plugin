@@ -1,0 +1,1 @@
+{"results":[],"total_manifests":0,"all_valid":true,"outcome":{"contract_version":"1.0.0","tool":"ivy_manifest","status":"VACUOUS","reason":"empty_scope","detail":"No protocol folder protocol-testing/nosuch/","evidence":{"kind":"files","evaluated":0,"discharged":0,"refuted":0,"skipped":0,"subjects":[],"unevaluated":[],"witness":{}},"partial":false}}

@@ -261,7 +261,8 @@ class TestTheJoin:
         text = path.read_text().replace("Status: open\n", "")
         path.write_text(text + "\nStatus: open\n")
 
-        assert tc.read_header(path) == tc.Header("", _mine())
+        header = tc.read_header(path)
+        assert (header.status, header.claimed) == ("", _mine())
         assert tc.held_tickets(tracker, SID).tickets == ()
 
     def test_the_held_tickets_are_ordered_by_map_then_by_number(self, tracker: Path):
@@ -770,3 +771,288 @@ class TestRecordTickets:
         monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path / "nowhere"))
         refresh = tc.record_claim_change(SID, "bgp", self.TID, held=True)
         assert refresh.spoke is True and "not recorded" in refresh.clause
+
+
+# --- The hand-run maps under `/ivy status` --------------------------------------------------------
+#
+# One row per map that has open tickets: how many are open, how many are on its frontier, and which
+# this session holds. A ticket is open unless its ``Status:`` starts with ``resolved`` or ``closed``,
+# so a ``landed`` ticket is open too. It is on the frontier when its ``Status:`` is exactly ``open``, its
+# ``Claimed:`` names nobody, and every ticket blocking it is resolved or closed. The blockers are the
+# tickets its ``Blocked by:`` line links to, in this map or another, and the bare numbers outside its
+# links and parentheses, which name tickets of the same map. A blocker that is claimed, or that cannot
+# be read, holds the ticket off the frontier.
+
+
+def _raw(
+    root: Path,
+    where: str,
+    number: str,
+    *,
+    status: str = "open",
+    claimed: str | None = "—",
+    blocked: str | None = "—",
+) -> Path:
+    """Write one ticket whose header lines are given as written, and return its path."""
+    issues = root / ".scratch" / where / "issues"
+    issues.mkdir(parents=True, exist_ok=True)
+    (root / ".scratch" / where / "map.md").write_text("# A map\n")
+    lines = [f"# {number}", "", "Type: task", f"Status: {status}"]
+    if claimed is not None:
+        lines.append(f"Claimed: {claimed}")
+    if blocked is not None:
+        lines.append(f"Blocked by: {blocked}")
+    path = issues / f"{number}-x.md"
+    path.write_text("\n".join(lines) + "\n\n## Question\n\nNothing.\n")
+    return path
+
+
+def _counts(root: Path) -> tuple:
+    scan = tc.scan_tracker(root)
+    assert scan.failed is None, scan.failed
+    return tc.map_counts(scan, SID)
+
+
+def _row(root: Path, where: str = "a-map"):
+    rows = [count for count in _counts(root) if count.where == where]
+    assert len(rows) == 1, _counts(root)
+    return rows[0]
+
+
+def _link(number: str, where: str | None = None) -> str:
+    target = f"{number}-x.md" if where is None else f"../../{where}/issues/{number}-x.md"
+    return f"[{number} — a title]({target})"
+
+
+class TestTheFrontier:
+    @pytest.mark.parametrize(
+        "blocked",
+        ["—", "— (ON THE FRONTIER)", "", None, "-"],
+        ids=["dash", "dash-and-note", "empty", "no-line", "hyphen"],
+    )
+    def test_an_open_unclaimed_ticket_with_no_blocker_is_on_it(self, tracker: Path, blocked):
+        _raw(tracker, "a-map", "01", blocked=blocked)
+
+        assert _row(tracker) == tc.MapCount("a-map", 1, 1, ())
+
+    @pytest.mark.parametrize(
+        ("blocker_status", "on_frontier"),
+        [
+            ("resolved 2026-10-09", True),
+            ("closed", True),
+            ("**resolved 2026-10-09", True),
+            ("open", False),
+            ("claimed", False),
+            ("landed, evidence owed", False),
+        ],
+    )
+    def test_a_bare_number_names_a_blocker_of_the_same_map(
+        self, tracker: Path, blocker_status: str, on_frontier: bool
+    ):
+        _raw(tracker, "a-map", "10", status=blocker_status, claimed="someone")
+        _raw(tracker, "a-map", "11", blocked="10 (resolved) — ON THE FRONTIER")
+
+        assert _row(tracker).frontier == (1 if on_frontier else 0)
+
+    @pytest.mark.parametrize(("blocker_status", "on_frontier"), [("resolved", True), ("open", False)])
+    def test_a_link_names_a_blocker(self, tracker: Path, blocker_status: str, on_frontier: bool):
+        _raw(tracker, "a-map", "02", status=blocker_status, claimed="someone")
+        _raw(tracker, "a-map", "03", blocked=_link("02"))
+
+        assert _row(tracker).frontier == (1 if on_frontier else 0)
+
+    @pytest.mark.parametrize(("blocker_status", "on_frontier"), [("resolved", True), ("open", False)])
+    def test_a_link_into_another_map_names_that_maps_ticket(
+        self, tracker: Path, blocker_status: str, on_frontier: bool
+    ):
+        _raw(tracker, "b-map", "93", status=blocker_status, claimed="someone")
+        _raw(tracker, "a-map", "05", blocked=f"{_link('93', 'b-map')}, and nothing else")
+
+        assert _row(tracker).frontier == (1 if on_frontier else 0)
+
+    def test_a_link_to_a_ticket_that_cannot_be_read_holds_it_off(self, tracker: Path):
+        _raw(tracker, "a-map", "05", blocked=_link("44"))
+
+        assert _row(tracker).frontier == 0
+
+    def test_every_blocker_must_be_closed(self, tracker: Path):
+        _raw(tracker, "a-map", "01", status="resolved")
+        _raw(tracker, "a-map", "02", status="claimed", claimed="someone")
+        _raw(tracker, "a-map", "03", blocked=f"{_link('01')}, {_link('02')}")
+
+        assert _row(tracker) == tc.MapCount("a-map", 2, 0, ())
+
+    def test_a_number_inside_parentheses_or_a_links_title_names_no_blocker(self, tracker: Path):
+        _raw(tracker, "a-map", "02", status="resolved")
+        _raw(tracker, "a-map", "03", claimed="someone")
+        _raw(tracker, "a-map", "04", blocked="[03 is the title](02-x.md) (03 is open)")
+
+        assert _row(tracker).frontier == 1
+
+    def test_the_numbers_of_a_date_or_a_time_name_no_blocker(self, tracker: Path):
+        _raw(tracker, "a-map", "10", claimed="someone")
+        _raw(tracker, "a-map", "09", claimed="someone")
+        _raw(tracker, "a-map", "14", claimed="someone")
+        _raw(tracker, "a-map", "11", blocked="— released 2026-10-09 after the 14:08:16 read")
+
+        assert _row(tracker).frontier == 1
+
+    def test_a_number_that_names_no_ticket_of_the_map_is_no_blocker(self, tracker: Path):
+        _raw(tracker, "a-map", "11", blocked="12, 13 (02 resolved) — ON THE FRONTIER")
+
+        assert _row(tracker).frontier == 1
+
+    @pytest.mark.parametrize(
+        "claimed",
+        ["someone", f"ElNiak (full id `{SID}`)"],
+        ids=["a-peer", "this-session"],
+    )
+    def test_a_claimed_ticket_is_not_on_it(self, tracker: Path, claimed: str):
+        _raw(tracker, "a-map", "01", claimed=claimed)
+
+        assert _row(tracker).frontier == 0
+
+    @pytest.mark.parametrize(
+        "claimed",
+        [None, "", "—", "— (RELEASED 2026-10-09 by the user's ruling)", "-", "none"],
+        ids=["no-line", "empty", "dash", "dash-and-note", "hyphen", "none"],
+    )
+    def test_a_claim_line_that_names_nobody_leaves_it_unclaimed(self, tracker: Path, claimed):
+        _raw(tracker, "a-map", "01", claimed=claimed)
+
+        assert _row(tracker).frontier == 1
+
+    def test_only_a_status_of_exactly_open_is_on_it(self, tracker: Path):
+        _raw(tracker, "a-map", "01", status="open — its plan-time rulings owed")
+        _raw(tracker, "a-map", "02", status="claimed")
+
+        assert _row(tracker) == tc.MapCount("a-map", 2, 0, ())
+
+
+class TestTheRows:
+    @pytest.mark.parametrize("status", ["resolved 2026-10-09", "closed", "**resolved", "**closed"])
+    def test_a_resolved_or_closed_ticket_is_not_counted(self, tracker: Path, status: str):
+        _raw(tracker, "a-map", "01", status=status)
+        _raw(tracker, "a-map", "02")
+
+        assert _row(tracker).open == 1
+
+    @pytest.mark.parametrize(
+        "status", ["landed", "**LANDED 2026-10-05**", "landed — see ## Resolution", "claimed"]
+    )
+    def test_any_other_ticket_counts_as_open_but_only_an_open_one_can_be_on_the_frontier(
+        self, tracker: Path, status: str
+    ):
+        _raw(tracker, "a-map", "01", status=status)
+        _raw(tracker, "a-map", "02")
+
+        assert _row(tracker) == tc.MapCount("a-map", 2, 1, ())
+
+    def test_a_landed_ticket_still_holds_the_ticket_it_blocks_off_the_frontier(self, tracker: Path):
+        _raw(tracker, "a-map", "26", status="**LANDED 2026-10-05**")
+        _raw(tracker, "a-map", "30", blocked="26 (its reading is owed)")
+
+        assert _row(tracker) == tc.MapCount("a-map", 2, 0, ())
+
+    def test_a_map_with_no_open_ticket_has_no_row(self, tracker: Path):
+        _raw(tracker, "done-map", "01", status="resolved")
+        _raw(tracker, "a-map", "01")
+
+        assert [count.where for count in _counts(tracker)] == ["a-map"]
+
+    def test_the_rows_are_ordered_by_map(self, tracker: Path):
+        for where in ("c-map", "a-map", "b-map"):
+            _raw(tracker, where, "01")
+
+        assert [count.where for count in _counts(tracker)] == ["a-map", "b-map", "c-map"]
+
+    def test_yours_names_the_tickets_this_session_holds_in_number_order(self, tracker: Path):
+        _raw(tracker, "a-map", "100", status="claimed", claimed=_mine())
+        _raw(tracker, "a-map", "20", status="claimed", claimed=_mine())
+        _raw(tracker, "a-map", "21", status="claimed", claimed=f"x (`{PEER}`)")
+        _raw(tracker, "a-map", "22", status="resolved", claimed=_mine())
+
+        assert _row(tracker).yours == ("20", "100")
+
+    def test_a_tracker_with_no_map_directory_has_no_rows(self, tracker: Path):
+        assert _counts(tracker) == ()
+
+
+class TestTheBlock:
+    def test_each_row_says_open_frontier_and_yours(self):
+        block = tc.maps_block(
+            (
+                tc.MapCount("first-map", 115, 10, ()),
+                tc.MapCount("second-map", 2, 1, ("07",)),
+                tc.MapCount("third-map", 26, 0, ("04", "101")),
+            )
+        )
+
+        assert block == (
+            "Hand-run maps (enable_ticket_claim):\n"
+            "  first-map · 115 open · frontier 10 · yours: none\n"
+            "  second-map · 2 open · frontier 1 · yours: 07\n"
+            "  third-map · 26 open · frontier 0 · yours: 04, 101"
+        )
+
+    def test_no_row_says_so(self):
+        assert tc.maps_block(()) == "Hand-run maps (enable_ticket_claim): none with open tickets"
+
+    def test_the_block_never_uses_status_as_a_word(self):
+        block = tc.maps_block((tc.MapCount("a-map", 1, 1, ("01",)),)) + tc.maps_block(())
+
+        assert "status" not in block.lower()
+
+
+class TestOneScanServesBoth:
+    def test_the_held_tickets_of_a_scan_equal_those_of_their_own_scan(self, tracker: Path):
+        _raw(tracker, "a-map", "01", status="claimed", claimed=_mine())
+        _raw(tracker, "b-map", "02", claimed=_mine())
+        _raw(tracker, "b-map", "03", claimed=f"x (`{PEER}`)")
+
+        held = tc.held_in(tc.scan_tracker(tracker), SID)
+
+        assert held == tc.held_tickets(tracker, SID)
+        assert held.tickets == (tc.Ticket("a-map", "01"), tc.Ticket("b-map", "02"))
+
+    def test_a_scan_that_did_not_finish_holds_nothing_and_says_why(self, tracker: Path):
+        _raw(tracker, "a-map", "01", claimed=_mine())
+        (tracker / ".scratch" / "a-map" / "issues" / "02-broken.md").mkdir()
+
+        scan = tc.scan_tracker(tracker)
+
+        assert scan.failed == ".scratch/a-map/issues/02-broken.md could not be opened"
+        assert tc.held_in(scan, SID) == tc.Scan((), 1, scan.failed)
+
+    def test_a_scan_past_its_deadline_says_so(self, tracker: Path):
+        for number in range(1, 6):
+            _raw(tracker, "a-map", f"0{number}")
+        ticks = iter([0.0, 0.5, 1.0, 9.0, 9.5, 10.0, 10.5])
+
+        scan = tc.scan_tracker(tracker, clock=lambda: next(ticks))
+
+        assert scan.failed == "the scan of 2 ticket headers passed 2 s"
+
+    def test_a_claim_refreshed_from_a_scan_records_what_it_holds(self, ws: Path, tracker: Path):
+        _raw(tracker, "a-map", "01", status="claimed", claimed=_mine())
+
+        refresh = tc.refresh_claim_from(SID, tc.held_in(tc.scan_tracker(tracker), SID))
+
+        assert refresh.spoke
+        assert refresh.clause.startswith("claim: a-map/01 (was: <none>) recorded to ")
+        assert _claim(ws) == {"tickets": [_entry("a-map", "01")]}
+
+    def test_a_claim_refreshed_from_an_unfinished_scan_records_nothing(
+        self, ws: Path, tracker: Path
+    ):
+        _raw(tracker, "a-map", "01", status="claimed", claimed=_mine())
+        (tracker / ".scratch" / "a-map" / "issues" / "02-broken.md").mkdir()
+
+        refresh = tc.refresh_claim_from(SID, tc.held_in(tc.scan_tracker(tracker), SID))
+
+        assert refresh == tc.ClaimRefresh(
+            "claim not read (.scratch/a-map/issues/02-broken.md could not be opened); "
+            "nothing recorded",
+            False,
+        )
+        assert _claim(ws) is None

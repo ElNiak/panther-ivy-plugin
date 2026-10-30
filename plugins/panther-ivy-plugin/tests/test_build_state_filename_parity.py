@@ -10,8 +10,8 @@ Until hook-review ticket 43 (2026-09-22) the hook constant said
 ``scaffold-state.yaml``, a file nothing in production writes. So from
 2026-05-01 six hook readers read nothing: the G2/G3/G5 ``layer``, G4's
 ``protocol`` and ``methodology``, and the session summary's layer table and
-decisions. The hooks' own writer ``set_scaffold_state`` has no production
-caller, so the unit tests, which seeded the hooks' name, stayed green
+decisions. The hooks' own build-state writer had no production caller, so
+the unit tests, which seeded through it under the hooks' name, stayed green
 throughout. Ticket 41 ruled that the hooks adopt the engine's filename, with
 no engine change and no file move.
 
@@ -23,17 +23,19 @@ Two guards follow from that:
   the engine. Without an ivy-lsp checkout it fails, unless ``IVY_LSP_ABSENT=1``
   states the absence (``tests/_parity.py``).
 * **Readers.** A protocol dir seeded with a ``build-state.yaml`` of bgp's
-  live shape must give G2 its layer and G4 its methodology. The seed writes
-  the literal filename, never through ``set_scaffold_state``: seeding through
-  the constant under test would pass whatever the constant said, which is
-  exactly how the old name survived.
+  live shape must give G2 and G4 their methodology. The seed writes
+  the literal filename, never through the constant under test: seeding
+  through it would pass whatever the constant said, which is exactly how the
+  old name survived.
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -92,9 +94,8 @@ def test_hooks_read_the_build_state_file_the_engine_writes() -> None:
     """``_BUILD_STATE_FILE`` names the same file in the hooks and in the engine.
 
     A divergence is silent. The hook reader returns ``None`` for a missing
-    file, the gate writes ``layer: null``, and the directive says
-    "Layer: unknown". That is the state the six readers were in from
-    2026-05-01 until ticket 43.
+    file, and every gate row omits its methodology. That is the state the
+    six readers were in from 2026-05-01 until ticket 43.
     """
     engine = _module_string_constant(
         _parity.require_engine(IVY_LSP_TOOL), "_BUILD_STATE_FILE"
@@ -134,11 +135,38 @@ def bgp_protocol_dir(tmp_path: Path) -> Path:
     return proto
 
 
-def test_g2_resolves_the_layer_from_the_engines_build_state(bgp_protocol_dir: Path) -> None:
-    """``dispatch_g2`` reads the state and resolves the edited file's layer."""
-    state = gh.get_scaffold_state_safe(str(bgp_protocol_dir))
+def test_g2_reads_the_methodology_and_names_no_layer(
+    bgp_protocol_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``dispatch_g2`` reads the methodology here and resolves no layer.
+
+    A build's blueprint is work tickets, so the gate row carries the edited
+    file as its artifact and no ``layer``, and the directive has no layer
+    line, even beside a ``layers`` block written before.
+    """
+    monkeypatch.setenv("IVY_OBSERVABILITY_DIR", str(tmp_path / "obs"))
+    monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
     edited = bgp_protocol_dir / "bgp_stack" / "bgp_fsm.ivy"
-    assert gh._resolve_layer_from_scaffold_state(str(edited), state) == "bgp_fsm"
+    gh.dispatch_g2(
+        {
+            "file_path": str(edited),
+            "protocol_dir": str(bgp_protocol_dir),
+            "workflow_ctx": SimpleNamespace(workflow="build", phase="2"),
+            "hook_input": {},
+        }
+    )
+    journal = yaml.safe_load(
+        (bgp_protocol_dir / ".panther-ivy" / "workflow-journal.yaml").read_text()
+    )
+    (row,) = [e for e in journal if e["type"] == "gate_dispatched"]
+    assert row["payload"]["gate"] == "g2"
+    assert row["payload"]["methodology"] == "nct"
+    assert "layer" not in row["payload"]
+    directive = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert "Layer" not in directive
 
 
 def test_g4_reads_the_methodology_from_the_engines_build_state(bgp_protocol_dir: Path) -> None:

@@ -219,13 +219,13 @@ def test_g5_predicate_gates_missing_output_dir(posttooluse_seeds):
     with no output_dir must yield parse_g5(...) != None (parse succeeds)
     and predicate_g5(ctx) == False (gate blocks dispatch).
 
-    The seed is the frozen ``ivy_iut_test`` render with ``output_dir``
-    deleted from its JSON fence — the shape the server produces when
-    ``_find_output_dir_*`` finds nothing.
+    The seed is the frozen ``ivy_iut_test`` reply with ``output_dir``
+    deleted from the dict its header is written from — the shape the server
+    produces when ``_find_output_dir_*`` finds nothing.
     """
     hook_input = {
         "tool_response": posttooluse_seeds.blocks(
-            posttooluse_seeds.fence("ivy_iut_test_fail", output_dir=None)
+            posttooluse_seeds.reply("ivy_iut_test_fail", output_dir=None)
         )
     }
     ctx = gate_handlers.parse_g5(hook_input)

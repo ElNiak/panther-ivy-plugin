@@ -33,7 +33,6 @@ from tests import _parity  # noqa: E402
 from tests.test_performance_profile import LAUNCHERS, _launch  # noqa: E402
 
 WORKSPACE_COMMON =PLUGIN_ROOT / "scripts" / "workspace-common.sh"
-ENGINE_CONFIG = PLUGIN_ROOT.parent.parent.parent / "ivy-lsp" / "ivy_lsp" / "infra" / "config.py"
 
 #: Every spelling the rule must agree on, including the ones it must ignore.
 SPELLINGS = sorted(plugin_option.ON | plugin_option.OFF) + [
@@ -49,7 +48,8 @@ SPELLINGS = sorted(plugin_option.ON | plugin_option.OFF) + [
 def _engine_bool_sets() -> dict[str, frozenset[str]]:
     """The engine's ``_BOOL_ON`` / ``_BOOL_OFF`` literals, read from its source."""
     found: dict[str, frozenset[str]] = {}
-    for node in ast.parse(ENGINE_CONFIG.read_text()).body:
+    source = _parity.require_engine("ivy_lsp/infra/config.py").read_text()
+    for node in ast.parse(source).body:
         if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
             continue
         target = node.targets[0]
@@ -89,8 +89,6 @@ def _shell_flag(key: str, env_name: str, default: int, env: dict[str, str]) -> b
 
 
 def test_the_hooks_spelling_set_is_the_engines():
-    if not ENGINE_CONFIG.is_file():
-        pytest.skip("ivy-lsp submodule not present")
     engine = _engine_bool_sets()
     assert engine == {"_BOOL_ON": plugin_option.ON, "_BOOL_OFF": plugin_option.OFF}
 
@@ -717,6 +715,8 @@ _OPTIONS_FOR_EVERY_SERVER = [
     ("starting_workspace", "IVY_STARTING_WORKSPACE"),
     ("tool_timeout_scale", "IVY_LSP_TOOL_TIMEOUT_SCALE"),
     ("enable_rfc_offline", "IVY_LSP_RFC_OFFLINE"),
+    ("enable_prewarm_model", "IVY_LSP_PREWARM_MODEL"),
+    ("enable_prewarm_graph", "IVY_LSP_PREWARM_GRAPH"),
 ]
 
 
@@ -734,6 +734,41 @@ def test_every_server_block_gets_the_option_under_its_own_name(manifest, path, k
     assert env.get(plugin_option.option_env(key)) == f"${{user_config.{key}}}"
     assert variable not in env
     assert key in json.loads(MANIFEST.read_text())["userConfig"]
+
+
+#: The ``.lsp.json`` variables the ``serena`` block leaves out, each with the reason.
+_SERENA_LEAVES_OUT = {
+    "CLAUDE_PLUGIN_OPTION_FORCE_REINSTALL": (
+        "only start-ivy-server.sh's uvx branch reads it, and Serena starts its Language "
+        "Server as the bare ivy_lsp found on PATH, never through uvx"
+    ),
+}
+
+
+def test_the_serena_block_passes_every_variable_the_lsp_json_block_does():
+    """The Language Server Serena starts runs with what ``.lsp.json`` gives Claude Code's.
+
+    Serena starts the bare ``ivy_lsp`` with its own environment, adding only the include
+    and exclude paths and the workspace root, so a variable ``.lsp.json`` sets reaches
+    that server only through the ``serena`` block. Each one must be there with the same
+    value, or be named in the map above with the reason it is left out. The check runs
+    one way: the block's own variables, such as the Serena switch, are not checked
+    against ``.lsp.json``.
+    """
+    lsp = _server_env(".lsp.json", "ivy")
+    serena = _server_env(".mcp.json", "mcpServers", "serena")
+    differing = {
+        key: (value, serena.get(key))
+        for key, value in lsp.items()
+        if key not in _SERENA_LEAVES_OUT and serena.get(key) != value
+    }
+    assert differing == {}
+
+
+def test_every_variable_the_serena_block_leaves_out_is_one_lsp_json_sets():
+    """An exemption for a variable ``.lsp.json`` no longer sets is stale, so it fails."""
+    stale = set(_SERENA_LEAVES_OUT) - set(_server_env(".lsp.json", "ivy"))
+    assert stale == set()
 
 
 # --- the starting workspace: each launcher says what it was handed --------------

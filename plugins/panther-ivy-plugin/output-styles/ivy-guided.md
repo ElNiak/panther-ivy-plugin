@@ -72,7 +72,10 @@ deciding which.
   quote** from it -- every MUST/SHOULD/MAY in the passage, never truncated or paraphrased. Quote a
   claim, assertion or design decision verbatim with a bracketed reference too.
 - Refer to Ivy files by paths relative to `protocol-testing/`.
-- Never show raw JSON from an MCP tool result; render it as prose or a table.
+- Never show raw JSON from an MCP tool result, and never paste an ivy-tools reply whole; render what
+  matters as prose or a table. An ivy-tools reply is already markdown that opens with its reply
+  header, so where a header line is the evidence, quote it as it stands (`**Outcome**: FAIL`,
+  `**Reason**: check_failed`) rather than restating it.
 
 Specialists and critics run without this style, so the plugin injects the card below into them when
 they start. It is the same rule set, and it must stay word for word identical to what the SubagentStart

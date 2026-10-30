@@ -29,7 +29,7 @@ reviewer agent that can override step verdicts.
 When this runbook says "Dispatch a `ivy-refiner-agent` agent," use the Agent tool with:
 
 1. **Identity**: Include in the prompt: "You are a specification analyst for Ivy protocol models. You have access to Read, Grep, Glob, and Bash. You MUST use these tools to independently verify the data you are given."
-2. **Raw data only**: Pass the FULL raw tool outputs (JSON, command output). Do NOT include your own PASS/FAIL/WARN assessments or analysis summaries. The reviewer must reach its own conclusions from the raw data.
+2. **Raw data only**: Pass the FULL raw tool outputs (each ivy-tools reply's whole text, its reply header included; command output). Do NOT include your own PASS/FAIL/WARN assessments or analysis summaries. The reviewer must reach its own conclusions from the raw data.
 3. **No length constraints**: Do not ask for short responses. The reviewer needs room to report its verification steps and evidence.
 4. **Override authority**: If the reviewer's per-step verdicts differ from yours, replace your verdicts with the reviewer's for the affected steps.
 
@@ -54,15 +54,15 @@ Run the 9 checks across 3 phases. For each check, record PASS, WARN, or FAIL wit
 
 Call `mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_status` with `mode="capabilities"`.
 
-- If the tool returns a JSON result with capabilities listed: **provisional PASS** — report the number of capabilities. **Save the full result for use in Step 5.**
+- If the reply lists the capabilities (its `CLI Tools` and `MCP Tools (N)` sections): **provisional PASS** — report the number of capabilities. **Save the full reply for use in Step 5.**
 - If the tool errors or times out: **FAIL** — report the error.
 
 **Inline validation** (required before confirming PASS):
-1. Verify the result contains `cli_tools` with at least `ivy_check` and `ivyc` keys.
-2. Verify `mcp_tool_count` is ≥ 10 (the expected minimum tool set).
-3. Cross-check `cli_tools` against the server's own install record. `cli_tools` reports whether the MCP server's **own interpreter** can import each Ivy entry module (`ivy_check` → `ivy.ivy_check`, `ivyc` → `ivy.ivy_to_cpp`, `ivy_show` → `ivy.ivy_show`). PATH is not consulted, and `which` or `python3` in this shell test a different interpreter, so they can neither confirm nor contradict the report. Call `ivy_status(mode="health")` and **save its `ivy_install` value for the Phase 1 review**, then:
-   - If `cli_tools.ivy_check` is `true`, `ivy_install.origin` must be non-null. A null `origin`, or an `ivy_install` that reads `"unavailable (not recorded)"`, downgrades to **WARN** — "cli_tools says ivy.ivy_check is importable, but the server recorded no Ivy install origin."
-   - If `ivy_install.match` is `false`, downgrade to **WARN**, quoting the mismatch — "Ivy install mismatch in the <process> process: ivy.ivy_check loads from <origin>, which is not under the canonical root <canonical_root>." The fix is the launcher or venv the server runs in, not the model. (`match: null` means the origin or the root is unknown: report it, do not downgrade.)
+1. Verify the reply's `CLI Tools` section (the result's `cli_tools`, one `- [+]` or `- [-]` line per tool) lists at least `ivy_check` and `ivyc`.
+2. Verify the `MCP Tools (N)` heading's N (the result's `mcp_tool_count`) is ≥ 10 (the expected minimum tool set).
+3. Cross-check the `CLI Tools` section against the server's own install record. `cli_tools` reports whether the MCP server's **own interpreter** can import each Ivy entry module (`ivy_check` → `ivy.ivy_check`, `ivyc` → `ivy.ivy_to_cpp`, `ivy_show` → `ivy.ivy_show`). PATH is not consulted, and `which` or `python3` in this shell test a different interpreter, so they can neither confirm nor contradict the report. Call `ivy_status(mode="health")` and **save its install record for the Phase 1 review**: the reply's `### Ivy install` section (its `**origin**`, `**canonical_root**`, `**match**` and `**process**` lines), or its `**Ivy install**: unavailable (not recorded)` line. Then:
+   - If the `CLI Tools` section marks `ivy_check` `[+]`, the install record's `origin` must be non-null. A null `origin`, or an install record that reads `unavailable (not recorded)`, downgrades to **WARN** — "cli_tools says ivy.ivy_check is importable, but the server recorded no Ivy install origin."
+   - If the install record's `match` is `false`, downgrade to **WARN**, quoting the mismatch — "Ivy install mismatch in the <process> process: ivy.ivy_check loads from <origin>, which is not under the canonical root <canonical_root>." The fix is the launcher or venv the server runs in, not the model. (`match: null` means the origin or the root is unknown: report it, do not downgrade.)
 
 - If validation passes: promote to **PASS**.
 - If validation finds inconsistency: **WARN** with details.
@@ -93,15 +93,15 @@ Dispatch a `ivy-refiner-agent` agent with the following prompt. Follow the Agent
 > Review the Phase 1 health check results for the Ivy LSP + MCP stack.
 >
 > Raw data (orchestrator's assessments intentionally omitted):
-> - Step 1 raw JSON: [paste the FULL JSON returned by ivy_status(mode="capabilities")]
-> - Step 1 install record: [paste the FULL `ivy_install` value from ivy_status(mode="health") — the object, or the string "unavailable (not recorded)"]
+> - Step 1 reply: [paste the FULL reply of ivy_status(mode="capabilities"), its reply header included]
+> - Step 1 install record: [paste ivy_status(mode="health")'s whole `### Ivy install` section, or its `**Ivy install**: unavailable (not recorded)` line]
 > - Step 2 raw LSP output: [paste the FULL documentSymbol output]
 > - Step 2 file path: [the .ivy file used for documentSymbol]
 >
 > Independent verification (REQUIRED — use tools for each):
-> 1. Cross-check the `cli_tools` field in the Step 1 JSON against the Step 1 install record. `cli_tools` reports what the MCP server's own interpreter can import, so do not test it with `which` or this shell's `python3` — that is a different interpreter. Instead: (a) if `cli_tools.ivy_check` is true, confirm `ivy_install.origin` is non-null, and run via Bash `ls -l '<origin>'` to confirm that file exists; (b) recompute `match` from the two paths without importing anything — run via Bash `python3 -c 'import os,sys; o,r=map(os.path.realpath,sys.argv[1:]); print(os.path.commonpath([o,r])==r)' '<origin>' '<canonical_root>'` — and compare it with `ivy_install.match`. A `match` of false, reported or recomputed, caps Step 1 at WARN: quote `origin`, `canonical_root` and `process`.
+> 1. Cross-check the `CLI Tools` section of the Step 1 reply against the Step 1 install record. `cli_tools` reports what the MCP server's own interpreter can import, so do not test it with `which` or this shell's `python3` — that is a different interpreter. Instead: (a) if the `CLI Tools` section marks `ivy_check` `[+]`, confirm the install record's `origin` is non-null, and run via Bash `ls -l '<origin>'` to confirm that file exists; (b) recompute `match` from the two paths without importing anything — run via Bash `python3 -c 'import os,sys; o,r=map(os.path.realpath,sys.argv[1:]); print(os.path.commonpath([o,r])==r)' '<origin>' '<canonical_root>'` — and compare it with the install record's `match`. A `match` of false, reported or recomputed, caps Step 1 at WARN: quote `origin`, `canonical_root` and `process`.
 > 2. Read the .ivy file at the Step 2 path. Count lines starting with `type `, `relation `, `function `, `action `, `object `, `module `, `instance `, `individual `. Compare your count against the LSP symbol count.
-> 3. Verify `mcp_tool_count` in the Step 1 JSON is >= 10.
+> 3. Verify the `MCP Tools (N)` heading in the Step 1 reply has N >= 10.
 >
 > Analysis (after independent verification):
 > 1. **False positives**: Does any data look wrong? (e.g., tool count is 0, symbol list is suspiciously empty)
@@ -169,20 +169,24 @@ lsp_log=$(ls -t "<log directory>"/ivy-lsp-*.log 2>/dev/null | head -1)
 echo "log=${lsp_log:-none}"
 if [ -n "$lsp_log" ]; then
   echo "age_seconds=$(( $(date +%s) - $(stat -f %m "$lsp_log") ))"
-  echo "critical=$(tail -50 "$lsp_log" | grep -v -E '\[SIGTERM\]|shutdown|write to closed|BrokenPipeError|ConnectionResetError|interpreter shutdown' | grep -c -E 'CRITICAL|Traceback')"
+  echo "critical=$(tail -50 "$lsp_log" | grep -v -E '\[SIGTERM\]|shutdown|write to closed|BrokenPipeError|ConnectionResetError|interpreter shutdown' | grep -c -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}[.,][0-9]+ [^ ]+ CRITICAL: ')"
   echo "resolver_errors=$(tail -200 "$lsp_log" | grep -c "include_resolver ERROR")"
 fi
 ```
 
 The critical count reads recent lines only (`tail -50`, not the entire file), and the resolver count
-`tail -200`.
+`tail -200`. The critical count counts log records, not words: a record is a timestamped header
+line, `<date> <time>,<ms> <logger> <LEVEL>: <message>` in the engine's format, and the
+untimestamped lines under it, such as a traceback, and the count matches a header whose level field
+is `CRITICAL`. A traceback line, and a DEBUG, INFO or WARNING record that quotes `CRITICAL` or
+`Traceback`, count nothing.
 
 **Shutdown noise filter**: Lines matching any of the following patterns are benign session teardown artifacts and MUST NOT cause a FAIL: `[SIGTERM]`, `shutdown`, `write to closed`, `BrokenPipeError`, `ConnectionResetError`, `interpreter shutdown`.
 
 Classification:
 - If Check 3 could not name this session's log directory: **WARN** — "LSP log not read: this session's log directory could not be named." Read no other session's log.
 - If the directory holds no LSP log (`log=none`): **WARN** — "No Language Server log in <log directory>. This does not show that none is running: a server started before a `/clear` keeps logging under the earlier session's folder." Steps 2 and 3 say whether the server is alive.
-- If non-shutdown CRITICAL/Traceback count (from `tail -50`) > 0: **FAIL** — quote the relevant non-shutdown line(s).
+- If the non-shutdown CRITICAL record count (from `tail -50`) > 0: **FAIL** — quote each such record: its header line and the untimestamped lines under it.
 - If include_resolver ERROR count (from `tail -200`) > 10: **WARN** — "Include resolver has N errors in recent entries."
 - If log age > 300 seconds but Phase 1 shows LSP is alive: **WARN** — "Log is stale (Ns old) but LSP responded. The newest log in this session's directory may be a previous server's, or carry a borrowed id (`(source: session file)` in its head)."
 - Otherwise: **provisional PASS** — "No critical errors in recent log entries."
@@ -197,7 +201,7 @@ Classification:
 
 ### Step 5: Layer staging active
 
-**Primary: Use MCP capabilities data from Step 1.** Extract `staging_health` from the `ivy_status(mode="capabilities")` result already obtained in Step 1. If Step 1 failed, skip to the fallback.
+**Primary: Use MCP capabilities data from Step 1.** Read the `Staging Health` section of the `ivy_status(mode="capabilities")` reply already obtained in Step 1: one `**<field>**: <value>` line per field of the result's `staging_health`, which the checks below name. If Step 1 failed, skip to the fallback.
 
 Report: `layers_active`, `layer_count`, `total_staged`, `files_mapped_to_layers`.
 
@@ -226,9 +230,9 @@ Dispatch a `ivy-refiner-agent` agent with the following prompt. Follow the Agent
 > - Step 3 raw output: [paste the FULL PID check command output]
 > - Step 3 process validation: [paste the `ps -p <pid> -o command=` output for each ALIVE PID]
 > - Step 4 log age output: [paste the raw age_seconds output]
-> - Step 4 critical error count: [paste the raw grep count]
+> - Step 4 critical record count: [paste the raw grep count]
 > - Step 4 resolver error count: [paste the raw grep count]
-> - Step 5 capabilities JSON: [paste the staging_health portion of ivy_status(mode="capabilities"), or note if absent]
+> - Step 5 capabilities reply: [paste the Staging Health section of the ivy_status(mode="capabilities") reply, or note if absent]
 > - Step 5 .ivyworkspace path: [the path to the workspace config file]
 > - Phase 1 summary: [Step 1 tool count and Step 2 symbol count — numbers only, no verdicts]
 >
@@ -260,9 +264,9 @@ Use `Glob` to find any `.ivy` file in the workspace. Then call `mcp__plugin_pant
 - `relative_path`: the path to the found `.ivy` file
 - `mode`: `"structural"`
 
-- If the tool returns a result (even with diagnostics): **provisional PASS** — report the file and diagnostic count.
+- If the tool returns a result (even with diagnostics): **provisional PASS** — report the file and diagnostic count. A FAIL outcome that carries diagnostics (reason `diagnostic_error`) means the tool works: it found an error in the file, which is a finding about the spec, not a tool failure.
 - If no `.ivy` files exist in the workspace: **FAIL** — "No .ivy files found in workspace."
-- If the tool errors: **FAIL** — report the error.
+- If the tool errors, which is an ERROR or INCOMPLETE outcome: **FAIL** — report the error. Only those two outcomes are a tool failure.
 
 **Inline validation**:
 1. Use `Read` to open the same `.ivy` file. Verify it starts with `#lang ivy1.7` (or another valid `#lang` header).
@@ -316,9 +320,9 @@ Dispatch a `ivy-refiner-agent` agent with the following prompt. Follow the Agent
 > Review the Phase 3 deep functional check results for the Ivy LSP + MCP stack.
 >
 > Raw data (orchestrator's assessments intentionally omitted):
-> - Step 6 raw JSON: [paste the FULL ivy_diagnostics JSON result]
+> - Step 6 reply: [paste the FULL ivy_diagnostics reply, its reply header included]
 > - Step 6 file path: [the .ivy file used]
-> - Step 7 raw JSON: [paste the FULL ivy_coverage JSON result]
+> - Step 7 reply: [paste the FULL ivy_coverage reply, its reply header included]
 > - Step 7 manifest path: [the path to the requirements YAML manifest]
 > - Step 8 raw LSP output: [paste the FULL goToDefinition result]
 > - Step 8 source file and line: [the file:line where goToDefinition was invoked]
@@ -328,13 +332,13 @@ Dispatch a `ivy-refiner-agent` agent with the following prompt. Follow the Agent
 >
 > Independent verification (REQUIRED — use tools for each):
 > 1. Read the Step 6 .ivy file. Verify it starts with `#lang ivy1.7`. Count `include ` lines — if the file has 5+ includes and diagnostics reported 0 issues, note that as validated.
-> 2. Read the requirements manifest at the Step 7 path. Count total requirement entries. Compare against the `total` field in the Step 7 JSON. Check if the `by_level` breakdown sums correctly.
+> 2. Read the requirements manifest at the Step 7 path. Count total requirement entries. Compare against the total on the Step 7 reply's `<covered>/<total> requirements covered` line. Check that its per-level table (Level, Covered, Total, %) sums to that total.
 > 3. For Step 8: Read the target file at the resolved line number. Verify the line contains the expected symbol declaration.
 > 4. For Step 9: Extract the directory paths of both source and target files. Verify they are in different directories (cross-layer, not same-directory).
 >
 > Analysis (after independent verification):
 > 1. **False positives**: Did any check's raw data suggest failure that was missed?
-> 2. **Coverage completeness**: Does the coverage percentage make sense? (0% can be valid if no bracket-tag annotations exist yet)
+> 2. **Coverage completeness**: Does the coverage percentage make sense? (0% can be valid if no RFC-tag annotations exist yet)
 > 3. **Resolution quality**: Did Steps 8-9 genuinely demonstrate cross-file/cross-layer capability?
 > 4. **Overall coherence**: Do all 9 steps tell a consistent story?
 >

@@ -12,6 +12,8 @@ Agent(subagent_type="panther-ivy-plugin:g-plan-critic", description="G0 critic",
 Agent(subagent_type="panther-ivy-plugin:g-plan-critic", description="G0 critic", prompt="<verbatim critic prompt incl. dispatch-context>")
 ```
 
+A gate the orchestrator drains (G0b, G1 to G5) answers a `gate_dispatched` row, and each description also names that row's `event_id`: `description="G4 critic 1 (dispatch 3f9a1c2b7d4e)"`. The hook binds the tally to that row, and the vote files in that row's home.
+
 All three calls go in the same assistant turn. Each agent forks its own context with no awareness of the others. Each returns a verdict (SOUND / UNSOUND / ABSTAIN) plus a reason and citation.
 
 ## Aggregation
@@ -26,7 +28,7 @@ All three calls go in the same assistant turn. Each agent forks its own context 
 
 Until 2026-09-23 this section said "the tally … you cannot see it … count by hand": the count ran on `SubagentStop`, which takes no `hookSpecificOutput`, and `systemMessage` never reaches the model (measured 2026-09-09). `PostToolUse` delivers `additionalContext` to the model (hook-review ticket 27's R2 and R6, landed by ticket 42).
 
-**Fallback — count by hand only when no `[ivy-gate]` line came with the third return,** or the line ends `journal append rejected` / `not journalled (no active workflow)`. The three critic returns land in your own context and the rule below is the specification; count a reply with no readable token as ABSTAIN. **Then check the journal before you write.** `owed_gates(journal, session_id=<this session>)` tells you whether a `gate_verdict` for this fan-out already landed. Append one only if it did not, and **never append a second `gate_verdict` for the same fan-out**. The full drain procedure is `skills/ivy/SKILL.md` § "Phase 1.4 — Owed gates"; this paragraph exists so a reader who arrives here first does not write a duplicate.
+**Fallback — count by hand only when no `[ivy-gate]` line came with the third return,** or the line says `journal append rejected` or `not journalled`, such as `not journalled (no dispatch row bound: <why>)`. The three critic returns land in your own context and the rule below is the specification; count a reply with no readable token as ABSTAIN. **Then check the journal before you write.** `owed_gates(journal, session_id=<this session>)` tells you whether a `gate_verdict` for this fan-out already landed. Append one only if it did not, and **never append a second `gate_verdict` for the same fan-out**. The full drain procedure is `skills/ivy/SKILL.md` § "Phase 1.4 — Owed gates"; this paragraph exists so a reader who arrives here first does not write a duplicate.
 
 The rule is reproduced below because it is the specification the hook implements — and because the hook cannot act on it: halting and re-dispatching are yours.
 

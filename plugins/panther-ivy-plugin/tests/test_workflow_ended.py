@@ -27,10 +27,9 @@ from lib.hook_utils.io import drain_warnings  # noqa: E402
 from lib.workflow_state.active import (  # noqa: E402
     WORKFLOW_OUTCOMES,
     clear_active_workflow,
-    get_active_workflow,
-    set_active_workflow,
 )
 from lib.workflow_state.journal import get_journal_entries  # noqa: E402
+from tests._active_workflow import seed_active_workflow  # noqa: E402
 
 
 @pytest.fixture
@@ -57,7 +56,7 @@ def _flag(proto: str) -> Path:
 
 class TestClearRecordsTheEnd:
     def test_clear_with_an_outcome_records_then_unlinks(self, proto):
-        set_active_workflow(proto, "refine", "compile")
+        seed_active_workflow(proto, "refine", "compile")
         assert clear_active_workflow(proto, outcome="completed") is True
         assert not _flag(proto).exists()
         (event,) = _ended(proto)
@@ -71,14 +70,14 @@ class TestClearRecordsTheEnd:
         """Ticket 01 ruling 4: warn-and-write, never refuse -- a refused clear
         would leave the zombie flag the event exists to end.
         """
-        set_active_workflow(proto, "refine", "compile")
+        seed_active_workflow(proto, "refine", "compile")
         assert clear_active_workflow(proto) is True
         assert not _flag(proto).exists()
         assert _ended(proto)[0]["payload"]["outcome"] == "unspecified"
         assert any("unspecified" in w for w in drain_warnings())
 
     def test_an_unknown_outcome_is_recorded_as_unspecified(self, proto):
-        set_active_workflow(proto, "refine", "compile")
+        seed_active_workflow(proto, "refine", "compile")
         clear_active_workflow(proto, outcome="wedged")
         assert _ended(proto)[0]["payload"]["outcome"] == "unspecified"
         assert any("unknown workflow outcome 'wedged'" in w for w in drain_warnings())
@@ -89,12 +88,12 @@ class TestClearRecordsTheEnd:
         assert drain_warnings() == []
 
     def test_detail_rides_beside_the_outcome(self, proto):
-        set_active_workflow(proto, "refine", "compile")
+        seed_active_workflow(proto, "refine", "compile")
         clear_active_workflow(proto, outcome="abandoned", detail="user picked Abandon")
         assert _ended(proto)[0]["payload"]["detail"] == "user picked Abandon"
 
     def test_expired_carries_the_idle_time(self, proto):
-        set_active_workflow(proto, "refine", "compile")
+        seed_active_workflow(proto, "refine", "compile")
         flag = _flag(proto)
         data = yaml.safe_load(flag.read_text())
         data["last_activity"] = (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat()
@@ -107,26 +106,3 @@ class TestClearRecordsTheEnd:
         assert WORKFLOW_OUTCOMES == {
             "completed", "abandoned", "expired", "superseded", "unspecified",
         }
-
-
-class TestSetSupersedes:
-    def test_set_of_a_different_workflow_ends_the_old_one_first(self, proto):
-        set_active_workflow(proto, "refine", "compile")
-        set_active_workflow(proto, "review", "coverage")
-        (event,) = _ended(proto)
-        assert event["payload"]["outcome"] == "superseded"
-        assert event["payload"]["workflow"] == "refine"
-        assert event["payload"]["last_phase"] == "compile"
-        assert "review" in event["payload"]["detail"]
-        assert get_active_workflow(proto)["workflow"] == "review"
-        assert drain_warnings() == []
-
-    def test_set_of_the_same_workflow_is_an_update_not_an_end(self, proto):
-        set_active_workflow(proto, "refine", "compile")
-        set_active_workflow(proto, "refine", "diagnose")
-        assert _ended(proto) == []
-        assert get_active_workflow(proto)["phase"] == "diagnose"
-
-    def test_set_with_no_prior_flag_ends_nothing(self, proto):
-        set_active_workflow(proto, "refine", "compile")
-        assert _ended(proto) == []

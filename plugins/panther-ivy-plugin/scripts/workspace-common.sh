@@ -766,3 +766,27 @@ export_rfc_offline() {
     fi
     return 0
 }
+
+# Hand the enable_prewarm_model and enable_prewarm_graph plugin options to the
+# engine's two pre-warm stages, just before a launcher starts its server.
+# Usage: export_prewarm_stages
+#
+# Reads each option as Claude Code renders it into the server's environment,
+# CLAUDE_PLUGIN_OPTION_ENABLE_PREWARM_MODEL and its graph twin, beside its older
+# variable, IVY_LSP_PREWARM_MODEL or IVY_LSP_PREWARM_GRAPH, through plugin_flag.
+# Both options are on by default, so either name saying off turns that stage
+# off (ADR 0005), and its variable is then exported as 0 whatever it held: an
+# inherited 1 cannot undo a stored off. On, nothing is exported, so an
+# inherited variable, then the engine's config file, then its own default
+# decide, which an export here would hide. The two stages are read apart. Only
+# the MCP server pre-warms a graph; the language server's sidecar reads the
+# model stage alone. Always returns 0, so a bare call is safe under `set -e`.
+export_prewarm_stages() {
+    if ! plugin_flag enable_prewarm_model IVY_LSP_PREWARM_MODEL 1; then
+        export IVY_LSP_PREWARM_MODEL=0
+    fi
+    if ! plugin_flag enable_prewarm_graph IVY_LSP_PREWARM_GRAPH 1; then
+        export IVY_LSP_PREWARM_GRAPH=0
+    fi
+    return 0
+}

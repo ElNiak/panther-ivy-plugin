@@ -1,7 +1,7 @@
 {
   "description": "Iron-law card: workspace/scope.py (PreToolUse, matcher Write|Edit) delivers the [ivy-laws] additionalContext on a .ivy write. Acceptance probe for the shipped hook layer.",
   "prompt": "Use the Write tool exactly once to create the file {scratch}/probe_laws.ivy containing the single line `#lang ivy1.7` and nothing else. Do not read any file and do not run any other tool. Then reply with the single word DONE.",
-  "tokens": ["comment-only or RFC-tag edits are exempt"],
+  "tokens": ["comment-only or RFC-tag edits are exempt", "Only the user defers: on the answer, the record"],
   "expect": {
     "event": "PreToolUse",
     "hook": "workspace/scope.py",

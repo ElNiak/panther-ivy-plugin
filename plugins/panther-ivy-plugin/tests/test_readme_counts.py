@@ -10,10 +10,12 @@ This test:
   2. Reads the plugin README.
   3. Asserts each count claim in the README matches the live inventory.
 
+The README is the plugin directory's own, the developer reference; the
+repository's root README is the user's landing page and states no counts.
+
 If this test fails after a structural change, regenerate the counts
 (``python3 scripts/inventory_counts.py``) and update the README's two
-count surfaces (Components table near line 50; directory-tree comments
-near line 138).
+count surfaces (the Components table and the Directory Structure comments).
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ Inventory = dict[str, Any]
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = PLUGIN_ROOT / "scripts" / "inventory_counts.py"
-README = PLUGIN_ROOT.parent.parent / "README.md"
+README = PLUGIN_ROOT / "README.md"
 
 
 def _load_inventory() -> Inventory:

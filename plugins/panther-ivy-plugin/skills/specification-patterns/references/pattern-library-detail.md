@@ -82,8 +82,8 @@ around {prot}_message_event(src, dst, msg) {
 **Purpose**: Define protocol participants -- the endpoints that send and receive messages.
 
 **Decision: Asymmetric vs Symmetric**:
-- **Asymmetric** (client/server): Different roles have different behavior. Use `entity_role_pair_template.ivy`.
-- **Symmetric** (speaker/peer): Both sides use the same behavior. Use `entity_symmetric_template.ivy`.
+- **Asymmetric** (client/server): Different roles have different behavior. Use `entity_role_pair_template.ivy.template`.
+- **Symmetric** (speaker/peer): Both sides use the same behavior. Use `entity_symmetric_template.ivy.template`.
 
 **Key structure**:
 ```ivy
@@ -179,7 +179,10 @@ instance {prot}_serdes : serdes({prot}_packet, stream_data, {prot}_ser, {prot}_d
 
 ## Composition Rules
 
-1. **Every protocol needs**: variants + entity + shim + serdes (minimum viable model)
+1. **Every protocol needs**: variants + entity + shim + serdes (minimum viable model). These
+   patterns alone are not a model: the author writes the protocol's types, application and packet
+   layers, its utilities and its test entry (the author files), as each template's `# Author writes:`
+   section names.
 2. **Monitors are optional** but recommended for testing
 3. **Modules are optional** -- only needed for reusable parameterized components
 4. **Include chains** must be consistent -- no circular dependencies
@@ -187,8 +190,21 @@ instance {prot}_serdes : serdes({prot}_packet, stream_data, {prot}_ser, {prot}_d
 ## Using the Pattern Library
 
 ### Adding patterns to a new protocol
+Scaffold one pattern per call, in the order of the Composition Rules above; monitors and module are
+optional. Each call returns its files' content and target paths and writes no file. `role_type` is
+`asymmetric` (client/server) or `symmetric` (speaker/peer); serdes takes `wire_format` `binary` or
+`json`, and shim takes its transport, `udp` or `tcp`, in the same `wire_format` parameter. A
+scaffold call covers the pattern files only: the author writes the protocol's types, application
+and packet layers, its utilities and its test entry. Each template's header has a `# Author writes:`
+section, after its `# Placeholders:` section, naming the author files the template includes and the
+names it uses from them; read it before using the file.
 ```
-ivy_patterns(mode="scaffold", protocol="{protocol}", pattern="all")
+ivy_patterns(mode="scaffold", protocol="{protocol}", pattern="variants")
+ivy_patterns(mode="scaffold", protocol="{protocol}", pattern="entity", role_type="asymmetric")
+ivy_patterns(mode="scaffold", protocol="{protocol}", pattern="serdes", wire_format="binary")
+ivy_patterns(mode="scaffold", protocol="{protocol}", pattern="shim", wire_format="udp")
+ivy_patterns(mode="scaffold", protocol="{protocol}", pattern="monitors")
+ivy_patterns(mode="scaffold", protocol="{protocol}", pattern="module")
 ```
 
 ### Analyzing existing patterns

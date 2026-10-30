@@ -22,19 +22,10 @@ WHITELISTED: dict[str, tuple[tuple[str, str, str], ...]] = {
         (_CONTRACT, "function", "next_action"),
         (f"{_PLUGIN}/hooks/scripts/render/tool-result.py", "variable", "NON_VERDICT_OUTCOMES"),
     ),
-    "Built and not yet read: the landing that reads it deletes the entry": (
-        (f"{_PLUGIN}/hooks/scripts/lib/hook_utils/tree_check.py", "variable", "FINDING_KINDS"),
-        (f"{_PLUGIN}/hooks/scripts/lib/workflow_state/record_schema.py", "variable", "PRESERVED_DIR"),
-        (
-            f"{_PLUGIN}/hooks/scripts/lib/workflow_state/record_schema.py",
-            "variable",
-            "PRESERVED_SUB_KINDS",
-        ),
-    ),
+    "Built and not yet read: the landing that reads it deletes the entry": (),
     "The engine's outcome contract, copied byte for byte: it changes only with the engine's file": (
         (_CONTRACT, "function", "compute_coverage_outcome"),
         (_CONTRACT, "function", "compute_index_outcome"),
-        (_CONTRACT, "function", "default_outcome"),
         (_CONTRACT, "function", "is_cacheable"),
         (_CONTRACT, "function", "is_trivial_assertion"),
     ),

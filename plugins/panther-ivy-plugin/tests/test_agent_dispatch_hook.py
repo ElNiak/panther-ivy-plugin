@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -62,8 +63,8 @@ def _seed_active_workflow(
 ) -> None:
     """Write a valid active-workflow YAML directly (no in-process import).
 
-    Mirrors ``lib.workflow_state.active.set_active_workflow``'s on-disk
-    shape, including reusing one ``now()`` for both ``started`` and
+    Mirrors the on-disk shape the engine's ``ivy_workflow_state(action="set")``
+    writes, including reusing one ``now()`` for both ``started`` and
     ``last_activity``, plus the ``session_id`` stamp the PostToolUse hook
     adds: a writer files by the flag its session owns (journal map ticket
     16), so the flag must name the session the payload carries. Written
@@ -94,6 +95,21 @@ def _journal_entries(protocol_dir: Path) -> list[dict]:
         return []
     data = yaml.safe_load(journal_file.read_text())
     return data if isinstance(data, list) else []
+
+
+def _session_file(tmp_path: Path, session_id: str = "s-rec") -> Path:
+    """The session's statusline file, in its Session folder under conftest's observability root."""
+    return (
+        tmp_path / "observability" / "sessions" / session_id / "statusline-session.json"
+    )
+
+
+def _specialist_entry(tmp_path: Path, session_id: str = "s-rec") -> dict | None:
+    """The ``specialist`` Session section the hook wrote, or ``None`` when there is none."""
+    path = _session_file(tmp_path, session_id)
+    if not path.exists():
+        return None
+    return json.loads(path.read_text()).get("specialist")
 
 
 def _run(
@@ -153,11 +169,30 @@ def _dispatch_payload(
 
 
 # ---------------------------------------------------------------------------
-# 1. Specialists inside an active workflow -> journalled
+# 1. A specialist's stop is recognised and writes no row
 # ---------------------------------------------------------------------------
 
+#: The line a specialist's stop draws, inside a workflow or outside one: the
+#: journal records a specialist at its dispatch, never at its stop.
+_STOP_LINE = (
+    "[ivy-noop] {agent} returned{note}; the journal records a specialist at its "
+    "dispatch only"
+)
 
-class TestSpecialistDispatchIsJournalled:
+
+def _stop_line(agent: str, note: str = "") -> str:
+    return _STOP_LINE.format(agent=agent, note=note)
+
+
+class TestASpecialistStopIsNamedAndWritesNoRow:
+    """The stop names the specialist that returned, and appends nothing.
+
+    A completion row was written only while a workflow was still active at the
+    stop, which an ops-skill's own terminal clear usually prevents, and nothing
+    read it. The stop still recognises a specialist under either field, so its
+    line names the agent.
+    """
+
     @pytest.mark.parametrize(
         "agent_type",
         [
@@ -165,7 +200,7 @@ class TestSpecialistDispatchIsJournalled:
             "panther-ivy-plugin:ivy-builder-agent",
         ],
     )
-    def test_prefixed_form_journalled(self, tmp_path, agent_type):
+    def test_prefixed_form_is_named(self, tmp_path, agent_type):
         protocol_dir = tmp_path / "protocol-testing" / "bgp"
         protocol_dir.mkdir(parents=True)
         _seed_active_workflow(protocol_dir, "refine", "diagnose")
@@ -175,18 +210,8 @@ class TestSpecialistDispatchIsJournalled:
         )
 
         assert result.returncode == 0, result.stderr
-        assert "agent_dispatch_complete" in result.stdout
-
-        entries = _journal_entries(protocol_dir)
-        assert len(entries) == 1
-        entry = entries[0]
-        assert entry["type"] == "progress"
-        assert entry["workflow"] == "refine"
-        assert entry["phase"] == "diagnose"
-        assert entry["payload"]["kind"] == "agent_dispatch_complete"
-        assert entry["payload"]["agent"] == agent_type.split(":", 1)[1]
-        assert entry["payload"]["workflow"] == "refine"
-        assert entry["payload"]["phase"] == "diagnose"
+        assert _system_message(result) == _stop_line(agent_type.split(":", 1)[1])
+        assert _journal_entries(protocol_dir) == []
 
     @pytest.mark.parametrize(
         "agent_type",
@@ -199,13 +224,12 @@ class TestSpecialistDispatchIsJournalled:
             "ivy-meta-agent",
         ],
     )
-    def test_bare_form_journalled(self, tmp_path, agent_type):
-        """Mitigation: the real SubagentStart payload may carry the bare (unprefixed) agent name.
+    def test_bare_form_is_named(self, tmp_path, agent_type):
+        """The real stop payload may carry the bare (unprefixed) agent name.
 
         Session-corpus analysis found only bare spellings (general-purpose,
         team-lead, Plan) in real ``agent_type`` occurrences, never a
-        prefixed plugin agent. All six specialists are covered, not just
-        the two the brief's own test exercised.
+        prefixed plugin agent. All six specialists are covered.
         """
         protocol_dir = tmp_path / "protocol-testing" / "bgp"
         protocol_dir.mkdir(parents=True)
@@ -216,19 +240,16 @@ class TestSpecialistDispatchIsJournalled:
         )
 
         assert result.returncode == 0, result.stderr
-        assert "agent_dispatch_complete" in result.stdout
-        entries = _journal_entries(protocol_dir)
-        assert len(entries) == 1
-        assert entries[0]["payload"]["agent"] == agent_type
+        assert _system_message(result) == _stop_line(agent_type)
+        assert _journal_entries(protocol_dir) == []
 
-    def test_subagent_type_only_fallback_journalled(self, tmp_path):
-        """Field-name hedge: a payload with ONLY ``subagent_type`` (no ``agent_type``) must still journal.
+    def test_subagent_type_only_fallback_is_named(self, tmp_path):
+        """Field-name hedge: a payload with ONLY ``subagent_type`` is still recognised.
 
-        ``journaling/contract-inject.py`` -- already registered on this
-        same SubagentStart event -- reads ``subagent_type``, not
-        ``agent_type``; until the real runtime field name is settled (see
-        module docstring), this hook must not silently drop a specialist
-        dispatch just because it arrived under the other spelling.
+        ``journaling/contract-inject.py`` -- registered on SubagentStart --
+        reads ``subagent_type``, not ``agent_type``; until the real runtime
+        field name is settled (see module docstring), this hook must not
+        miss a specialist just because it arrived under the other spelling.
         """
         protocol_dir = tmp_path / "protocol-testing" / "bgp"
         protocol_dir.mkdir(parents=True)
@@ -240,20 +261,14 @@ class TestSpecialistDispatchIsJournalled:
         result = _run(payload, event="SubagentStop", tmp_path=tmp_path)
 
         assert result.returncode == 0, result.stderr
-        assert "agent_dispatch_complete" in result.stdout
-        entries = _journal_entries(protocol_dir)
-        assert len(entries) == 1
-        assert entries[0]["payload"]["agent"] == "ivy-refiner-agent"
+        assert _system_message(result) == _stop_line("ivy-refiner-agent")
+        assert _journal_entries(protocol_dir) == []
 
     def test_agent_type_preferred_over_subagent_type_when_both_present(self, tmp_path):
         """When both fields are present, ``agent_type`` wins.
 
         Matches ``observe.py``'s empirically-populated field.
         """
-        protocol_dir = tmp_path / "protocol-testing" / "bgp"
-        protocol_dir.mkdir(parents=True)
-        _seed_active_workflow(protocol_dir, "refine", "diagnose")
-
         payload = _dispatch_payload(
             "panther-ivy-plugin:ivy-builder-agent",
             subagent_type="panther-ivy-plugin:ivy-refiner-agent",
@@ -261,30 +276,28 @@ class TestSpecialistDispatchIsJournalled:
         result = _run(payload, event="SubagentStop", tmp_path=tmp_path)
 
         assert result.returncode == 0, result.stderr
-        entries = _journal_entries(protocol_dir)
-        assert len(entries) == 1
-        assert entries[0]["payload"]["agent"] == "ivy-builder-agent"
+        assert _system_message(result) == _stop_line("ivy-builder-agent")
 
-    def test_subagent_stop_journals_agent_dispatch_complete(self, tmp_path):
+    def test_a_stop_inside_a_workflow_appends_no_row(self, tmp_path):
+        """The stop of a specialist dispatched inside this session's workflow.
+
+        The payload is the recorded SubagentStop shape (``_recorded_stop``:
+        the keys and order the session event log records for a stop), and the
+        flag is stamped with its session, so the workflow is this session's
+        own: the case in which the completion row used to be written.
+        """
         protocol_dir = tmp_path / "protocol-testing" / "bgp"
         protocol_dir.mkdir(parents=True)
-        _seed_active_workflow(protocol_dir, "refine", "diagnose")
+        _seed_active_workflow(protocol_dir, "refine", "4", session_id="s-rec")
 
-        payload = {
-            "hook_event_name": "SubagentStop",
-            "session_id": "s-1",
-            "agent_id": "a-1",
-            "agent_type": "panther-ivy-plugin:ivy-refiner-agent",
-        }
-        result = _run(payload, event="SubagentStop", tmp_path=tmp_path)
+        result = _run(
+            _recorded_stop("ivy-refiner-agent"), event="SubagentStop", tmp_path=tmp_path
+        )
 
         assert result.returncode == 0, result.stderr
-        assert "agent_dispatch_complete" in result.stdout
-        assert "agent_dispatch_start" not in result.stdout
-        entries = _journal_entries(protocol_dir)
-        assert len(entries) == 1
-        assert entries[0]["payload"]["kind"] == "agent_dispatch_complete"
-        assert entries[0]["payload"]["agent"] == "ivy-refiner-agent"
+        assert _journal_entries(protocol_dir) == []
+        assert _system_message(result) == _stop_line("ivy-refiner-agent")
+        assert "additionalContext" not in result.stdout
 
 
 # ---------------------------------------------------------------------------
@@ -293,17 +306,38 @@ class TestSpecialistDispatchIsJournalled:
 
 
 class TestSpecialistWithoutActiveWorkflow:
-    def test_no_active_workflow_is_noop(self, tmp_path):
+    def test_a_stop_with_no_workflow_draws_the_same_line(self, tmp_path):
         # protocol-testing/ exists (via _run) but no protocol subdir, so no
         # active-workflow file anywhere -- WorkflowContext.current() is None.
         result = _run(
-            _dispatch_payload("panther-ivy-plugin:ivy-refiner-agent"),
+            _recorded_stop("ivy-refiner-agent"),
             event="SubagentStop",
             tmp_path=tmp_path,
         )
         assert result.returncode == 0, result.stderr
-        assert "agent_dispatch_complete" not in result.stdout
-        assert "no active workflow" in result.stdout
+        assert _system_message(result) == _stop_line("ivy-refiner-agent")
+
+    def test_a_dispatch_with_no_workflow_names_the_agent(self, tmp_path):
+        """The transcript says at dispatch which specialist went out unjournalled.
+
+        The payload is the recorded PreToolUse ``Agent`` shape
+        (``_recorded_agent_call``). The recovery card still rides the exit, so
+        the line carries the injection suffix after it.
+        """
+        result = _run(
+            _recorded_agent_call("panther-ivy-plugin:ivy-refiner-agent"),
+            event="PreToolUse",
+            tmp_path=tmp_path,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert _system_message(result).startswith(
+            "[ivy-dispatch] ivy-refiner-agent dispatched outside a workflow; "
+            "nothing journalled; specialist: ivy-refiner-agent (was: <none>) "
+            f"recorded to {_session_file(tmp_path)} -> model "
+        ), _system_message(result)
+        card = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+        assert card.startswith("[ivy-dispatch] Specialist dispatch"), card
 
 
 # ---------------------------------------------------------------------------
@@ -612,6 +646,51 @@ class TestPreToolUseStartPath:
         assert entries[0]["payload"]["kind"] == "agent_dispatch_start"
         assert entries[0]["payload"]["agent"] == "ivy-refiner-agent"
 
+    def test_the_recovery_card_records_a_skip_or_an_abandon_as_an_escalation(self, tmp_path):
+        """Skipping an agent or abandoning a phase is an operational choice, not a determination.
+
+        The card tells the model to journal it as an `escalation` progress row,
+        never as a `decision` row, which points at a determination.
+        """
+        protocol_dir = tmp_path / "protocol-testing" / "bgp"
+        protocol_dir.mkdir(parents=True)
+        _seed_active_workflow(protocol_dir, "refine", "diagnose")
+
+        result = _run(
+            _pretooluse_payload("panther-ivy-plugin:ivy-refiner-agent"),
+            event="PreToolUse",
+            tmp_path=tmp_path,
+        )
+
+        assert result.returncode == 0, result.stderr
+        card = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+        menu = card.split("retry-manually | skip-this-agent | abandon-workflow-phase.", 1)[1]
+        skip, abandon = menu.split("- abandon", 1)
+        assert 'progress{kind: "escalation"' in skip, skip
+        assert '"escalation"' in abandon.split("\n\n", 1)[0], abandon
+        assert "decision" not in card, card
+
+    def test_the_card_states_the_start_row_the_hook_appends(self, tmp_path):
+        """The card's line on the start row says what the hook saw and does, then the act.
+
+        It is a line of text for the model, so it opens with what the hook
+        records and carries no word in capitals for emphasis.
+        """
+        result = _run(
+            _recorded_agent_call("panther-ivy-plugin:ivy-refiner-agent"),
+            event="PreToolUse",
+            tmp_path=tmp_path,
+        )
+
+        assert result.returncode == 0, result.stderr
+        card = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+        (line,) = [ln for ln in card.splitlines() if "agent_dispatch_start" in ln]
+        assert line == (
+            "1. This hook appends agent_dispatch_start at a specialist's dispatch; "
+            "append none yourself."
+        ), line
+        assert not re.search(r"\b[A-Z]{2,}\b", line), line
+
     def test_non_agent_tool_is_noop(self, tmp_path):
         """A broader matcher must not route a Write through the dispatch recorder."""
         protocol_dir = tmp_path / "protocol-testing" / "bgp"
@@ -670,12 +749,12 @@ class TestNamedDispatchTypeRecovery:
         )
 
         assert stop.returncode == 0, stop.stderr
-        assert "agent_dispatch_complete" in stop.stdout
-        assert "not a plugin specialist" not in stop.stdout
-        assert "type recovered from name" in stop.stdout
+        assert _system_message(stop) == _stop_line(
+            "ivy-refiner-agent", " (type recovered from name 'bgp-verify-sweep')"
+        )
 
         kinds = [e["payload"]["kind"] for e in _journal_entries(protocol_dir)]
-        assert kinds == ["agent_dispatch_start", "agent_dispatch_complete"]
+        assert kinds == ["agent_dispatch_start"]
         agents = {e["payload"]["agent"] for e in _journal_entries(protocol_dir)}
         assert agents == {"ivy-refiner-agent"}
 
@@ -1244,10 +1323,44 @@ class TestTriageGatesAreJournalled:
 class TestAMissingCParser:
     """The G0 branch's plan-file read lets the missing-parser error through.
 
-    Any other failure there reads as "no plan file" and the dispatch row is
-    still written. A PyYAML with no C parser is an install every journal read
-    shares, so it reaches the crash guard, which names it.
+    Any other failure there still writes the dispatch row with no plan file,
+    and pushes one warning naming the function and the exception, so a failed
+    read no longer looks like a plan that names none. A PyYAML with no C
+    parser is an install every journal read shares, so it reaches the crash
+    guard, which names it.
     """
+
+    _WARNING = (
+        "[ivy-dispatch] _journal_gate_dispatched: the last plan_approved row was "
+        "not read (ValueError: torn yaml); gate_dispatched g0 written with no plan file"
+    )
+
+    @classmethod
+    def _g0(cls, monkeypatch, tmp_path, entries):
+        """Load the hook with a G0 context and a journal read that runs ``entries``.
+
+        Returns the module and the list the patched ``append_journal_event``
+        fills with each payload it was given.
+        """
+        import types
+
+        dispatch = cls._dispatch(monkeypatch)
+        ctx = types.SimpleNamespace(
+            protocol_dir=str(tmp_path), workflow="build", phase="1"
+        )
+        monkeypatch.setattr(
+            dispatch,
+            "WorkflowContext",
+            types.SimpleNamespace(current=lambda session_id=None: ctx),
+        )
+        appended: list[dict] = []
+        monkeypatch.setattr(
+            dispatch,
+            "append_journal_event",
+            lambda _dir, _type, payload, *_a, **_k: appended.append(payload) or True,
+        )
+        monkeypatch.setattr(dispatch, "load_entries", entries)
+        return dispatch, appended
 
     @staticmethod
     def _dispatch(monkeypatch):
@@ -1292,6 +1405,66 @@ class TestAMissingCParser:
         with pytest.raises(missing):
             dispatch._journal_gate_dispatched("g0", {}, "sess-c-parser")
         assert len(appended) == 1, "nothing is written when the journal cannot be read"
+
+    def test_a_failed_read_pushes_one_warning_and_still_writes_the_row(
+        self, monkeypatch, tmp_path
+    ):
+        """The warning names the function and the exception, word for word."""
+
+        def entries(_path):
+            raise ValueError("torn yaml")
+
+        dispatch, appended = self._g0(monkeypatch, tmp_path, entries)
+        warned: list[str] = []
+        monkeypatch.setattr(dispatch, "push_warning", warned.append)
+        monkeypatch.setattr(dispatch, "emit_hook_output", lambda *_a, **_k: None)
+
+        dispatch._journal_gate_dispatched("g0", {}, "sess-g0-read")
+
+        assert warned == [self._WARNING]
+        assert [p["artifact"] for p in appended] == [None]
+
+    def test_the_failed_read_warning_reaches_the_runs_emitted_line(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        """The branch emits after the read, so the warning rides that user line."""
+
+        def entries(_path):
+            raise ValueError("torn yaml")
+
+        dispatch, appended = self._g0(monkeypatch, tmp_path, entries)
+
+        dispatch._journal_gate_dispatched("g0", {}, "sess-g0-read")
+
+        line = json.loads(capsys.readouterr().out)["systemMessage"]
+        assert self._WARNING in line
+        assert "[ivy-gate] gate_dispatched appended to journal" in line
+        assert len(appended) == 1
+
+    @pytest.mark.parametrize(
+        ("rows", "artifact"),
+        [
+            ([], None),
+            (
+                [{"type": "plan_approved", "payload": {"plan_file": "/plans/p.md"}}],
+                "/plans/p.md",
+            ),
+        ],
+        ids=["no-plan-approved-row", "a-plan-file"],
+    )
+    def test_a_read_that_succeeds_pushes_no_warning(
+        self, monkeypatch, tmp_path, rows, artifact
+    ):
+        """A journal with no plan file is not a failure, and says nothing."""
+        dispatch, appended = self._g0(monkeypatch, tmp_path, lambda _path: rows)
+        warned: list[str] = []
+        monkeypatch.setattr(dispatch, "push_warning", warned.append)
+        monkeypatch.setattr(dispatch, "emit_hook_output", lambda *_a, **_k: None)
+
+        dispatch._journal_gate_dispatched("g0", {}, "sess-g0-read")
+
+        assert warned == []
+        assert [p["artifact"] for p in appended] == [artifact]
 
 
 # ---------------------------------------------------------------------------
@@ -1388,6 +1561,8 @@ class TestAGateRefusesAGatedSpecialist:
         assert "g2" in reason and "minip_stack/x.ivy" in reason
         assert "fan it out" in reason
         assert _starts(protocol_dir) == [], "a refused dispatch wrote a start row"
+        bar_file = _session_file(tmp_path, "s-1")
+        assert not bar_file.exists(), "a refused dispatch named a specialist"
 
     def test_a_held_gate_refuses_the_dispatch_and_names_the_question(self, tmp_path):
         protocol_dir = _minip(
@@ -1509,3 +1684,415 @@ class TestAGateRefusesAGatedSpecialist:
         )
 
         assert not _denied(result)
+
+
+# ---------------------------------------------------------------------------
+# A gate's GAP tickets refuse its next run
+# ---------------------------------------------------------------------------
+#
+# An UNSOUND vote of G1-G5 opens a GAP work ticket per finding. While any of a
+# gate's tickets in the home is open and not deferred, a critic dispatched for
+# that gate is refused before its tally opens, so a refused fan-out leaves no
+# half-open tally behind. The four specialists are not refused by the tickets:
+# the user's "fix" answer still sends the repairer.
+
+
+def _gap_ticket(protocol_dir: Path, n: int, gate: str = "g2", **fields) -> str:
+    """Write a GAP ticket shaped as the gate tally writer writes it; return its id."""
+    tid = f"t-{n:012x}"
+    folder = protocol_dir / ".panther-ivy" / "tickets"
+    folder.mkdir(parents=True, exist_ok=True)
+    row = {"home": protocol_dir.name, "event_id": "v-unsound"}
+    ticket = {
+        "id": tid,
+        "kind": "work",
+        "text": f"[GAP: #201] a missing guard at minip_stack/x.ivy:3 ({gate.upper()} UNSOUND)",
+        "opened_at": "2026-10-12T07:00:00+00:00",
+        "opened_by": "gate_tally_writer",
+        "blockers": [],
+        "notes": [],
+        "history": [],
+        "opener": {"kind": "journal_row", **row},
+        "opened_citations": [
+            {
+                "kind": "journal_row",
+                "pointer": row,
+                "attached_at": "2026-10-12T07:00:00+00:00",
+                "attached_by": "s-1",
+                "at_settling": True,
+                "note": f"the {gate.upper()} gate_verdict",
+                "payload_copy": {"gate": gate, "verdict": "unsound", "vote": "2-of-3"},
+            }
+        ],
+    }
+    ticket.update(fields)
+    (folder / f"{tid}.yaml").write_text(yaml.safe_dump(ticket))
+    return tid
+
+
+def _critic(description: str, session_id: str | None = "s-1") -> dict:
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {
+            "subagent_type": "panther-ivy-plugin:g-fidelity-critic",
+            "description": description,
+            "prompt": "gate_rubric=references/critic_prompts/g2_modeling.md",
+        },
+    }
+    if session_id is not None:
+        payload["session_id"] = session_id
+    return payload
+
+
+def _tallies(tmp_path: Path) -> list[Path]:
+    """Every gate's tally the run left anywhere in the sandbox: ``gate-tally/<gate>.json``."""
+    return sorted(p for p in tmp_path.rglob("gate-tally/*.json") if p.is_file())
+
+
+def _reason(result: subprocess.CompletedProcess) -> str:
+    return _envelope(result)["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+class TestAGapTicketRefusesTheGatesReRun:
+    def test_an_open_gap_ticket_refuses_its_gates_critic(self, tmp_path):
+        protocol_dir = _minip(tmp_path, [])
+        tid = _gap_ticket(protocol_dir, 1)
+
+        result = _run(_critic("G2 critic 1"), event="PreToolUse", tmp_path=tmp_path)
+
+        assert result.returncode == 0, result.stderr
+        assert _denied(result)
+        assert tid in _reason(result)
+        assert _tallies(tmp_path) == [], "a refused critic opened a tally"
+
+    def test_the_users_line_names_the_gate_the_home_and_the_tickets(self, tmp_path):
+        protocol_dir = _minip(tmp_path, [])
+        tid = _gap_ticket(protocol_dir, 1)
+
+        result = _run(_critic("G2 critic 1"), event="PreToolUse", tmp_path=tmp_path)
+
+        message = _envelope(result)["systemMessage"]
+        assert message.startswith("[ivy-dispatch] refused g2 re-run on minip: 1 open GAP ticket")
+        assert tid in message
+
+    def test_the_reason_names_every_ticket_and_both_ways_out(self, tmp_path):
+        protocol_dir = _minip(tmp_path, [])
+        first = _gap_ticket(protocol_dir, 1)
+        second = _gap_ticket(protocol_dir, 2)
+
+        reason = _reason(_run(_critic("G2 critic 1"), event="PreToolUse", tmp_path=tmp_path))
+
+        assert first in reason and second in reason
+        assert 'act="claim"' in reason
+        assert 'act="close"' in reason and '"word": "done"' in reason
+        assert 'act="defer"' in reason and '"by": "user"' in reason and '"record_id"' in reason
+        assert "Only the user defers" in reason
+        assert 'protocol="minip"' in reason
+
+    def test_every_critic_of_the_fan_out_is_refused_and_no_tally_opens(self, tmp_path):
+        protocol_dir = _minip(tmp_path, [])
+        _gap_ticket(protocol_dir, 1)
+
+        results = [
+            _run(_critic(f"G2 critic {n}"), event="PreToolUse", tmp_path=tmp_path)
+            for n in (1, 2, 3)
+        ]
+
+        assert all(_denied(r) for r in results)
+        assert _tallies(tmp_path) == []
+
+    def test_a_critic_of_another_gate_runs_and_opens_its_tally(self, tmp_path):
+        """The control for the tally check: an allowed critic does leave a tally file."""
+        protocol_dir = _minip(tmp_path, [])
+        _gap_ticket(protocol_dir, 1, "g2")
+
+        result = _run(_critic("G3 critic 1"), event="PreToolUse", tmp_path=tmp_path)
+
+        assert result.returncode == 0, result.stderr
+        assert not _denied(result)
+        assert _tallies(tmp_path) != []
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            pytest.param(
+                {"close": {"by": "holder", "at": "2026-10-12T08:00:00+00:00", "word": "done"}},
+                id="closed",
+            ),
+            pytest.param({"deferral": {"on": "2026-10-12", "citations": []}}, id="deferred"),
+        ],
+    )
+    def test_a_cleared_ticket_lets_the_re_run_through(self, tmp_path, fields):
+        protocol_dir = _minip(tmp_path, [])
+        _gap_ticket(protocol_dir, 1, **fields)
+
+        result = _run(_critic("G2 critic 1"), event="PreToolUse", tmp_path=tmp_path)
+
+        assert not _denied(result)
+
+    def test_a_gap_ticket_never_refuses_the_specialist_a_fix_sends(self, tmp_path):
+        protocol_dir = _minip(
+            tmp_path,
+            [
+                _owed("g2", 30),
+                _verdict_row("g2", 20, "unsound", tally="UNSOUND/UNSOUND/SOUND"),
+                _verdict_row("g2", 10, "unsound", vote="user", tier="user", answer="fix"),
+            ],
+        )
+        _gap_ticket(protocol_dir, 1)
+
+        result = _run(
+            _pretooluse_payload("ivy-refiner-agent"), event="PreToolUse", tmp_path=tmp_path
+        )
+
+        assert not _denied(result)
+        assert len(_starts(protocol_dir)) == 1
+
+    @pytest.mark.parametrize("gate", ["g0", "g6", "g7"])
+    def test_a_gate_that_opens_no_gap_ticket_is_never_refused(self, tmp_path, gate):
+        protocol_dir = _minip(tmp_path, [])
+        _gap_ticket(protocol_dir, 1, gate)
+
+        result = _run(_critic(f"{gate.upper()} critic 1"), event="PreToolUse", tmp_path=tmp_path)
+
+        assert not _denied(result)
+
+    def test_with_no_active_workflow_no_critic_is_refused(self, tmp_path):
+        protocol_dir = _minip(tmp_path, [], workflow=False)
+        _gap_ticket(protocol_dir, 1)
+
+        result = _run(_critic("G2 critic 1"), event="PreToolUse", tmp_path=tmp_path)
+
+        assert not _denied(result)
+
+    def test_a_critic_payload_naming_no_session_is_not_refused(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("IVY_SESSION_ID", "s-1")
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s-1")
+        protocol_dir = _minip(tmp_path, [])
+        _gap_ticket(protocol_dir, 1)
+
+        result = _run(_critic("G2 critic 1", session_id=None), event="PreToolUse", tmp_path=tmp_path)
+
+        assert not _denied(result)
+
+    def test_an_unreadable_ticket_file_is_named_on_the_line(self, tmp_path):
+        protocol_dir = _minip(tmp_path, [])
+        tid = _gap_ticket(protocol_dir, 1)
+        (protocol_dir / ".panther-ivy" / "tickets" / "t-00000000000f.yaml").write_text("{not: [")
+
+        result = _run(_critic("G2 critic 1"), event="PreToolUse", tmp_path=tmp_path)
+
+        assert _denied(result)
+        message = _envelope(result)["systemMessage"]
+        assert "t-00000000000f.yaml" in message and tid in message
+
+
+# ---------------------------------------------------------------------------
+# The status bar's specialist entry
+# ---------------------------------------------------------------------------
+
+
+def _recorded_start(
+    agent_type: str, agent_id: str = "a0123456789abcdef", session_id: str = "s-rec"
+) -> dict:
+    """A SubagentStart payload in the shape the session event log records.
+
+    A specialist's start carries its ``agent_id`` and an ``agent_type``, the
+    prefixed type of an unnamed dispatch; its stop carries the same two, beside
+    ``stop_hook_active``.
+    """
+    return {
+        "hook_event_name": "SubagentStart",
+        "session_id": session_id,
+        "agent_id": agent_id,
+        "agent_type": agent_type,
+    }
+
+
+_META = "panther-ivy-plugin:ivy-meta-agent"
+_TRIAGE = "panther-ivy-plugin:ivy-triage-agent"
+
+
+class TestTheBarsSpecialistEntry:
+    """The hook keeps the specialist the status bar names.
+
+    The bar names the specialist dispatched last in this window and marks it
+    while it runs: the name is written at the dispatch, the agent's id joins the
+    running list at its start and leaves it at its stop, the name is replaced
+    only by the next dispatch, and the others still running are counted. Each
+    write is a line naming what was recorded, from the library's outcome.
+    """
+
+    def _line(self, result: subprocess.CompletedProcess) -> str:
+        assert result.returncode == 0, result.stderr
+        return _system_message(result).split(" -> model ", 1)[0]
+
+    def test_a_dispatch_names_the_specialist(self, tmp_path):
+        result = _run(
+            _recorded_agent_call(_META), event="PreToolUse", tmp_path=tmp_path
+        )
+
+        assert self._line(result) == (
+            "[ivy-dispatch] ivy-meta-agent dispatched outside a workflow; nothing "
+            "journalled; specialist: ivy-meta-agent (was: <none>) recorded to "
+            f"{_session_file(tmp_path)}"
+        )
+        assert _specialist_entry(tmp_path) == {"agent": "ivy-meta-agent", "running": []}
+
+    def test_a_dispatch_inside_a_workflow_names_it_too(self, tmp_path):
+        protocol_dir = tmp_path / "protocol-testing" / "bgp"
+        protocol_dir.mkdir(parents=True)
+        _seed_active_workflow(protocol_dir, "refine", "4", session_id="s-rec")
+
+        result = _run(
+            _recorded_agent_call("panther-ivy-plugin:ivy-refiner-agent"),
+            event="PreToolUse",
+            tmp_path=tmp_path,
+        )
+
+        assert self._line(result).endswith(
+            "; specialist: ivy-refiner-agent (was: <none>) recorded to "
+            f"{_session_file(tmp_path)}"
+        ), self._line(result)
+        assert len(_journal_entries(protocol_dir)) == 1
+        assert _specialist_entry(tmp_path)["agent"] == "ivy-refiner-agent"
+
+    def test_a_start_marks_it_running(self, tmp_path):
+        _run(_recorded_agent_call(_META), event="PreToolUse", tmp_path=tmp_path)
+
+        result = _run(_recorded_start(_META), event="SubagentStart", tmp_path=tmp_path)
+
+        assert self._line(result) == (
+            "[ivy-dispatch] ivy-meta-agent started; specialist: ivy-meta-agent "
+            f"running (was: ivy-meta-agent) recorded to {_session_file(tmp_path)}"
+        )
+        assert _specialist_entry(tmp_path) == {
+            "agent": "ivy-meta-agent",
+            "running": [{"id": "a0123456789abcdef", "agent": "ivy-meta-agent"}],
+        }
+
+    def test_its_stop_clears_the_mark_and_keeps_the_name(self, tmp_path):
+        _run(_recorded_agent_call(_META), event="PreToolUse", tmp_path=tmp_path)
+        _run(_recorded_start(_META), event="SubagentStart", tmp_path=tmp_path)
+
+        result = _run(_recorded_stop(_META), event="SubagentStop", tmp_path=tmp_path)
+
+        assert self._line(result) == (
+            "[ivy-dispatch] ivy-meta-agent returned; the journal records a specialist "
+            "at its dispatch only; specialist: ivy-meta-agent (was: ivy-meta-agent "
+            f"running) recorded to {_session_file(tmp_path)}"
+        )
+        assert _specialist_entry(tmp_path) == {"agent": "ivy-meta-agent", "running": []}
+
+    def test_a_second_stop_for_the_same_agent_changes_nothing(self, tmp_path):
+        """Claude Code's hand-back reminder can stop one agent twice."""
+        _run(_recorded_agent_call(_META), event="PreToolUse", tmp_path=tmp_path)
+        _run(_recorded_start(_META), event="SubagentStart", tmp_path=tmp_path)
+        _run(_recorded_stop(_META), event="SubagentStop", tmp_path=tmp_path)
+        second = dict(_recorded_stop(_META), stop_hook_active=True)
+
+        result = _run(second, event="SubagentStop", tmp_path=tmp_path)
+
+        assert self._line(result) == _stop_line("ivy-meta-agent")
+        assert _specialist_entry(tmp_path) == {"agent": "ivy-meta-agent", "running": []}
+
+    def test_a_second_start_of_one_agent_changes_nothing(self, tmp_path):
+        _run(_recorded_agent_call(_META), event="PreToolUse", tmp_path=tmp_path)
+        _run(_recorded_start(_META), event="SubagentStart", tmp_path=tmp_path)
+
+        result = _run(_recorded_start(_META), event="SubagentStart", tmp_path=tmp_path)
+
+        assert self._line(result) == (
+            "[ivy-noop] ivy-meta-agent started; specialist unchanged (ivy-meta-agent running)"
+        )
+        assert len(_specialist_entry(tmp_path)["running"]) == 1
+
+    def test_a_stop_of_an_agent_not_running_leaves_the_file_alone(self, tmp_path):
+        """Every agent's stop reaches the hook; one not on the bar neither writes nor locks."""
+        result = _run(_recorded_stop(""), event="SubagentStop", tmp_path=tmp_path)
+
+        assert self._line(result) == (
+            "[ivy-noop] SubagentStop of a0123456…: no agent type carried"
+        )
+        folder = _session_file(tmp_path).parent
+        assert not list(folder.glob("statusline-session.json*")), sorted(
+            folder.iterdir()
+        )
+
+    def test_a_stop_is_matched_by_its_id_whatever_type_it_carries(self, tmp_path):
+        _run(_recorded_agent_call(_META), event="PreToolUse", tmp_path=tmp_path)
+        _run(_recorded_start(_META), event="SubagentStart", tmp_path=tmp_path)
+
+        result = _run(_recorded_stop(""), event="SubagentStop", tmp_path=tmp_path)
+
+        assert self._line(result) == (
+            "[ivy-dispatch] SubagentStop of a0123456…: no agent type carried; "
+            "specialist: ivy-meta-agent (was: ivy-meta-agent running) recorded to "
+            f"{_session_file(tmp_path)}"
+        )
+        assert _specialist_entry(tmp_path)["running"] == []
+
+    def test_the_others_still_running_are_counted(self, tmp_path):
+        _run(_recorded_agent_call(_META), event="PreToolUse", tmp_path=tmp_path)
+        _run(_recorded_start(_META, "a-meta"), event="SubagentStart", tmp_path=tmp_path)
+        _run(_recorded_agent_call(_TRIAGE), event="PreToolUse", tmp_path=tmp_path)
+
+        started = _run(
+            _recorded_start(_TRIAGE, "a-triage"),
+            event="SubagentStart",
+            tmp_path=tmp_path,
+        )
+        stopped = _run(
+            _recorded_stop(_TRIAGE, "a-triage"), event="SubagentStop", tmp_path=tmp_path
+        )
+
+        assert self._line(started).endswith(
+            "specialist: ivy-triage-agent running +1 (was: ivy-triage-agent +1) "
+            f"recorded to {_session_file(tmp_path)}"
+        ), self._line(started)
+        assert self._line(stopped).endswith(
+            "specialist: ivy-triage-agent +1 (was: ivy-triage-agent running +1) "
+            f"recorded to {_session_file(tmp_path)}"
+        ), self._line(stopped)
+        assert _specialist_entry(tmp_path) == {
+            "agent": "ivy-triage-agent",
+            "running": [{"id": "a-meta", "agent": "ivy-meta-agent"}],
+        }
+
+    @pytest.mark.parametrize(
+        "agent_type",
+        ["Explore", "panther-ivy-plugin:g-plan-critic", "workflow-subagent"],
+    )
+    def test_any_other_start_records_nothing(self, tmp_path, agent_type):
+        result = _run(
+            _recorded_start(agent_type), event="SubagentStart", tmp_path=tmp_path
+        )
+
+        assert (
+            self._line(result)
+            == f"[ivy-noop] {agent_type} started: not a plugin specialist"
+        )
+        assert not _session_file(tmp_path).exists()
+
+    def test_another_agents_dispatch_records_nothing(self, tmp_path):
+        result = _run(
+            _recorded_agent_call("Explore"), event="PreToolUse", tmp_path=tmp_path
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert not _session_file(tmp_path).exists()
+
+    def test_a_payload_naming_no_session_records_nothing(self, tmp_path):
+        result = _run(
+            _recorded_agent_call(_META, session_id=""),
+            event="PreToolUse",
+            tmp_path=tmp_path,
+        )
+
+        # The run's own record warnings lead the line; the hook's part is last.
+        assert self._line(result).split(" | ")[-1] == (
+            "[ivy-noop] ivy-meta-agent dispatched outside a workflow; nothing "
+            "journalled; specialist not recorded (the hook input names no session)"
+        )
+        assert not list(tmp_path.rglob("statusline-session.json"))

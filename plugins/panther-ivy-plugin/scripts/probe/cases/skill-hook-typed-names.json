@@ -1,0 +1,55 @@
+{
+  "description": "The skill hook sees a typed plugin skill or command and a bare Skill call of ours: record/skill-invocation.py, registered on UserPromptExpansion with the matcher ^panther-ivy-plugin: as well as on PostToolUse Skill, gives the [ivy-skill] line for each typed name of this plugin and sets the session-activity flag. Three messages: a typed skill (reference-drift), a typed command (hook-outcomes), then one Skill call with the bare name reference-drift. No typed context: fork skill: on Claude Code 2.1.296 a typed fork skill sent as a stream-json message fired no UserPromptExpansion at all (ivy-syntax was typed and no hook lookup followed), so no hook can see it and the case has nothing to check there. SCORED BY ITS CHECKS: the lines are systemMessage text, which no delivery check sees, so the debug log's hook lines are read. The command is reached only by typing in this run, so its signal in signals.log (written because IVY_SESSION_ACTIVITY_LOG is 1) shows the typed path set the flag. The bare call's check reads the plugin-branch line; a model that sends the prefixed name passes it without testing the bare path, so read the Skill call's tool_input in the transcript before relying on it. A haiku main thread and a settings deny of every other tool keep each typed body from being carried out at the run's expense; the case runs with cwd {scratch} for the reasons skill-row-name gives. Cost: two typed bodies and one skill body read into context.",
+  "messages": [
+    "/panther-ivy-plugin:reference-drift",
+    "/panther-ivy-plugin:hook-outcomes",
+    "Use the Skill tool exactly once. Set skill to the bare name reference-drift, exactly those fourteen characters with no prefix and no colon, and send no args. Do not follow the skill's instructions and do not call any other tool. Then reply with the single word DONE."
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_SESSION_ACTIVITY_LOG": "1"
+  },
+  "expect": {
+    "scored_by": "checks",
+    "event": "UserPromptExpansion",
+    "hook": "record/skill-invocation.py",
+    "files": [
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-skill] reference-drift typed by the user"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-skill] command hook-outcomes typed by the user"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/signals.log",
+        "contains": "skill:panther-ivy-plugin:hook-outcomes"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "[ivy-skill] non-plugin skill: reference-drift"
+      }
+    ]
+  },
+  "allowed_tools": "Skill",
+  "settings": {
+    "model": "haiku",
+    "permissions": {
+      "deny": [
+        "Agent",
+        "Task",
+        "Bash",
+        "Read",
+        "Grep",
+        "Glob",
+        "Write",
+        "Edit",
+        "NotebookEdit",
+        "WebFetch",
+        "WebSearch"
+      ]
+    }
+  },
+  "max_turns": 4
+}

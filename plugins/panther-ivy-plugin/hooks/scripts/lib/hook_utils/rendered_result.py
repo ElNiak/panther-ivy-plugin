@@ -1,63 +1,53 @@
 #!/usr/bin/env python3
 """Parser for ivy-lsp tool results as a PostToolUse hook actually receives them.
 
-Two shapes arrive, and both reduce to the same :class:`RenderedResult`:
+Every ivy-tools reply is markdown that opens with its **reply header**: the
+fixed block that states the outcome, the context banner, where the whole
+result is kept, and the values hooks read. ivy-lsp writes it with
+``format_reply_header`` and sends no ``structuredContent`` on stdio, so Claude
+Code delivers the markdown to the model and to the hooks alike (observed on
+Claude Code 2.1.312: a hook receives the reply as a list of text blocks, which
+:func:`lib.hook_utils.io.unwrap_tool_response` joins).
 
-* **The result dict as JSON text** -- the shape on the wire. ivy-lsp renders
-  every result to markdown with ``formatters/*`` but also attaches the raw
-  dict as ``structuredContent`` (``ivy_lsp/mcp/tools/__init__.py:627-634``),
-  and Claude Code (2.1.260 through 2.1.263, observed 2026-09-07) prefers
-  that field: the model and the hooks get ``JSON.stringify(dict)`` and the
-  text blocks are dropped. :func:`_from_structured` reads the dict's
-  ``outcome`` block -- the contract vendored as ``lib/outcome_contract.py``,
-  which the server derives from what it actually evaluated -- and falls back
-  to the old ``success`` derivation only for a server that sends none.
-* **The rendered markdown** -- what the formatters produce, and what a
-  server without ``structuredContent`` would deliver. Every markdown branch
-  below mirrors one formatter primitive or call site:
+The header is read with ``parse_reply_header`` from the vendored contract,
+``lib/outcome_contract.py``, which is byte-identical to the engine's
+``ivy_lsp/mcp/outcome.py`` (``tests/test_outcome_contract_parity.py``): the
+writer and the reader are one module, so the grammar cannot drift between the
+repos. It returns the header's values under the result dict's own field names,
+and :func:`_from_header` maps them onto a :class:`RenderedResult`.
 
-* ``## Verification: PASS|FAIL|VACUOUS|INCOMPLETE|ERROR`` /
-  ``## Compilation: SUCCESS|FAIL`` --
-  ``formatters/verification.py::_format_ivy_verify`` / ``_format_ivy_compile``.
-  ``NOT_RUN`` is the word the verify formatter wrote for a timed-out run
-  before the contract; it still parses, for payloads captured back then.
-* ``**Key**: value`` -- ``formatters/primitives.py::_kv``.
-* ``### Failed Checks (n/total)`` then ``**<isolate>** / <ctx>:`` --
-  ``_format_ivy_verify``'s ``check_results`` branch.
-* ``### Error Summary`` -- ``formatters/primitives.py::_section``.
-* ``**Error** -- msg`` (no heading) -- ``formatters/__init__.py::format_error``.
-* a ```` ```json ```` fence -- ``formatters/__init__.py::_format_generic``,
-  the only path back to a structured dict.
+A reply that does not open with a header reads as no verdict at all
+(``"unknown"``), never as a failure: there is no JSON fallback.
+
+Three things are read from the body, below the header, because the header does
+not carry them:
+
 * the ``*Truncated at N chars...*`` trailer --
-  ``ivy_lsp/mcp/tools/__init__.py::_truncate_if_needed``.
+  ``ivy_lsp/mcp/tools/__init__.py::_truncate_if_needed``, which cuts the body
+  only, so the header is always whole;
+* the ``### Error Summary`` section -- ``formatters/primitives.py::_section``;
+* the ``## Verification:`` / ``## Compilation:`` heading, only to name the tool
+  when the caller does not.
 
 Stdlib only, by design: the plugin's hooks must work on a machine where
-ivy-lsp is not importable. ``tests/test_rendered_result_roundtrip.py`` is
-what pins these patterns to the server's real output.
+ivy-lsp is not importable. The one import from outside the standard library
+is the vendored contract, itself stdlib-only.
+``tests/test_rendered_result_roundtrip.py`` pins this parser to the server's
+real output.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Literal
 
-
-# `_kv` writes at column 0. The blockquote banner packs several pairs onto one
-# line, so anchoring here deliberately keeps it out of `kv`.
-_KV_RE = re.compile(r"^\*\*(?P<key>[^*]+)\*\*:\s*(?P<value>.*)$", re.MULTILINE)
-
-_FAILED_CHECKS_RE = re.compile(
-    r"^###\s+Failed Checks\s*\((?P<failed>\d+)/(?P<total>\d+)\)\s*$", re.MULTILINE
+from lib.outcome_contract import (
+    WITNESS_NO_OBLIGATIONS,
+    nothing_to_prove_clause,
+    parse_reply_header,
 )
-
-_ISOLATE_RE = re.compile(r"^\*\*(?P<isolate>.+?)\*\*\s+/\s+.*:$")
-
-_ERROR_RE = re.compile(r"^\*\*Error\*\*\s+--\s+(?P<message>.*)$", re.MULTILINE)
-
-_JSON_FENCE_RE = re.compile(r"^```json\n(?P<body>.*?)\n```$", re.MULTILINE | re.DOTALL)
 
 _TRUNCATION_RE = re.compile(r"\n\n---\n\*Truncated at \d+ chars\..*?\*\s*$", re.DOTALL)
 
@@ -88,20 +78,22 @@ PER_ACTION_CAVEAT = (
     "properties were not checked."
 )
 
+#: How many names one hook line prints; the rest are counted as ``+k more``.
+#: Shared by the verdict line's nothing-to-prove clause
+#: (``render/tool-result.py``) and the ``ivy_manifest`` digest's stale list
+#: (:func:`_manifest_pairs`), so no hook line names more than this many.
+NAMES_SHOWN_PER_LINE = 3
+
 Outcome = Literal["passed", "failed", "vacuous", "incomplete", "error", "unknown"]
 
-# One status, one token. `_format_ivy_compile` writes SUCCESS where
-# `_format_ivy_verify` writes PASS and both mean the same thing; the four
-# below them are the outcome contract's (`lib/outcome_contract.py`). Legacy
-# `NOT_RUN` keeps landing on `unknown`, which is where it landed before.
+# One status, one token: the outcome contract's five statuses
+# (`lib/outcome_contract.py`), each read from the header's `**Outcome**` line.
 _STATUS_OUTCOMES: dict[str, Outcome] = {
     "PASS": "passed",
-    "SUCCESS": "passed",
     "FAIL": "failed",
     "VACUOUS": "vacuous",
     "INCOMPLETE": "incomplete",
     "ERROR": "error",
-    "NOT_RUN": "unknown",
 }
 
 
@@ -114,21 +106,11 @@ def _alternation(words: Iterable[str]) -> str:
     )
 
 
-# `NOT_RUN` is legacy. The server says `INCOMPLETE` since the outcome contract
-# landed, but payloads captured before it still have to parse.
-# Both alternations are built from the two tables above, so a heading kind or
-# a status added to its table parses with no second edit here.
+# The heading names the tool when the caller does not; its status word is the
+# formatter's and is not read, because the header states the status.
 _HEADING_RE = re.compile(
-    rf"^##\s+(?P<kind>{_alternation(_HEADING_KIND_TO_TOOL)}):\s*"
-    rf"(?P<status>{_alternation(_STATUS_OUTCOMES)})\s*$",
-    re.MULTILINE,
+    rf"^##\s+(?P<kind>{_alternation(_HEADING_KIND_TO_TOOL)}):", re.MULTILINE
 )
-
-#: The closed vocabulary :meth:`RenderedResult.outcome` returns. Published so
-#: a consumer can assert it handles every member: a renderer or a gate that
-#: branches on two of these mishandles the other four in silence, and
-#: `record/workflow-error.py` indexes a dict with the result.
-OUTCOME_TOKENS: frozenset[str] = frozenset(_STATUS_OUTCOMES.values())
 
 #: One display word per token, for the hooks that show an outcome to a reader:
 #: `record/workflow-error.py`'s G4 status hint and `render/tool-result.py`'s
@@ -145,6 +127,12 @@ OUTCOME_LABELS: dict[Outcome, str] = {
     "unknown": "UNKNOWN",
 }
 
+#: The closed vocabulary :meth:`RenderedResult.outcome` returns. Published so
+#: a consumer can assert it handles every member: a renderer or a gate that
+#: branches on two of these mishandles the other four in silence, and
+#: `record/workflow-error.py` indexes a dict with the result.
+OUTCOME_TOKENS: frozenset[str] = frozenset(OUTCOME_LABELS)
+
 # Statuses whose `detail` describes a failure. `record/workflow-error.py`
 # journals an `error` event from `RenderedResult.error`, so a VACUOUS run --
 # which did not fail -- must not carry one, while an INCOMPLETE run must:
@@ -154,45 +142,46 @@ _ERROR_BEARING_STATUSES = frozenset({"FAIL", "ERROR", "INCOMPLETE"})
 
 @dataclass(frozen=True)
 class RenderedResult:
-    """One parsed ivy-lsp markdown tool result.
+    """One parsed ivy-lsp tool result.
 
     Attributes:
-        tool: ``"ivy_verify"`` / ``"ivy_compile"`` when the text carries the
-            matching ``##`` heading, else ``None``. ``None`` is the normal
-            case for an error render and for any tool without a dedicated
-            heading.
+        tool: The bare tool name the caller passed, else ``"ivy_verify"`` /
+            ``"ivy_compile"`` when the body carries the matching ``##``
+            heading or the header names failed checks, else ``None``.
         status: The contract's ``"PASS"``, ``"FAIL"``, ``"VACUOUS"``,
-            ``"INCOMPLETE"`` or ``"ERROR"`` -- from the result dict's
-            ``outcome`` block on the JSON path, or from the ``##`` heading
-            on the markdown one -- plus ``"SUCCESS"``, which is the word
-            ``ivy_compile``'s formatter writes for a pass. ``None`` when the
-            result carries no verdict at all. Legacy ``"NOT_RUN"`` still
-            parses: it is what the markdown formatter wrote for a timed-out
-            run before ``INCOMPLETE`` replaced it.
+            ``"INCOMPLETE"`` or ``"ERROR"``, from the header's ``**Outcome**``
+            line. ``None`` when the reply opens with no header.
         reason: The contract's closed-taxonomy word for *why* the status is
-            what it is -- ``"timeout"``, ``"empty_scope"``, ... None on the
-            markdown path, whose heading carries the status alone.
+            what it is -- ``"timeout"``, ``"empty_scope"``, ... -- or None.
         detail: The contract's human-readable sentence for the status.
             Filled for every status, unlike ``error``, which is filled only
             for the three whose detail describes a failure: a VACUOUS run
             has a detail worth showing and no failure to journal.
         mode: The contract's ``outcome.mode`` -- ``"fan_out"``,
             ``"action"`` or ``"action_fan_out"`` -- or None for a
-            whole-file or whole-isolate run, and always None on the markdown
-            path. A per-action mode is never a whole-isolate word
-            (:func:`scope_phrase`).
-        kv: Every column-0 ``**Key**: value`` line, keyed without the
-            asterisks, value stripped of surrounding backticks. On the JSON
-            path a per-action result's ``outcome.subject`` is its ``Action``,
-            with the ``Isolate`` read from the detail's prefix when it can be.
-        failed_isolates: Isolates named under ``### Failed Checks``, in
-            document order, deduplicated.
-        failed_count: The ``n`` of ``### Failed Checks (n/total)``.
-        total_count: The ``total`` of the same heading.
-        error: Message of a ``**Error** -- msg`` render (first line only).
+            whole-file or whole-isolate run. A per-action mode is never a
+            whole-isolate word (:func:`scope_phrase`).
+        kv: The header's hook-read values under their display labels
+            (``Isolate``, ``Action``, ``Duration``, ``Target``, ``File``,
+            ``Protocol``, ``Test``, ``IUT``, ``Trusted``, ``Axioms``). A
+            per-action result's ``outcome.subject`` is its ``Action``, with
+            the ``Isolate`` read from the detail's prefix when it can be.
+        failed_isolates: The isolates of the header's ``**Failed checks**``
+            line, in order, deduplicated.
+        failed_count: The failed count of the same line.
+        total_count: The total of the same line.
+        error: The failure's message, for the three error-bearing statuses:
+            the detail, else the header's ``**Message**``, else the body's
+            error summary.
         error_summary: Body of the ``### Error Summary`` section.
-        fenced_json: First ```` ```json ```` fence that parses to a dict.
+        header: The reply header as the vendored reader returns it: every
+            value under the result dict's own field name. ``None`` when the
+            reply opens with no header.
         truncated: Whether the server's truncation trailer was present.
+        no_obligations: The units Ivy found nothing to prove in, in run
+            order, from the header's ``**No obligations**`` line: isolates it
+            entered and saw no property, invariant or assertion in, or,
+            under ``mode: "action_fan_out"``, actions.
     """
 
     tool: str | None = None
@@ -206,17 +195,45 @@ class RenderedResult:
     total_count: int | None = None
     error: str | None = None
     error_summary: str | None = None
-    fenced_json: dict | None = None
+    header: dict | None = None
     truncated: bool = False
+    no_obligations: tuple[str, ...] = ()
+
+    def no_obligations_clause(self, limit: int | None = None) -> str | None:
+        """The contract's sentence naming the units with nothing to prove.
+
+        The engine ends a fold's ``detail`` with this sentence naming every
+        unit; the hooks build it from the same witness, through the same
+        function, so a cut copy can replace the full one by exact match.
+
+        Args:
+            limit: How many names to print, the rest counted as ``+k more``;
+                None prints every name.
+
+        Returns:
+            ``N isolate(s) held nothing to prove: a, b`` -- ``action(s)``
+            under ``mode: "action_fan_out"`` -- or None when the result names
+            no such unit.
+        """
+        if not self.no_obligations:
+            return None
+        return nothing_to_prove_clause(
+            self.no_obligations, self.no_obligations_unit, limit=limit
+        )
+
+    @property
+    def no_obligations_unit(self) -> str:
+        """What :attr:`no_obligations` names: ``"action"`` under the per-action
+        fan-out, whose witness names actions, else ``"isolate"``."""
+        return "action" if self.mode == ACTION_FAN_OUT_MODE else "isolate"
 
     def outcome(self) -> Outcome:
         """Classify the result. The one verdict rule every consumer shares.
 
-        The status decides, when there is one, because the server derived it
-        from the evidence it actually had. Only when the result carries no
-        status does the error message decide -- an error envelope, one
-        carrying a ``message`` with no per-tool shape, still renders through
-        ``format_error`` and has no heading to read.
+        The status decides, because the server derived it from the evidence
+        it actually had. A reply with no header has no status and reads
+        ``"unknown"``: a hook that cannot read a reply has learned nothing
+        about the model, so it must not report a failure.
 
         Four of the six tokens are *not* verdicts about the model, and
         collapsing them onto ``failed`` is what this vocabulary exists to
@@ -225,26 +242,11 @@ class RenderedResult:
         produced nothing to pass or fail.
 
         Returns:
-            One member of :data:`OUTCOME_TOKENS`: ``"passed"`` for
-            ``PASS``/``SUCCESS``, ``"failed"`` for ``FAIL`` or for an error
-            render with no status, ``"vacuous"``, ``"incomplete"`` and
-            ``"error"`` for the contract statuses of the same name, and
-            ``"unknown"`` when the result reports no verdict at all.
+            One member of :data:`OUTCOME_TOKENS`: ``"passed"``, ``"failed"``,
+            ``"vacuous"``, ``"incomplete"`` and ``"error"`` for the contract
+            statuses, and ``"unknown"`` when the result reports no verdict.
         """
-        mapped = _STATUS_OUTCOMES.get(self.status or "")
-        if mapped is not None:
-            return mapped
-        if self.error is not None:
-            return "failed"
-        return "unknown"
-
-
-def _strip_backticks(value: str) -> str:
-    """Remove one pair of surrounding backticks from a kv value."""
-    value = value.strip()
-    if len(value) >= 2 and value.startswith("`") and value.endswith("`"):
-        return value[1:-1]
-    return value
+        return _STATUS_OUTCOMES.get(self.status or "", "unknown")
 
 
 def _section_body(text: str, title: str) -> str | None:
@@ -259,44 +261,6 @@ def _section_body(text: str, title: str) -> str | None:
             break
         body.append(line)
     return "\n".join(body).strip() or None
-
-
-def _failed_isolates(text: str, start: int) -> tuple[str, ...]:
-    """Collect isolate names from the Failed Checks section starting at ``start``."""
-    isolates: list[str] = []
-    for line in text[start:].splitlines():
-        if line.startswith("###") or line.startswith("## "):
-            break
-        match = _ISOLATE_RE.match(line)
-        if match is not None:
-            isolate = match.group("isolate")
-            if isolate not in isolates:
-                isolates.append(isolate)
-    return tuple(isolates)
-
-
-def _first_json_object(text: str) -> dict | None:
-    """Return the first ```` ```json ```` fence that parses to a dict."""
-    for match in _JSON_FENCE_RE.finditer(text):
-        try:
-            parsed = json.loads(match.group("body"))
-        except (json.JSONDecodeError, ValueError):
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-    return None
-
-
-def _structured_object(text: str) -> dict | None:
-    """Return the result dict when ``text`` is one JSON object, else None."""
-    stripped = text.strip()
-    if not stripped.startswith("{"):
-        return None
-    try:
-        parsed = json.loads(stripped)
-    except (json.JSONDecodeError, ValueError):
-        return None
-    return parsed if isinstance(parsed, dict) else None
 
 
 def _single_checked_subject(contract: object) -> str | None:
@@ -320,78 +284,125 @@ def _single_checked_subject(contract: object) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
-def _from_structured(data: dict, tool: str | None) -> RenderedResult:
-    """Read a result dict, preferring the outcome the server computed.
+def _witness_no_obligations(contract: object) -> tuple[str, ...]:
+    """The units an outcome's witness says held nothing to prove.
 
-    The ``outcome`` block is authoritative when present: the server built it
-    from what the run actually evaluated, which is knowledge this side does
-    not have. Only a server that predates the contract sends none, and for
-    that case the old derivation stands -- ``_format_result`` routes a falsy
-    ``success`` to ``format_error`` (whose message is ``message``, else
-    ``error``, else ``Unknown error``) and everything else to the per-tool
-    heading, PASS/SUCCESS on a truthy ``success``. That derivation is why a
-    timed-out run reported as a failure: ``success`` is false for a run that
-    never happened, and ``timed_out`` was read nowhere in this repo.
+    Args:
+        contract: The result's ``outcome`` block, or anything else.
+
+    Returns:
+        ``evidence.witness[WITNESS_NO_OBLIGATIONS]`` as a tuple when it is a
+        list of strings; ``()`` otherwise -- no witness, no such key, or a
+        value of another shape.
+    """
+    evidence = contract.get("evidence") if isinstance(contract, dict) else None
+    witness = evidence.get("witness") if isinstance(evidence, dict) else None
+    names = witness.get(WITNESS_NO_OBLIGATIONS) if isinstance(witness, dict) else None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return ()
+    return tuple(names)
+
+
+def _count(value: object) -> int:
+    """``value`` when it is an int (never a bool), else 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _length(value: object) -> int:
+    """``len(value)`` when it is a list, else 0."""
+    return len(value) if isinstance(value, list) else 0
+
+
+def _manifest_pairs(data: dict, contract: object) -> dict[str, str]:
+    """Count the ``ivy_manifest`` digest's pairs from the reply and its outcome.
+
+    Reads defensively: a missing or malformed count reads as 0 and a missing
+    or malformed list as empty, so no reply shape can raise here.
+
+    Args:
+        data: The ``ivy_manifest`` reply header's values. ``results`` and
+            ``reports`` arrive as their lists' lengths, written even at 0, so
+            their presence still says which mode answered.
+        contract: The result's ``outcome`` block, or anything else.
+
+    Returns:
+        In digest order: ``Manifests`` when the reply carries
+        ``total_manifests``; ``Not valid`` and ``Not checked`` when it carries
+        ``results`` (validate); ``Measured``, ``Not measured`` and ``No
+        metadata`` when it carries ``reports`` (staleness), plus ``Stale`` on
+        a PASS. Empty when the reply carries none of the three keys.
+
+    """
+    evidence = contract.get("evidence") if isinstance(contract, dict) else None
+    evidence = evidence if isinstance(evidence, dict) else {}
+    witness = evidence.get("witness")
+    witness = witness if isinstance(witness, dict) else {}
+    pairs: dict[str, str] = {}
+    if "total_manifests" in data:
+        pairs["Manifests"] = str(_count(data["total_manifests"]))
+    if "results" in data:
+        pairs["Not valid"] = str(_count(evidence.get("refuted")))
+        pairs["Not checked"] = str(_length(evidence.get("unevaluated")))
+    if "reports" in data:
+        pairs["Measured"] = str(_count(evidence.get("evaluated")))
+        pairs["Not measured"] = str(_length(evidence.get("unevaluated")))
+        pairs["No metadata"] = str(len(_witness_no_obligations(contract)))
+        if isinstance(contract, dict) and contract.get("status") == "PASS":
+            stale = witness.get("stale")
+            names = (
+                [n for n in stale if isinstance(n, str)]
+                if isinstance(stale, list)
+                else []
+            )
+            shown = "; ".join(names[:NAMES_SHOWN_PER_LINE]) or "none"
+            if len(names) > NAMES_SHOWN_PER_LINE:
+                shown += f"; +{len(names) - NAMES_SHOWN_PER_LINE} more"
+            pairs["Stale"] = shown
+    return pairs
+
+
+def _from_header(
+    header: dict,
+    tool: str | None,
+    *,
+    error_summary: str | None,
+    truncated: bool,
+) -> RenderedResult:
+    """Map a reply header's values onto a :class:`RenderedResult`.
+
+    The ``outcome`` block is authoritative: the server built it from what the
+    run actually evaluated, which is knowledge this side does not have, and
+    the header always carries one.
 
     ``error`` is filled only for the statuses whose ``detail`` describes a
     failure, because ``record/workflow-error.py`` turns it into a journal
-    entry. The dict also carries what the markdown lost on the error route:
-    ``error_summary`` and the ``check_results`` groups.
+    entry.
 
     Args:
-        data: The parsed ``structuredContent`` dict.
-        tool: Bare tool name from the hook's ``tool_name``, when the caller
-            knows it; inferred from ``check_results`` otherwise.
+        header: The dict ``parse_reply_header`` returned.
+        tool: The bare tool name, when known.
+        error_summary: The body's ``### Error Summary`` section, or None.
+        truncated: Whether the body ends with the truncation trailer.
     """
-    check_results = data.get("check_results")
+    check_results = header.get("check_results")
     if tool is None and isinstance(check_results, dict):
         tool = "ivy_verify"
 
-    status: str | None = None
-    reason: str | None = None
-    detail: str | None = None
+    contract = header.get("outcome")
+    contract = contract if isinstance(contract, dict) else {}
+    status = contract.get("status") or None
+    reason = contract.get("reason") or None
+    detail = contract.get("detail") or None
     error: str | None = None
-    contract = data.get("outcome")
-    contract_status = contract.get("status") if isinstance(contract, dict) else None
-    if contract_status:
-        # The server derived this once, from the evidence it had. Do not
-        # re-derive it here: a local `success -> FAIL` rule is exactly what
-        # made a timed-out run report as a failure on the only path Claude
-        # Code reads.
-        status = contract_status
-        reason = contract.get("reason") or None
-        detail = contract.get("detail") or None
-        if contract_status in _ERROR_BEARING_STATUSES:
-            error = (
-                detail
-                or data.get("message")
-                or data.get("error")
-                or data.get("error_summary")
-                or None
-            )
-    elif "success" in data:
-        if data["success"]:
-            status = "SUCCESS" if tool == "ivy_compile" else "PASS"
-        else:
-            status = "FAIL"
-            error = (
-                data.get("message")
-                or data.get("error")
-                or data.get("error_summary")
-                or "Unknown error"
-            )
+    if status in _ERROR_BEARING_STATUSES:
+        error = detail or header.get("message") or error_summary or None
 
     kv: dict[str, str] = {}
-    duration = data.get("duration_seconds")
+    duration = header.get("duration_seconds")
     if isinstance(duration, (int, float)) and not isinstance(duration, bool):
         kv["Duration"] = f"{duration:.2f}s"
-    # Each pair mirrors one `_kv` line a formatter writes at column 0, so the
-    # JSON path yields the same digest the markdown path did. Without `file`
-    # and `protocol` a real ivy_diagnostics or ivy_quality result rendered no
-    # key/value pairs at all on the wire and `render/tool-result.py` no-opped,
-    # while the same result still digested fine as markdown (measured
-    # 2026-09-07). `**Found**` has no pair here on purpose: it is prose the
-    # formatter computes from the counts, not a field of the dict.
+    # Each pair is one hook-read value of the header, under the label the
+    # verdict line and the key/value digest (`render/tool-result.py`) print.
     for key, label in (
         ("isolate", "Isolate"),
         ("target", "Target"),
@@ -402,15 +413,35 @@ def _from_structured(data: dict, tool: str | None) -> RenderedResult:
         ("test_name", "Test"),
         ("iut_name", "IUT"),
     ):
-        if data.get(key):
-            kv[label] = str(data[key])
+        if header.get(key):
+            kv[label] = str(header[key])
+    # ivy_assumptions' audit names whether the generated tester can be trusted
+    # and how many axioms it read. Both are kept by presence, not truthiness:
+    # an untrusted audit is the one that matters and must show `Trusted=False`,
+    # and an audit of no axiom shows `Axioms=0`. No other tool returns either key.
+    for key, label in (("trusted", "Trusted"), ("axiom_count", "Axioms")):
+        if key in header:
+            kv[label] = str(header[key])
+    # ivy_manifest's digest counts the manifests: how many the reply names
+    # (validate, info), how many validate found not valid and could not check,
+    # and how many staleness measured, could not measure and found no metadata
+    # in. Each pair is kept by the presence of the reply key its mode writes,
+    # so every count prints at 0 and a reply with none of those keys adds
+    # nothing. The counts come from the outcome's evidence, never from
+    # `all_valid`: that key is true when nothing was checked, and an ERROR or
+    # a VACUOUS reply carries it. `Stale=` is printed on a PASS only, because
+    # VACUOUS and ERROR carry an empty `witness.stale` too, and there it would
+    # say "none" about manifests nobody measured. Its names are joined by "; "
+    # because the digest's own pair separator is ", ".
+    if tool == "ivy_manifest":
+        kv.update(_manifest_pairs(header, contract))
     # `ivy_verify` has no top-level `isolate`: the contract carries the
     # requested one at `outcome.subject`, set exactly on the paths where
     # `evidence` cannot say what the caller asked about -- a timeout, or an
     # isolate that was never evaluated. Those are precisely the non-verdict
     # lines that print the name, so without this a timed-out run rendered
-    # "NO VERDICT: unknown". Kept after the loop so it wins over a legacy
-    # top-level key rather than being shadowed by one.
+    # "NO VERDICT: unknown". Kept after the loop so it wins over a top-level
+    # value rather than being shadowed by one.
     #
     # Except under `mode: "action"`, whose subject is the ACTION (Engine Landing
     # 67 R9): rendering it as "Isolate" made a per-action PASS read as the
@@ -425,9 +456,9 @@ def _from_structured(data: dict, tool: str | None) -> RenderedResult:
     # "no single isolate". Never the call's `isolate=`: the label says what was
     # evaluated, not what was asked for. Only `checks` evidence names isolates;
     # a load failure's lists the files the loader complained about.
-    mode = contract.get("mode") if isinstance(contract, dict) else None
+    mode = contract.get("mode")
     mode = str(mode) if mode else None
-    subject = contract.get("subject") if isinstance(contract, dict) else None
+    subject = contract.get("subject")
     if subject and mode == ACTION_MODE:
         kv["Action"] = str(subject)
         prefix = _ACTION_PREFIX_RE.match(detail or "")
@@ -453,7 +484,6 @@ def _from_structured(data: dict, tool: str | None) -> RenderedResult:
                 seen.append(isolate)
         failed_isolates = tuple(seen)
 
-    error_summary = data.get("error_summary")
     return RenderedResult(
         tool=tool,
         status=status,
@@ -465,9 +495,10 @@ def _from_structured(data: dict, tool: str | None) -> RenderedResult:
         failed_count=failed_count,
         total_count=total_count,
         error=error,
-        error_summary=str(error_summary) if error_summary else None,
-        fenced_json=data,
-        truncated=False,
+        error_summary=error_summary,
+        header=header,
+        truncated=truncated,
+        no_obligations=_witness_no_obligations(contract),
     )
 
 
@@ -487,9 +518,8 @@ def scope_phrase(result: RenderedResult, requested_isolate: str | None = None) -
     Returns:
         ``"action X of isolate I"`` for ``mode: "action"``, ``"the public
         actions of isolate I"`` for ``mode: "action_fan_out"``, or None for
-        any other result -- a whole-isolate or whole-file run, an isolate
-        fan-out, or the markdown path, which carries no mode. An isolate
-        neither source names reads ``?``.
+        any other result -- a whole-isolate or whole-file run, or an isolate
+        fan-out. An isolate neither source names reads ``?``.
     """
     isolate = result.kv.get("Isolate") or requested_isolate or "?"
     if result.mode == ACTION_MODE:
@@ -499,93 +529,60 @@ def scope_phrase(result: RenderedResult, requested_isolate: str | None = None) -
     return None
 
 
-def structured_object(text: str) -> dict | None:
-    """Decode an unwrapped tool result into the server's result dict, if it is one.
+def reply_header(text: str) -> dict | None:
+    """Read an unwrapped tool result's reply header, for a consumer that wants its values.
 
-    The public face of :func:`_structured_object`, for a consumer that wants
-    the dict itself rather than a :class:`RenderedResult` -- the observability
-    hook records ``outcome`` and ``_context`` whole. Sharing the decoder keeps
-    every reader of ``tool_response`` on one path (``tests/
-    test_posttooluse_response_unwrap.py`` counts the alternatives).
+    The observability hook, the journal stamper and the G1 recorder read the
+    header's values under the result dict's own field names (``outcome``,
+    ``record_id``, ``success``, ...) rather than through a
+    :class:`RenderedResult`. Sharing this one reader keeps every reader of
+    ``tool_response`` on one path (``tests/test_posttooluse_response_unwrap.py``
+    counts the alternatives).
 
     Args:
         text: The unwrapped tool result, as produced by
             :func:`lib.hook_utils.io.unwrap_tool_response`.
 
     Returns:
-        The decoded dict, or ``None`` when the text is not a JSON object
-        (rendered markdown, an error string, an empty response).
+        The header's values, as the vendored ``parse_reply_header`` returns
+        them, or ``None`` when the text does not open with a reply header.
     """
-    return _structured_object(text)
+    return parse_reply_header(text)
 
 
 def parse_rendered_result(text: str, tool: str | None = None) -> RenderedResult:
-    """Parse one ivy-lsp tool result, JSON dict or rendered markdown.
+    """Parse one ivy-lsp tool result from its reply header.
 
     Args:
         text: The unwrapped tool result, as produced by
             :func:`lib.hook_utils.io.unwrap_tool_response`.
         tool: Bare tool name (``ivy_verify``, ``ivy_compile``, ...) when the
-            caller has it from ``tool_name``. Only the JSON path needs it,
-            to pick the compile vocabulary; the markdown path reads the
-            heading.
+            caller has it from ``tool_name``; otherwise the body's heading
+            names it, when there is one.
 
     Returns:
-        A :class:`RenderedResult`. Fields the text does not carry stay at
-        their defaults; a non-string or empty input yields an all-default
-        result. Never raises.
+        A :class:`RenderedResult`. A non-string or empty input, or a text that
+        does not open with a reply header, yields an all-default result whose
+        outcome is ``"unknown"``. Never raises.
     """
     if not isinstance(text, str) or not text:
         return RenderedResult()
-
-    structured = _structured_object(text)
-    if structured is not None:
-        return _from_structured(structured, tool)
+    header = parse_reply_header(text)
+    if header is None:
+        return RenderedResult()
 
     truncated = _TRUNCATION_RE.search(text) is not None
     if truncated:
-        # Strip the trailer before parsing so it cannot leak into the last
-        # section's body (the summary is usually what the cut lands in).
+        # Strip the trailer before reading the body so it cannot leak into the
+        # last section's body (the summary is usually what the cut lands in).
         text = _TRUNCATION_RE.sub("", text)
-
-    # The heading, not the caller's hint, names the tool on the markdown path:
-    # only a verify/compile render carries one, and it is the render's own
-    # claim about itself.
-    heading_tool: str | None = None
-    status: str | None = None
-    # Not anchored to line 1: `format_tool_result` may prepend a `>` workspace
-    # banner. First occurrence wins.
-    heading = _HEADING_RE.search(text)
-    if heading is not None:
-        heading_tool = _HEADING_KIND_TO_TOOL[heading.group("kind")]
-        status = heading.group("status")
-
-    kv = {
-        match.group("key").strip(): _strip_backticks(match.group("value"))
-        for match in _KV_RE.finditer(text)
-    }
-
-    failed_isolates: tuple[str, ...] = ()
-    failed_count: int | None = None
-    total_count: int | None = None
-    checks = _FAILED_CHECKS_RE.search(text)
-    if checks is not None:
-        failed_count = int(checks.group("failed"))
-        total_count = int(checks.group("total"))
-        failed_isolates = _failed_isolates(text, checks.end())
-
-    error_match = _ERROR_RE.search(text)
-    error = error_match.group("message").strip() if error_match is not None else None
-
-    return RenderedResult(
-        tool=heading_tool,
-        status=status,
-        kv=kv,
-        failed_isolates=failed_isolates,
-        failed_count=failed_count,
-        total_count=total_count,
-        error=error or None,
+    if tool is None:
+        heading = _HEADING_RE.search(text)
+        if heading is not None:
+            tool = _HEADING_KIND_TO_TOOL[heading.group("kind")]
+    return _from_header(
+        header,
+        tool,
         error_summary=_section_body(text, "Error Summary"),
-        fenced_json=_first_json_object(text),
         truncated=truncated,
     )

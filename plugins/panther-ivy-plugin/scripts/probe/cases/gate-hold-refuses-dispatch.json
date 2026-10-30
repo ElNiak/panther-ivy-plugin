@@ -1,7 +1,6 @@
 {
   "description": "record/agent-dispatch.py refuses a gated specialist while the home of this session's workflow holds a gate. Message 1 is harmless; then the ARM line writes, with this run's session id (only an arm block's files expand {sid}; setup.scratch_files does not), minip's active review workflow owned by the run and a journal in which this session's G2 fan-out was answered by an ABSTAIN no user answer followed: a HELD gate, which has no time limit, so the seed's fixed timestamps stay valid. Message 2 asks for a direct reviewer dispatch with no skill loaded, the route a turn that skipped the orchestrator's gate step would take. WHAT IS MEASURED: the Agent call's tool_result is the deny, carrying the hook's reason that names the held gate and the accept-or-fix question; the journal gains no agent_dispatch_start row, because a refused dispatch does not happen. Scored by its checks: the deny reason reaches the model as a tool result, not as an injection.",
   "cwd": "{scratch}",
-  "env": {"IVY_WORKSPACE_ROOT": "{scratch}"},
   "setup": {
     "scratch_files": {
       "protocol-testing/minip/.keep": ""

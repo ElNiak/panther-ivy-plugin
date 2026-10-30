@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -30,7 +31,7 @@ SCRIPT = PLUGIN_ROOT / "scripts" / "probe" / "wire-probe.py"
 CASES = PLUGIN_ROOT / "scripts" / "probe" / "cases"
 PLUGIN_NAME = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text())["name"]
 
-#: Set to ``1`` to run the cases whose ``SLEEP:`` lines make them slow (545 s in all).
+#: Set to ``1`` to run the cases whose ``SLEEP:`` lines make them slow (620 s in all).
 SLEEP_GATE = "WIRE_PROBE_SLEEP_CASES"
 
 #: The ids a launching session would leak; the harness must drop all three.
@@ -92,6 +93,12 @@ delay = float(os.environ.get("WIRE_PROBE_STUB_DELAY") or 0)
 lines = os.path.join(records, f"inv-{{index:02d}}.lines.jsonl")
 for line in sys.stdin:
     received = time.time()
+    event = json.loads(line)
+    if event.get("type") == "control_request":
+        # A question host opens with an initialize request; it is accepted, and it is no message.
+        emit({{"type": "control_response",
+              "response": {{"subtype": "success", "request_id": event.get("request_id"), "response": {{}}}}}})
+        continue
     time.sleep(delay)
     result()
     with open(lines, "a") as fh:
@@ -186,6 +193,30 @@ class Harness:
     def run_record(self) -> dict:
         return json.loads((self.out / "run.json").read_text())
 
+    def hold_the_sources_of(self, case: dict) -> None:
+        """Make the live directory a git work tree holding each tree the case copies.
+
+        A copy is planned only from inside the repository the harness is launched in. Each source
+        gets a file, and a requirement the case checks before launch is put in its manifest at the
+        source path the copy reads, so the check passes.
+        """
+        setup = case.get("setup") or {}
+        copies = setup.get("copy_tree") or {}
+        if not copies:
+            return
+        for source in copies.values():
+            (self.live / source).mkdir(parents=True, exist_ok=True)
+            (self.live / source / "placeholder.txt").write_text("x")
+        for entry in setup.get("manifest_keys") or []:
+            rel = entry["path"].removeprefix("{scratch}/")
+            for dest, source in copies.items():
+                if rel.startswith(dest + "/"):
+                    manifest = self.live / source / rel[len(dest) + 1 :]
+                    manifest.parent.mkdir(parents=True, exist_ok=True)
+                    manifest.write_text(f"requirements:\n  '{entry['key']}':\n    text: held by the test\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        subprocess.run(["git", "-C", str(self.live), "init", "-q"], env=env, check=True)
+
 
 class Expected:
     """What the script should do with one case, read from the case alone."""
@@ -217,6 +248,7 @@ class Expected:
         """The case's own ``env`` as the session receives it, with the containment defaults."""
         env = dict(self.case.get("env") or {})
         env.setdefault("IVY_LSP_RUNTIME_DIR", "{scratch}/run")
+        env.setdefault("PANTHER_IVY_STATUSLINE_CACHE_ROOT", "{scratch}/statusline-cache")
         if Path(self.cwd).is_relative_to(self.scratch):
             env.setdefault("IVY_WORKSPACE_ROOT", str(self.scratch))
         return {key: self.fill(value) for key, value in env.items()}
@@ -228,12 +260,13 @@ class Expected:
     def messages(self) -> list[str]:
         return [self.fill(m).replace("{sid}", self.sid) for m in self.case.get("messages") or []]
 
-    def sent(self) -> list[str]:
+    def sent(self, upto: int | None = None) -> list[str]:
+        """The lines the session is sent, or only those before the case line at index ``upto``."""
         if not self.case.get("messages"):
             prompt = self.prompt()
             return [prompt] if prompt else []
         return [
-            m for m in self.messages() if not m.startswith(("SLEEP:", "KILL:")) and m != "ARM"
+            m for m in self.messages()[:upto] if not m.startswith(("SLEEP:", "KILL:")) and m != "ARM"
         ]
 
     def seed_prompt(self) -> str:
@@ -287,6 +320,8 @@ class Expected:
         streamed = bool(self.case.get("messages")) and not seed_phase
         if streamed:
             cmd += ["--input-format", "stream-json"]
+        if streamed and self.case.get("answer_questions"):
+            cmd += ["--permission-prompt-tool", "stdio", "--disallowedTools", "EnterPlanMode,ExitPlanMode"]
         if self.case.get("allowed_tools"):
             cmd += ["--allowedTools", self.case["allowed_tools"]]
         for extra in self.add_dirs():
@@ -305,6 +340,13 @@ class Expected:
     def tokens(self) -> list[str]:
         return list(self.case.get("tokens") or [])
 
+    def pre_launch(self) -> list[list]:
+        """The case's manifest checks, each passing on the sources the harness holds."""
+        return [
+            [True, f"manifest {entry['path']}: requirement {entry['key']!r}: present"]
+            for entry in (self.case.get("setup") or {}).get("manifest_keys") or []
+        ]
+
     def kill_index(self) -> int | None:
         messages = self.case.get("messages") or []
         kills = [i for i, m in enumerate(messages) if str(m).startswith("KILL:")]
@@ -314,6 +356,7 @@ class Expected:
 def _run_case(tmp_path: Path, name: str) -> tuple[Harness, dict, subprocess.CompletedProcess[str]]:
     case = _case(name)
     harness = Harness(tmp_path)
+    harness.hold_the_sources_of(case)
     teardown = case.get("teardown") or []
     for rel in teardown:
         path = harness.live / rel
@@ -340,10 +383,11 @@ def test_a_shipped_case_runs_as_its_json_says(tmp_path, name):
     assert record["plugin_dir"] == str(PLUGIN_ROOT.resolve())
     assert record["plugin_name"] == PLUGIN_NAME
     assert record["case"] == name
-    assert record["messages"] == want.sent()
+    # The end of the run keeps only what was sent: a KILL line with no server ends it there.
+    assert record["messages"] == want.sent(upto=want.kill_index())
     assert record["tokens"] == want.tokens()
     assert record["expect"] == want.expect()
-    assert record["pre_launch"] == []
+    assert record["pre_launch"] == want.pre_launch()
     assert record["scratch_dir"] == str(want.scratch)
     if case.get("settings"):
         settings = json.dumps(case["settings"], indent=2).replace("{plugin}", f"{PLUGIN_NAME}@inline")
@@ -382,7 +426,7 @@ def test_a_shipped_case_runs_as_its_json_says(tmp_path, name):
         )
         for key, value in case_env.items():
             assert env.get(key) == value, key
-        for key in ("IVY_LSP_RUNTIME_DIR", "IVY_WORKSPACE_ROOT"):
+        for key in ("IVY_LSP_RUNTIME_DIR", "PANTHER_IVY_STATUSLINE_CACHE_ROOT", "IVY_WORKSPACE_ROOT"):
             if key not in case_env:
                 assert key not in env, key
 
@@ -400,26 +444,34 @@ def test_a_shipped_case_runs_as_its_json_says(tmp_path, name):
     else:
         assert main["lines"] == []
 
+    final = harness.run_record()
     if killed:
-        # With no server of the run's own, the KILL line refuses mid-run: the driver ends the
-        # session, the tree is restored, and the error reaches the operator.
+        # With no server of the run's own, the KILL line fails between turns: the driver ends the
+        # session, the tree is restored, the record is completed, the traceback reaches the
+        # operator, and the record is scored: a recording error, so a FAIL.
         assert done.returncode == 1, done.stderr
         assert "Traceback" in done.stderr
         mode = case["messages"][want.kill_index()][len("KILL:") :]
         assert f"KILL:{mode} needs exactly one live {mode} server PID file" in done.stderr
-        # Nothing reaches the copy-back, so scratch stays under the temp root.
-        scratch = want.scratch
+        error = final["recording_error"]
+        line = case["messages"].index(f"KILL:{mode}") + 1
+        assert (error["kind"], error["line"], error["message"]) == ("ValueError", f"KILL:{mode}", line)
+        assert final["ended_at"]
+        assert final["returncode"] == -signal.SIGKILL, "the driver killed the session it ended"
+        verdict = f"FAIL (recording error: KILL:{mode} at message {line}: KILL:{mode} needs exactly one live"
+        assert done.stdout.splitlines()[-1].startswith(f"VERDICT {verdict}"), done.stdout
+        assert json.loads((harness.out / "verdict.json").read_text())["verdict"].startswith(verdict)
     else:
         assert done.returncode in (0, 1, 2, 3), done.stderr
         assert "Traceback" not in done.stderr, done.stderr
-        final = harness.run_record()
+        assert "recording_error" not in final
         assert final["returncode"] == 0
-        if case.get("seed"):
-            assert final["seed_returncode"] == 0
-        # Scratch is copied into the run directory and its temp root removed.
-        scratch = harness.out / "scratch"
-        assert scratch.is_dir()
-        assert not (harness.temp.resolve() / "ivy-wire-probe" / harness.out.name).exists()
+    if case.get("seed"):
+        assert final["seed_returncode"] == 0
+    # Scratch is copied into the run directory and its temp root removed, however the run ended.
+    scratch = harness.out / "scratch"
+    assert scratch.is_dir()
+    assert not (harness.temp.resolve() / "ivy-wire-probe" / harness.out.name).exists()
 
     # ARM writes the case's files between turns, with the run's ids filled in. A KILL line
     # before it refuses first, so ARM never runs.
@@ -468,6 +520,7 @@ def test_a_shipped_case_runs_as_its_json_says(tmp_path, name):
 @pytest.mark.parametrize("name", _case_names())
 def test_a_dry_run_of_a_shipped_case_launches_nothing(tmp_path, name):
     harness = Harness(tmp_path, refusing=True)
+    harness.hold_the_sources_of(_case(name))
     done = harness.run("--case", name, "--dry-run")
     assert done.returncode == 0, done.stderr
     assert not harness.launched
@@ -512,6 +565,13 @@ class TestTheShippedCasesKeepTheirMeasuredContent:
         assert case["expect"]["delivery"] == "parent"
         assert case["expect"]["hook"] == "mcp/health.py"
 
+    def test_no_kill_case_declares_readiness(self):
+        # A KILL that meets a server that never started is the run's own failure, named as a
+        # recording error; a readiness check would turn it into a VOID instead.
+        kills = [n for n in _case_names() if any(str(m).startswith("KILL:") for m in _case(n).get("messages") or [])]
+        assert kills, "no shipped case has a KILL line"
+        assert [n for n in kills if "ready" in (_case(n).get("expect") or {})] == []
+
     def test_every_case_pairs_its_arm_line_and_block(self):
         for name in _case_names():
             case = _case(name)
@@ -520,6 +580,27 @@ class TestTheShippedCasesKeepTheirMeasuredContent:
     def test_no_case_sets_the_retired_pid_dir(self):
         offenders = [n for n in _case_names() if "IVY_LSP_PID_DIR" in (_case(n).get("env") or {})]
         assert offenders == []
+
+    def test_no_case_repeats_a_harness_default(self):
+        # The harness gives every case these, so a case that spells one out only teaches the next
+        # case to copy it. A runtime directory set WITHOUT the run/.keep seed is not a repeat: setting
+        # the variable turns the run's mkdir off, and that case wants no run/ made. A live cwd keeps
+        # the workspace root it names, which the harness would not set for it.
+        offenders = {}
+        for name in _case_names():
+            case = _case(name)
+            env = case.get("env") or {}
+            seeds = (case.get("setup") or {}).get("scratch_files") or {}
+            in_scratch = (case.get("cwd") or "").startswith("{scratch}")
+            repeated = [
+                *(["IVY_LSP_RUNTIME_DIR"] if env.get("IVY_LSP_RUNTIME_DIR") == "{scratch}/run" and "run/.keep" in seeds else []),
+                *(["IVY_WORKSPACE_ROOT"] if in_scratch and env.get("IVY_WORKSPACE_ROOT") == "{scratch}" else []),
+                *(["PANTHER_IVY_STATUSLINE_CACHE_ROOT"] if env.get("PANTHER_IVY_STATUSLINE_CACHE_ROOT") == "{scratch}/statusline-cache" else []),
+                *(["IVY_SESSION_ID"] if env.get("IVY_SESSION_ID") == "" else []),
+            ]
+            if repeated:
+                offenders[name] = repeated
+        assert offenders == {}
 
     def test_every_pid_file_a_case_seeds_or_expects_is_in_a_session_folder(self):
         offenders = {}

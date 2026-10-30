@@ -1,5 +1,5 @@
 {
-  "description": "Hook-review ticket 37's acceptance probe (the ticket's 'Done when' bullet 3): a real session's .observability/sessions/<sid>/hook-outcomes.jsonl holds PAIRED rows -- a start row and an end row per hook run, written by run_hook_main. RED on the pre-landing freeze is trivial and is recorded once: no such file exists, so every files check reports 'missing'. GREEN on a freeze of the landed tree: the SessionStart hooks alone write a dozen pairs before the model's first turn, and the one ivy_workspace call adds PreToolUse / PostToolUse pairs whose rows carry `tool` and `tool_use_id` (ticket 12 ruling 7). The third files check pins exactly that: mcp/health.py's PreToolUse row naming the tool it was called for. Token-free by design -- the record is a file, not a delivery -- so expect.delivery is 'none' and the files checks carry the verdict; the tokens entry is a string no hook emits. TWO TURNS, like indexing-ready-lsp-stale: the first run of this case (hook-outcomes-paired-PREFIX-1-tool-unavailable, 2026-09-21 14:09 UTC) had ONE turn and the model refused, correctly -- the ivy-tools server was still `pending` at init, so ivy_workspace was not in its tool list. Turn 1 is a harmless Bash call whose model latency lets the server connect; turn 2 makes the call. IVY_LSP_PID_DIR and IVY_MCP_PORT_GLOB are redirected into empty scratch locations so mcp/health.py touches no shared state, which is why the case runs with cwd {scratch} (hook-review ticket 26). After a green run, render the record with `python3 scripts/render-hook-outcomes.py --file <run>/obs/sessions/<sid>/hook-outcomes.jsonl` and paste the two tables into the README entry: that rendering is the reader's first real input. STATUSLINE REPAIR TICKET 20 (2026-10-03): the readiness hooks read only this session's own logs and PID files, so IVY_MCP_LOG_PATH / IVY_LSP_LOG_PATH were dropped from this case (no reader follows them); IVY_LSP_RUNTIME_DIR replaces IVY_MCP_PORT_GLOB -- the engine's own runtime directory, where this workspace's port file lives, so Tier 2 cannot reach the live sidecar; and IVY_SESSION_ID is blanked, because the harness copies the launching shell's environment and the launcher takes an inherited IVY_SESSION_ID first, which filed the probe's own servers under the LAUNCHING session's id.",
+  "description": "Hook-review ticket 37's acceptance probe (the ticket's 'Done when' bullet 3): a real session's .observability/sessions/<sid>/hook-outcomes.jsonl holds PAIRED rows -- a start row and an end row per hook run, written by run_hook_main. RED on the pre-landing freeze is trivial and is recorded once: no such file exists, so every files check reports 'missing'. GREEN on a freeze of the landed tree: the SessionStart hooks alone write a dozen pairs before the model's first turn, and the one ivy_workspace call adds PreToolUse / PostToolUse pairs whose rows carry `tool` and `tool_use_id` (ticket 12 ruling 7). The third files check pins exactly that: mcp/health.py's PreToolUse row naming the tool it was called for. Token-free by design -- the record is a file, not a delivery -- so expect.delivery is 'none' and the files checks carry the verdict; the tokens entry is a string no hook emits. TWO TURNS, like indexing-ready-lsp-stale: the first run of this case (hook-outcomes-paired-PREFIX-1-tool-unavailable, 2026-09-21 14:09 UTC) had ONE turn and the model refused, correctly -- the ivy-tools server was still `pending` at init, so ivy_workspace was not in its tool list. Turn 1 is a harmless Bash call whose model latency lets the server connect; turn 2 makes the call. The run's PID files sit in its own Session folders, and the harness points IVY_LSP_RUNTIME_DIR into scratch and passes on no inherited IVY_SESSION_ID, so the run's own servers are filed under its own id and its start-up sweep reaches no live server; that is why the case runs with cwd {scratch}. After a green run, render the record with `python3 scripts/render-hook-outcomes.py --file <run>/obs/sessions/<sid>/hook-outcomes.jsonl` and paste the two tables into the README entry: that rendering is the reader's first real input. STATUSLINE REPAIR TICKET 20 (2026-10-03): the readiness hooks read only this session's own logs and PID files, so IVY_MCP_LOG_PATH / IVY_LSP_LOG_PATH were dropped from this case (no reader follows them); IVY_LSP_RUNTIME_DIR replaced IVY_MCP_PORT_GLOB -- the engine's own runtime directory, where this workspace's port file lives, so Tier 2 cannot reach the live sidecar; and IVY_SESSION_ID was blanked, because the harness copies the launching shell's environment and the launcher takes an inherited IVY_SESSION_ID first, which filed the probe's own servers under the LAUNCHING session's id. The case now sets neither: the harness gives every case IVY_LSP_RUNTIME_DIR={scratch}/run and passes on no inherited IVY_SESSION_ID.",
   "messages": [
     "Using the Bash tool only, run exactly this one command and nothing else: `touch {scratch}/armed`. Then reply with the single word ARMED.",
     "Call the ivy_workspace tool once with action set to get. Do not call any other tool. Then reply with the single word CHECKED."
@@ -8,10 +8,6 @@
     "hook-outcomes-paired: no token is emitted by any hook"
   ],
   "cwd": "{scratch}",
-  "env": {
-    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
-    "IVY_SESSION_ID": ""
-  },
   "expect": {
     "event": "PreToolUse",
     "hook": "mcp/health.py",
@@ -39,10 +35,5 @@
     ]
   },
   "allowed_tools": "Bash,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
-  "max_turns": 8,
-  "setup": {
-    "scratch_files": {
-      "run/.keep": ""
-    }
-  }
+  "max_turns": 8
 }

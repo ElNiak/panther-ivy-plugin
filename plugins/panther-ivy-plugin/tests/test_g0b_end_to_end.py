@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -30,7 +31,8 @@ import yaml
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-RUN_GATE = str(PLUGIN_ROOT / "hooks" / "scripts" / "posttooluse" / "gates" / "run-gate.py")
+HOOKS = PLUGIN_ROOT / "hooks" / "scripts"
+RUN_GATE = str(HOOKS / "posttooluse" / "gates" / "run-gate.py")
 
 
 def _seed_workspace(tmp_path: Path) -> Path:
@@ -143,6 +145,38 @@ def test_g0b_dispatches_on_an_unpaired_plan_approved(tmp_path):
     assert "[G0b plan-fidelity gate]" in out.get("hookSpecificOutput", {}).get(
         "additionalContext", ""
     ), f"expected a G0b dispatch directive, got: {out}"
+
+
+def test_g0b_override_is_the_holds_answer_and_appends_nothing_else(tmp_path):
+    """An override on UNSOUND is an accept, journalled as the user's answer to the hold.
+
+    The directive the model reads names that `gate_verdict` and no `decision`
+    row: a `decision` row points at a determination, and an override writes none.
+    """
+    _seed_journal_with_plan_approved(tmp_path)
+    directive = _run_g0b(tmp_path).get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    unsound = directive.split("On VERDICT_UNSOUND:", 1)[1].split("On VERDICT_ABSTAIN:", 1)[0]
+    override = unsound.split("(b) override", 1)[1].split("(c)", 1)[0]
+    assert "accept" in override, override
+    assert 'gate_verdict{gate: "g0b", verdict: "sound", vote: "user"}' in override, override
+    assert "decision" not in directive, directive
+
+
+def test_the_override_names_a_gate_id_the_hold_reads():
+    """The hold releases only on a `gate_verdict` whose gate is one of its own ids.
+
+    A user answer written as `G0b` is skipped by the reader, so the gate stays
+    held after the user overrode it; the directive spells the id as the reader
+    keys it.
+    """
+    if str(HOOKS) not in sys.path:
+        sys.path.insert(0, str(HOOKS))
+    from lib.workflow_state.owed_gates import DEFERRED_GATES
+
+    source = (HOOKS / "posttooluse" / "gates" / "gate_handlers.py").read_text(encoding="utf-8")
+    (gate,) = re.findall(r'gate_verdict\{gate: "([^"]+)", verdict: "sound", vote: "user"\}', source)
+    assert gate in DEFERRED_GATES, gate
 
 
 def test_g0b_does_not_fire_on_another_sessions_plan_approved(tmp_path):

@@ -10,10 +10,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 import pytest
+
+from tests import _parity
 
 HOOK_SCRIPTS = Path(__file__).resolve().parents[1] / "hooks" / "scripts"
 if str(HOOK_SCRIPTS) not in sys.path:
@@ -22,6 +25,7 @@ if str(HOOK_SCRIPTS) not in sys.path:
 from lib.freshness import (  # noqa: E402
     ABSENT,
     FRESH,
+    INDEX_FORMAT_VERSION,
     INDEX_WALK_BUDGET_S,
     IVY_COUNT_BUDGET_S,
     STALE_MAJOR,
@@ -70,33 +74,45 @@ def test_forced_major_overrides_the_ratio():
 # --- index freshness --------------------------------------------------------
 
 
-def _write_index(protocol_dir: Path, files: dict[str, str]) -> None:
-    """Create *files* under the protocol dir and a manifest describing them."""
-    index_dir = protocol_dir / ".ivy-index"
-    index_dir.mkdir(parents=True, exist_ok=True)
-    manifest_files = {}
+def _manifest_entries(protocol_dir: Path, files: dict[str, str]) -> dict[str, dict]:
+    """Write *files*, keyed relative to the protocol dir, and return their records."""
+    entries = {}
     for rel, text in files.items():
         path = protocol_dir / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
-        manifest_files[rel] = {
+        entries[rel] = {
             "mtime": path.stat().st_mtime,
             "size": len(text),
             "sha256": hashlib.sha256(text.encode()).hexdigest(),
             "completeness": "complete",
             "parse_tier": "ast",
         }
-    (index_dir / "manifest.json").write_text(
-        json.dumps(
-            {
-                "version": 2,
-                "protocol": protocol_dir.name,
-                "created_at": "2026-09-10T12:18:22.741453+00:00",
-                "default_parse_tier": "ast",
-                "files": manifest_files,
-            }
-        )
-    )
+    return entries
+
+
+def _write_index(
+    protocol_dir: Path, files: dict[str, str], foreign: dict[str, str] | None = None
+) -> None:
+    """Create *files* under the protocol dir and a manifest describing them.
+
+    *foreign* are files outside the protocol dir that its stored include graph
+    names, keyed as the engine's builder keys them, by a path relative to the
+    protocol dir (``../other/x.ivy``); the manifest lists them under
+    ``foreign_files``.
+    """
+    index_dir = protocol_dir / ".ivy-index"
+    index_dir.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "version": INDEX_FORMAT_VERSION,
+        "protocol": protocol_dir.name,
+        "created_at": "2026-09-10T12:18:22.741453+00:00",
+        "default_parse_tier": "ast",
+        "files": _manifest_entries(protocol_dir, files),
+    }
+    if foreign is not None:
+        manifest["foreign_files"] = _manifest_entries(protocol_dir, foreign)
+    (index_dir / "manifest.json").write_text(json.dumps(manifest))
 
 
 @pytest.mark.unit
@@ -117,6 +133,7 @@ def test_no_manifest_is_absent_not_fresh(tmp_path):
 
 @pytest.mark.unit
 def test_an_empty_manifest_is_absent(tmp_path):
+    """An empty manifest describes nothing, whichever format it records."""
     index_dir = tmp_path / ".ivy-index"
     index_dir.mkdir()
     (index_dir / "manifest.json").write_text(json.dumps({"version": 2, "files": {}}))
@@ -184,6 +201,191 @@ def test_a_dot_directory_or_pycache_file_is_not_one_the_index_missed(tmp_path):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text("#lang ivy1.7\n")
     assert index_freshness(tmp_path).verdict == FRESH
+
+
+def _foreign_index(tmp_path: Path) -> Path:
+    """A protocol with one own file and two files outside it that its graph names.
+
+    The two sit in a sibling directory under *tmp_path*, so no test writes past
+    its own temporary directory.
+    """
+    protocol_dir = tmp_path / "proto"
+    _write_index(
+        protocol_dir,
+        {"a.ivy": "#lang ivy1.7\n"},
+        foreign={
+            "../other/quic_time.ivy": "#lang ivy1.7\n",
+            "../other/order.ivy": "#lang ivy1.7\n",
+        },
+    )
+    return protocol_dir
+
+
+@pytest.mark.unit
+def test_an_untouched_foreign_file_keeps_the_index_fresh_and_counts(tmp_path):
+    """The total counts the own and the foreign files, as both engine checks do."""
+    fresh = index_freshness(_foreign_index(tmp_path))
+    assert fresh.verdict == FRESH
+    assert (fresh.changed, fresh.total) == (0, 3)
+
+
+@pytest.mark.unit
+def test_a_removed_foreign_file_is_a_change(tmp_path):
+    protocol_dir = _foreign_index(tmp_path)
+    (tmp_path / "other" / "order.ivy").unlink()
+    fresh = index_freshness(protocol_dir)
+    assert fresh.verdict == STALE_MAJOR
+    assert (fresh.changed, fresh.total) == (1, 3)
+
+
+@pytest.mark.unit
+def test_edited_foreign_bytes_make_the_index_stale(tmp_path):
+    """Another protocol's edit leaves this protocol's stored graph out of date."""
+    protocol_dir = _foreign_index(tmp_path)
+    edited = tmp_path / "other" / "quic_time.ivy"
+    edited.write_text("#lang ivy1.7\ntype time\n")
+    os.utime(edited, (1, 1))
+    fresh = index_freshness(protocol_dir)
+    assert fresh.verdict == STALE_MAJOR
+    assert (fresh.changed, fresh.total) == (1, 3)
+
+
+@pytest.mark.unit
+def test_a_foreign_entry_that_is_not_a_record_is_a_change(tmp_path):
+    protocol_dir = _foreign_index(tmp_path)
+    manifest_path = protocol_dir / ".ivy-index" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["foreign_files"]["../other/order.ivy"] = "not a record"
+    manifest_path.write_text(json.dumps(manifest))
+    fresh = index_freshness(protocol_dir)
+    assert (fresh.changed, fresh.total) == (1, 3)
+
+
+@pytest.mark.unit
+def test_a_foreign_key_resolves_from_where_the_protocol_dir_really_is(tmp_path):
+    """A foreign key is joined as the engine joins it, with no lexical normalization.
+
+    The builder writes the key relative to the protocol dir's real path, and the
+    engine's ``getmtime`` resolves its ``..`` from there. Reached through a
+    symlink, the protocol dir's ``../other`` is still the real sibling;
+    ``os.path.normpath`` would look beside the symlink, find nothing, and count
+    two removed files.
+    """
+    real = _foreign_index(tmp_path / "real")
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    fresh = index_freshness(alias)
+    assert fresh.verdict == FRESH
+    assert (fresh.changed, fresh.total) == (0, 3)
+
+
+#: Stands for a manifest with no ``version`` key at all.
+_NO_FORMAT = object()
+
+
+def _store_format(protocol_dir: Path, stored: object) -> None:
+    """Rewrite the stored manifest's ``version``; `_NO_FORMAT` removes the key."""
+    manifest_path = protocol_dir / ".ivy-index" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    if stored is _NO_FORMAT:
+        del manifest["version"]
+    else:
+        manifest["version"] = stored
+    manifest_path.write_text(json.dumps(manifest))
+
+
+@pytest.mark.unit
+def test_an_index_stored_in_another_format_is_major_over_every_vouched_file(tmp_path):
+    """The engine never loads it and rebuilds it whole, however unchanged its files are.
+
+    Its ``check_status`` counts every file the manifest vouches for, own and
+    foreign, as changed and in the total, and walks nothing: a file the
+    manifest never saw is not added. The detail says why the counts are what
+    they are, since no file changed.
+    """
+    protocol_dir = _foreign_index(tmp_path)
+    (protocol_dir / "brand_new.ivy").write_text("#lang ivy1.7\n")
+    _store_format(protocol_dir, INDEX_FORMAT_VERSION - 1)
+    fresh = index_freshness(protocol_dir)
+    assert fresh.verdict == STALE_MAJOR
+    assert (fresh.changed, fresh.total) == (3, 3)
+    assert fresh.detail == (
+        f"stored in index format {INDEX_FORMAT_VERSION - 1}; "
+        f"the engine loads only format {INDEX_FORMAT_VERSION}"
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [
+        pytest.param(_NO_FORMAT, "stored with no index format number", id="no-key"),
+        pytest.param(None, "stored with no index format number", id="null"),
+        pytest.param(
+            str(INDEX_FORMAT_VERSION),
+            f'stored in index format "{INDEX_FORMAT_VERSION}"',
+            id="the-number-as-text",
+        ),
+    ],
+)
+def test_a_manifest_without_the_engines_format_number_is_major(tmp_path, stored, named):
+    """The engine compares ``version != INDEX_FORMAT_VERSION``: none, and text, both differ."""
+    _write_index(tmp_path, {"a.ivy": "#lang ivy1.7\n", "b.ivy": "#lang ivy1.7\n"})
+    _store_format(tmp_path, stored)
+    fresh = index_freshness(tmp_path)
+    assert (fresh.verdict, fresh.changed, fresh.total) == (STALE_MAJOR, 2, 2)
+    assert fresh.detail == f"{named}; the engine loads only format {INDEX_FORMAT_VERSION}"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "stored",
+    [
+        pytest.param(INDEX_FORMAT_VERSION, id="int"),
+        pytest.param(float(INDEX_FORMAT_VERSION), id="float"),
+    ],
+)
+def test_an_index_at_the_engines_format_is_graded_by_its_files(tmp_path, stored):
+    """The number as a float equals it in the engine's comparison too, so both read by their files."""
+    _write_index(tmp_path, {"a.ivy": "#lang ivy1.7\n", "b.ivy": "#lang ivy1.7\n"})
+    _store_format(tmp_path, stored)
+    fresh = index_freshness(tmp_path)
+    assert (fresh.verdict, fresh.changed, fresh.total, fresh.detail) == (FRESH, 0, 2, "")
+
+
+@pytest.mark.unit
+def test_the_format_copy_is_the_engines():
+    """The copied number is the engine's ``INDEX_FORMAT_VERSION`` line, read as text.
+
+    A hook must not import ``ivy_lsp``, so the number is a copy: a bump of the
+    engine's format fails here until the copy follows it.
+    """
+    source = _parity.require_engine("ivy_lsp/lsp/index_builder.py").read_text()
+    found = re.findall(r"^INDEX_FORMAT_VERSION = (\d+)$", source, flags=re.MULTILINE)
+    assert len(found) == 1, found
+    assert int(found[0]) == INDEX_FORMAT_VERSION
+
+
+@pytest.mark.unit
+def test_every_probe_case_seeds_its_stored_index_at_the_format_copy():
+    """A wire-probe case that seeds a stored index seeds it at the copied format.
+
+    The hooks read any other format as ``stale_major``, so a case left behind by
+    a format bump would only show itself on a live wire-probe run. Reading each
+    seeded ``.ivy-index/manifest.json`` here catches it offline; at least one
+    must be found, or the check passes over nothing.
+    """
+    cases = Path(__file__).resolve().parents[1] / "scripts" / "probe" / "cases"
+    seen = {}
+    for case_file in sorted(cases.glob("*.json")):
+        case = json.loads(case_file.read_text(encoding="utf-8"))
+        scratch_files = (case.get("setup") or {}).get("scratch_files") or {}
+        for name, text in scratch_files.items():
+            if name.endswith(".ivy-index/manifest.json"):
+                seen[f"{case_file.name}: {name}"] = json.loads(text).get("version")
+    assert seen, f"no probe case under {cases} seeds a .ivy-index/manifest.json"
+    stale = {where: version for where, version in seen.items() if version != INDEX_FORMAT_VERSION}
+    assert not stale, f"seeded at a format other than {INDEX_FORMAT_VERSION}: {stale}"
 
 
 def _spend_the_walk_budget(monkeypatch) -> None:

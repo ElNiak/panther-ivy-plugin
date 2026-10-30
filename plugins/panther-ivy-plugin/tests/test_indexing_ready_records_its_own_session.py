@@ -4,8 +4,8 @@ Statusline Repair map, ticket 19, landing ticket 10's rulings for the readiness
 writer (W4):
 
 - **Q5/Q9** -- the ``lsp`` Session section is written to this session's file,
-  ``<hash>/sessions/<sid>/session.json``, never the workspace-wide ``default``
-  partition.
+  ``statusline-session.json`` in its Session folder, never the workspace-wide
+  ``default`` partition.
 - **Q3** -- the six-denial escape allows the call but records ``indexing``: the
   hook let the call through because it stopped waiting, not because the LSP
   finished, and it recorded ``ready`` until 19.
@@ -74,7 +74,7 @@ def _run(
     monkeypatch.setattr(mod, "_increment_deny", lambda hook_input=None: denials)
     if pid_state is not None:
         monkeypatch.setattr(
-            mod.server_evidence._session(), "pid_state", lambda pid: pid_state
+            importlib.import_module("lib.hook_utils.session"), "pid_state", lambda pid: pid_state
         )
     mod.main()
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
@@ -329,3 +329,18 @@ def test_no_mcp_log_records_no_model(ws, server_evidence_seeds, monkeypatch, cap
 
     assert _model(ws) is None
     assert _section(ws) == {"status": "ready"}
+
+
+def test_the_escapes_wire_case_prints_this_sessions_file_from_its_session_folder():
+    # The wire case reads the escape's record from the stream: its last turn prints this
+    # session's statusline file, and its stream check is that file's `lsp` record with the
+    # quotes stripped. The statusline cache holds only the workspace's shared sections, so a
+    # path under it prints nothing and the check can only miss.
+    case_file = PLUGIN_ROOT / "scripts" / "probe" / "cases" / "mcp-indexing-ready-indexing-deny.json"
+    case = json.loads(case_file.read_text())
+    last = case["messages"][-1]
+    assert "cat {obs}/sessions/{sid}/statusline-session.json | tr -d '\"'" in last
+    assert "statusline-cache" not in last
+    needle = "lsp:{status:indexing,indexing:{phase:scan,done:33,total:646}"
+    stream = [f for f in case["expect"]["files"] if f["path"] == "{run}/stream.jsonl"]
+    assert stream == [{"path": "{run}/stream.jsonl", "contains": needle}]

@@ -20,8 +20,10 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -237,16 +239,41 @@ class TestHealth:
 
 
 # ---------------------------------------------------------------------------
-# mcp/indexing-wait.py -- driven in-process, as test_mcp_indexing.py drives it,
-# so nothing waits: the two waits are patched to their answers.
+# mcp/indexing-wait.py -- driven in-process through main(), its own waits on a
+# clock that moves only when the hook sleeps, so nothing waits for real.
 # ---------------------------------------------------------------------------
 
 
-def _load_indexing_wait():
-    spec = importlib.util.spec_from_file_location("t12_indexing_wait", INDEXING_WAIT)
+def _load_indexing_wait(name: str):
+    spec = importlib.util.spec_from_file_location(name, INDEXING_WAIT)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    return mod
+
+
+def _load_indexing_wait_on_a_fake_clock(monkeypatch: pytest.MonkeyPatch):
+    """Load the startup wait on a clock that moves only when it sleeps, and return it.
+
+    The hook reads its start from ``time.monotonic()`` as it loads, so the standard library's clock
+    is the fake one for that load alone. The hook is loaded once on the real clock first: that puts
+    every library it imports in ``sys.modules``, so none of them binds the fake clock at its own
+    import and keeps it after this test.
+    """
+    now = [1000.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    def monotonic() -> float:
+        return now[0]
+
+    _load_indexing_wait("t12_indexing_wait_imports")
+    with monkeypatch.context() as patch:
+        patch.setattr(time, "monotonic", monotonic)
+        patch.setattr(time, "sleep", sleep)
+        mod = _load_indexing_wait("t12_indexing_wait")
+    monkeypatch.setattr(mod, "time", SimpleNamespace(monotonic=monotonic, sleep=sleep))
     return mod
 
 
@@ -257,17 +284,20 @@ class TestIndexingWait:
         server_evidence_seeds.log("iw", os.getpid(), "[MCP-READY] x\n")
         self.seeds = server_evidence_seeds
 
-    def _main(self, tmp_path, monkeypatch, capsys, ws: Path, *, lsp=(True, "Indexed 3 files")):
+    def _main(self, tmp_path, monkeypatch, capsys, ws: Path, *, indexed: bool = True):
+        """Run the hook on this session's server, whose tools are registered and model not warm.
+
+        With ``indexed``, this session's LSP log says ``Indexed 3 files``, which ends the wait: the
+        server is ready, and its model stays ``starting``. Without it the wait runs to its deadline.
+        """
         monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(ws))
-        if lsp[0]:
-            # The final write reads the LSP log itself (Statusline Repair ticket 28), so a wait
-            # that found an ``Indexed`` line needs the log it found it in.
-            self.seeds.log("iw", os.getpid(), f"x INFO: {lsp[1]}\n", mode="lsp")
-        mod = _load_indexing_wait()
+        if indexed:
+            self.seeds.log("iw", os.getpid(), "x INFO: Indexed 3 files\n", mode="lsp")
+        mod = _load_indexing_wait_on_a_fake_clock(monkeypatch)
         monkeypatch.setattr(mod, "read_stdin", lambda: {"source": "startup", "session_id": "iw"})
-        monkeypatch.setattr(mod, "_wait_for_mcp_ready", lambda sid, **_: (True, ""))
-        monkeypatch.setattr(mod, "_wait_for_lsp_indexed", lambda sid, **_: lsp)
-        monkeypatch.setattr(mod, "_workspace_info", lambda _hook_input: "")
+        monkeypatch.setattr(
+            importlib.import_module("lib.hook_utils.session"), "pid_state", lambda pid: "alive"
+        )
         mod.main()
         return _body(json.loads(capsys.readouterr().out.strip())["systemMessage"])
 
@@ -286,7 +316,7 @@ class TestIndexingWait:
         # A log that reads ``starting`` (no ``Indexed`` line, no progress) is not recorded at
         # SessionStart; with no LSP log at all the run records ``not started`` (Statusline Repair 61).
         self.seeds.log("iw", os.getpid(), "x INFO: booting\n", mode="lsp")
-        msg = self._main(tmp_path, monkeypatch, capsys, ws, lsp=(False, ""))
+        msg = self._main(tmp_path, monkeypatch, capsys, ws, indexed=False)
 
         assert msg.endswith(f"; recorded mcp+model status to {_session_file(ws, 'iw')}"), msg
         assert "lsp" not in json.loads(_session_file(ws, 'iw').read_text())

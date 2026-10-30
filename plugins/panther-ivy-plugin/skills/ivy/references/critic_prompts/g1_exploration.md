@@ -39,7 +39,7 @@ You may use `Read` and `Grep` on files inside the active workspace.
 </allowed_tools>
 
 <forbidden_tools>
-**You may not** call any tool that writes to the filesystem. You may not call `ivy_compile`, `ivy_verify`, `ivy_iut_test`, `ivy_propagation`, or any tool that spawns a subprocess outside the local_only set.
+**You may not** call any tool that writes to the filesystem. You may not call `ivy_compile`, `ivy_verify`, `ivy_iut_test` or `ivy_propagation`, nor any tool your `<allowed_tools>` block does not list: you may call only the tools it lists.
 
 **You may not** edit any file. The orchestrator alone writes `[GAP: #NN <reason>]` markers based on your verdict.
 </forbidden_tools>
@@ -49,9 +49,10 @@ You may use `Read` and `Grep` on files inside the active workspace.
 <artifact>
 The orchestrator will provide:
 
-1. The path to `build-state.yaml` and its current contents (fields: `protocol`, `methodology`, `workflow`, `started`, `decisions`, `layers`, `tracks`, `open_items`).
-2. The RFC scope — a list of `rfcNNNN` identifiers and section references the build intends to cover.
-3. The methodology overlay (`NCT` | `NACT` | `NSCT`) — read from `build-state.yaml:methodology`.
+1. The path to `build-state.yaml` and its current contents (fields: `protocol`, `methodology`, `workflow`, `started`, `effort`; a home whose build began before work tickets also holds `decisions`, `layers`, `tracks` and `open_items` blocks, kept exactly as written as history that no check below reads: the pending work they named is now tickets).
+2. The build effort's work tickets, which are the blueprint: the files of `protocol-testing/<protocol>/.panther-ivy/tickets/` whose `effort` is the build state's `effort` (Grep the directory for that id). Each ticket's `text` names one planned file, its `blockers` name the planned files it waits on, and a `close` says whether it was done or abandoned.
+3. The RFC scope — a list of `rfcNNNN` identifiers and section references the build intends to cover.
+4. The methodology overlay (`NCT` | `NACT` | `NSCT`) — read from `build-state.yaml:methodology`.
 
 You will not see the design conversation, the author's rationale, or other critics' outputs.
 </artifact>
@@ -61,11 +62,10 @@ You will not see the design conversation, the author's rationale, or other criti
 <check_procedure>
 For each catalog entry in your slice, evaluate whether the pattern's trigger condition is present in the artifact. Specifically:
 
-1. **RFC MUST coverage.** Extract the RFC MUST clauses from the scope (use `ivy_extract_requirements` if needed). Confirm each appears in a planned layer per `build-state.yaml:layers`. Missed MUST clauses are `#101`-adjacent.
-2. **Layer graph.** Read `build-state.yaml:layers` as an ordered list with dependencies implied by layer names (e.g., `frame` depends on `types`). Look for cycles, layers with no dependents that are not leaves, and layers with no dependencies that are not foundation. Any cycle or orphan is unsound.
-3. **Methodology consistency.** If `methodology: nsct`, confirm the blueprint includes a time-interface layer (per `#263`-style entries). If `methodology: nact`, confirm `tracks` or `open_items` enumerate attacker roles (per `#158`-style entries).
-4. **Prior-session blockers.** If `open_items` contains entries from an earlier session (look at `ivy_workflow_state(action="get_journal")` for prior `gate_verdict` events), check whether the blueprint resolves them. Unresolved blockers invalidate the build.
-5. **Track status honesty.** Any `tracks` entry marked `pending` without a corresponding `open_items` explanation is a red flag — either the track is stale or its blocker is undocumented.
+1. **RFC MUST coverage.** Extract the RFC MUST clauses from the scope (use `ivy_extract_requirements` if needed). Confirm each appears in a planned file, a work ticket of the build effort. Missed MUST clauses are `#101`-adjacent.
+2. **Layer graph.** Read the build effort's work tickets as the blueprint: each is one planned file, and its `blockers` are build order. Look for cycles through the blockers, files no other file waits on that are not leaves, and files with no blockers that are not foundation. Any cycle or orphan is unsound.
+3. **Methodology consistency.** If `methodology: nsct`, confirm the blueprint plans a time-interface file (per `#263`-style entries). If `methodology: nact`, confirm the planned files enumerate attacker roles (per `#158`-style entries).
+4. **Prior-session blockers.** The build effort's tickets opened in an earlier session and still open (look at `ivy_workflow_state(action="get_journal")` for prior `gate_verdict` events): check whether the blueprint resolves them. Unresolved blockers invalidate the build.
 </check_procedure>
 
 ## Output schema

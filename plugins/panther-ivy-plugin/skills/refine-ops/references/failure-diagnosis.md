@@ -15,19 +15,19 @@ Dispatched inline by the verifier agent after every `ivy_verify` return (pass or
 
 ### What the critics audit
 
-The load-bearing purpose is to catch **false `SOUND`** — `ivy_verify` returning `status: OK` when the proof obligation collapsed for a non-soundness reason. Specifically the critics scan for:
+The load-bearing purpose is to catch **false `SOUND`** — an `ivy_verify` reply reading `**Outcome**: PASS` when the proof obligation collapsed for a non-soundness reason. Specifically the critics scan for:
 
 | Pattern | Meaning |
 |---|---|
 | `#403` | Error whitelisted via comment-out or `assume` |
 | `#401` | Unsound `assume` collapsed the proof obligation |
 | `#402`, `#207` | Trusted-isolate NativeAction leak into other isolates |
-| `#404` | Solver wall-timeout masquerading as pass (`duration_s` near `timeout`) |
+| `#404` | Solver wall-timeout masquerading as pass (the header's `**Duration**` near `timeout`) |
 
 ### Verdict handling
 
 - **`VERDICT_SOUND`** — treat `ivy_verify` result as authoritative; advance the workflow.
-- **`VERDICT_UNSOUND`** — write `[GAP: #NN]` markers at the cited sites. These must be resolved (fix and re-verify) or deliberately promoted to `// DEFERRED YYYY-MM-DD: …` before the workflow treats the verification as conclusive.
+- **`VERDICT_UNSOUND`** — write `[GAP: #NN]` markers at the cited sites. These must be resolved (fix and re-verify) or deferred by the user (only the user defers: ask, write the record action's `defer` act on the answer, and replace the marker with `# DEFERRED t-<ticket id>`) before the workflow treats the verification as conclusive.
 - **`VERDICT_ABSTAIN`** — treat the verdict as inconclusive — not a pass, not a fail. Proceed to Phase 6 Diagnose using the `abstain_reason` as the starting hypothesis; do not accept the upstream `ivy_verify` result without a concluding verdict from a subsequent G4 run.
 
 ### Discipline contracts
@@ -108,8 +108,8 @@ Before applying the fix, evaluate the attempt-counter gate:
 1. Compute the attempt key as the test file path relative to the protocol directory.
 2. Read the journal (`ivy_workflow_state(action="get_journal", last_n=200)`), walk backward to the most recent `progress{kind: "override_attempt_cap", key: <same>}` entry (`override_idx`), then count `progress{kind: "fix_attempt", key: <same>}` entries after `override_idx`.
 3. If `count >= 3`, DO NOT apply the fix. Present via `AskUserQuestion` the 3-option escalation menu:
-   - **Continue anyway** — append `progress{kind: "override_attempt_cap", key: "<test_file>"}` and reset the cap. (Not a `decision` entry: the closed `decision` schema only allows `summary`/`context`.)
-   - **Abandon this file** — record a decision and exit to On Completion.
+   - **Continue anyway** — append `progress{kind: "override_attempt_cap", key: "<test_file>"}` and reset the cap. (A `progress` row: its whole point is the `key` field the attempt-counter gate reads back.)
+   - **Abandon this file** — append `progress{kind: "escalation", summary: "Abandon <test_file> after the attempt cap", context: "<why>"}` and exit to On Completion.
    - **Switch workflow** — end this run and name `build` in `next_dispatch_hint` for a structural rethink.
 4. Otherwise, append the fix-attempt marker and proceed:
    ```
@@ -139,7 +139,7 @@ Update phase to `"stopped"` and proceed to completion.
 
 ### Knowledge Gate: post-fix
 
-**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="decision", state='{"summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: the bug that was diagnosed and fixed (what was non-obvious) and the error-to-fix pattern for future sessions. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
+**Knowledge Gate.** Record what this phase taught as a candidate learning, without pausing: `ivy_workflow_state(action="append_journal", protocol="<protocol>", event_type="progress", state='{"kind": "candidate_learning", "summary": "<the lesson>", "context": "<why it is worth keeping>"}')`. Focus areas: the bug that was diagnosed and fixed (what was non-obvious) and the error-to-fix pattern for future sessions. Skip the append when the phase taught nothing new. Knowledge capture judges candidates later and its vote is the loop's, so nothing here waits for it.
 
 ---
 

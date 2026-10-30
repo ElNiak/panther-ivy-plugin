@@ -4,7 +4,9 @@ Hook-to-tool-contract ticket 21 extracted the reads ``mcp/health.py``, ``mcp/ind
 ``mcp/indexing-wait.py`` each carried. These tests pin the module's own contract: evidence typed by
 kind, **every read this session's own** (Statusline Repair ticket 20), every log read owner-gated,
 paths resolved at call time, and nothing ever unlinked. What each hook *decides* from that evidence
-stays tested against the hook (``test_mcp_indexing.py``, ``test_hook_utils.py``).
+stays tested against the hook (``test_mcp_indexing.py``, ``test_hook_utils.py``). The section
+readings are the module's own: ``mcp_section`` is tested here from evidence the tests construct, as
+each of its two writers would hand it.
 
 Evidence is seeded where the launcher writes it: PID files ``mcp-<wshash>-<sid>-<pid>.pid`` and logs
 ``ivy-{mcp,lsp}-<ts>-<pid>.log``, both in ``$IVY_OBSERVABILITY_DIR/sessions/<sid>/``.
@@ -15,6 +17,8 @@ Evidence is seeded where the launcher writes it: PID files ``mcp-<wshash>-<sid>-
 
 from __future__ import annotations
 
+import importlib
+import json
 import os
 import sys
 import time
@@ -35,6 +39,15 @@ ME = "11111111-aaaa-4bbb-8ccc-000000000001"
 PEER = "22222222-aaaa-4bbb-8ccc-000000000002"
 
 
+def _session_module():
+    """``lib.hook_utils.session`` as the module's readers find it now: looked up at call time.
+
+    The suite evicts ``lib.hook_utils`` between tests, and ``lib/server_evidence.py`` looks the
+    module up on each read, so a patch on the copy loaded now (``pid_state``) reaches it.
+    """
+    return importlib.import_module("lib.hook_utils.session")
+
+
 @pytest.fixture
 def seed(server_evidence_seeds):
     """``conftest.py``'s seeder: evidence written where the launcher writes it."""
@@ -50,7 +63,7 @@ def owner(monkeypatch):
     """Set whether a seeded log's owner is alive (``log_owner_state`` reads ``pid_state``)."""
 
     def _set(alive: bool) -> None:
-        monkeypatch.setattr(se._session(), "pid_state", lambda pid: "alive" if alive else "dead")
+        monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive" if alive else "dead")
 
     return _set
 
@@ -60,7 +73,7 @@ def states(monkeypatch):
     """Answer ``pid_state`` from a PID -> state table."""
 
     def _set(table: dict[int, str]) -> None:
-        monkeypatch.setattr(se._session(), "pid_state", lambda pid: table[pid])
+        monkeypatch.setattr(_session_module(), "pid_state", lambda pid: table[pid])
 
     return _set
 
@@ -157,7 +170,7 @@ class TestEveryReadIsThisSessionsOwn:
         """
         seed.pid(ME, 100)
         seed.log(ME, 100, "[MCP-READY]\n")
-        monkeypatch.setattr(se._session(), "pid_state", lambda pid: pytest.fail("ps consulted"))
+        monkeypatch.setattr(_session_module(), "pid_state", lambda pid: pytest.fail("ps consulted"))
         assert se.session_log_dir(sid) is None
         assert se.mcp_pids(sid).state == "none"
         assert se.mcp_log(sid).exists is False
@@ -335,7 +348,7 @@ class TestMcpFiles:
         seed.pid(PEER, 200)
         seed.log(PEER, 200, "booting\n")
         monkeypatch.setattr(
-            se._session(), "pid_state", lambda pid: pytest.fail("the first look spent a ps")
+            _session_module(), "pid_state", lambda pid: pytest.fail("the first look spent a ps")
         )
 
         assert se.mcp_files(ME) == se.McpFiles(
@@ -436,13 +449,39 @@ class TestSidecarPort:
     def test_a_listening_port_is_reachable(self, port_file, connect):
         seen = connect(0)
         port_file.write_text("4711")
-        assert se.sidecar_port(ME) == se.PortEvidence("reachable", str(port_file))
+        assert se.sidecar_port(ME) == se.PortEvidence(
+            "reachable", str(port_file), 4711, port_file.stat().st_mtime_ns
+        )
         assert seen == [("127.0.0.1", 4711)]
 
     def test_a_fresh_file_on_a_closed_port_is_closed(self, port_file, connect):
         connect(61)
         port_file.write_text("4711")
         assert se.sidecar_port(ME).state == "closed"
+
+    def test_a_closed_port_carries_the_port_and_the_mtime_it_was_read_with(
+        self, port_file, connect
+    ):
+        """What a caller needs to tell, later, whether the file was rewritten since this read."""
+        connect(61)
+        port_file.write_text("4711")
+        evidence = se.sidecar_port(ME)
+        assert (evidence.port_number, evidence.mtime_ns) == (4711, port_file.stat().st_mtime_ns)
+
+    def test_a_stale_file_carries_the_mtime_its_age_was_taken_from(self, port_file, connect):
+        """The mtime that made the file stale is the one returned, to the nanosecond."""
+        connect(61)
+        port_file.write_text("4711")
+        old_ns = time.time_ns() - (se.STALE_PORT_AGE_S + 60) * 1_000_000_000
+        os.utime(port_file, ns=(old_ns, old_ns))
+        evidence = se.sidecar_port(ME)
+        assert evidence == se.PortEvidence("stale", str(port_file), 4711, old_ns)
+
+    def test_no_evidence_carries_no_reading(self, port_file):
+        """A file holding no port gives neither a port nor an mtime to compare against."""
+        port_file.write_text("nope")
+        evidence = se.sidecar_port(ME)
+        assert (evidence.state, evidence.port_number, evidence.mtime_ns) == ("none", None, None)
 
     def test_an_out_of_range_port_is_no_evidence(self, port_file, monkeypatch):
         """A port file holding 70000 raised ``OverflowError`` out of ``connect_ex`` and into
@@ -468,7 +507,8 @@ class TestSidecarPort:
 
         monkeypatch.setattr(se.socket, "socket", _Sock)
         port_file.write_text("70000")
-        assert se.sidecar_port(ME).state == "none"
+        evidence = se.sidecar_port(ME)
+        assert (evidence.state, evidence.port_number, evidence.mtime_ns) == ("none", None, None)
 
     def test_an_old_file_on_a_closed_port_is_stale_and_kept(self, port_file, connect):
         connect(61)
@@ -924,7 +964,7 @@ class TestALaunchReadsOnlyItsOwnLspLogs:
         time.sleep(0.02)
         seed.log(ME, 4242, _ENGINE_PROGRESS, "lsp", ts="2026-10-05T110000")
         owner(True)
-        monkeypatch.setattr(se._session(), "claude_launch_start", lambda sid: began)
+        monkeypatch.setattr(_session_module(), "claude_launch_start", lambda sid: began)
 
         assert se.lsp_log_path(ME).name == "ivy-lsp-2026-10-05T110000-4242.log"
         assert se.lsp_section(se.lsp_log(ME))["status"] == "indexing"
@@ -984,7 +1024,7 @@ class TestAnUndeterminedOwnersLogIsRead:
     @pytest.fixture
     def owner_state(self, monkeypatch):
         def _set(state: str) -> None:
-            monkeypatch.setattr(se._session(), "pid_state", lambda pid: state)
+            monkeypatch.setattr(_session_module(), "pid_state", lambda pid: state)
 
         return _set
 
@@ -1112,3 +1152,326 @@ class TestTheLanguageServerIsThisProcesssOwn:
         assert se.read_lsp_pointer(seed_path) == se.LspPointer(
             "Mon Oct 5 10:12:49 2026", Path("/x/ivy-lsp-t-1.log")
         )
+
+
+# --- The mcp Session section: evidence constructed as each writer hands it --------------------
+
+
+def _pids(state: str) -> se.PidEvidence:
+    """PID evidence in ``state``, its one file in the list that state names (none for ``none``)."""
+    path = [f"/s/mcp-{WS}-{ME}-1.pid"]
+    return se.PidEvidence(
+        state,
+        path if state == "alive" else [],
+        path if state == "dead" else [],
+        path if state == "unknown" else [],
+    )
+
+
+def _port(state: str) -> se.PortEvidence:
+    return se.PortEvidence(state, None if state == "none" else f"/r/ivy-mcp-{WS}.port")
+
+
+def _log(*, registered: bool = False, readable: bool = True, fatal: str = "") -> se.McpLogEvidence:
+    """MCP log evidence as ``mcp_log`` builds it: content fields empty unless the log was read."""
+    if not readable:
+        return se.McpLogEvidence(True, False, "dead", 3.0, False, False, "", None, None)
+    return se.McpLogEvidence(True, True, "alive", 3.0, True, registered, fatal, None, None)
+
+
+class TestTheMcpSectionFromTheStartupWait:
+    """What the startup wait hands: this launch's PID evidence, its MCP log, what it saw, a wait."""
+
+    @pytest.mark.parametrize(
+        ("saw", "expected"),
+        [
+            ("crashed", {"status": "down", "last_error": "crashed"}),
+            ("died", {"status": "down", "last_error": "died"}),
+            ("ready", {"status": "up"}),
+        ],
+    )
+    @pytest.mark.parametrize("pids", [None, "alive", "dead", "unknown", "none"])
+    @pytest.mark.parametrize("registered", [False, True])
+    def test_what_the_wait_saw_decides_whatever_pid_evidence_is_handed(
+        self, saw, expected, pids, registered
+    ):
+        """A wait that reached an outcome need not read its PID files.
+
+        Checks 1 to 3 come before any PID check, so the value is the same with none handed.
+        """
+        evidence = None if pids is None else _pids(pids)
+        log = _log(registered=registered)
+        assert se.mcp_section(evidence, log=log, wait_saw=saw, waited=True) == expected
+
+    def test_a_crash_the_wait_never_saw_is_not_read_from_its_log(self):
+        """A ``[MCP-FATAL]`` in the log read after the wait was logged after its last look."""
+        log = _log(registered=True, fatal="[MCP-FATAL] boom")
+        assert se.mcp_section(None, log=log, waited=True) == {"status": "up"}
+        log = _log(fatal="[MCP-FATAL] boom")
+        assert se.mcp_section(_pids("alive"), log=log, waited=True) == {"status": "starting"}
+
+    def test_tools_registered_in_a_readable_log_are_up_beside_a_dead_pid(self):
+        """Owner-gated registration decides before the PID files: the log's owner is not dead."""
+        value = se.mcp_section(_pids("dead"), log=_log(registered=True), waited=True)
+        assert value == {"status": "up"}
+
+    def test_an_unreadable_logs_registration_counts_for_nothing(self):
+        log = se.McpLogEvidence(True, False, "dead", 3.0, False, True, "", None, None)
+        value = se.mcp_section(_pids("dead"), log=log, waited=True)
+        assert value == {"status": "down", "last_error": "died"}
+
+    def test_a_live_pid_without_registered_tools_is_starting(self):
+        value = se.mcp_section(_pids("alive"), log=_log(), waited=True)
+        assert value == {"status": "starting"}
+
+    def test_every_pid_file_dead_is_down_and_died(self):
+        value = se.mcp_section(_pids("dead"), log=_log(), waited=True)
+        assert value == {"status": "down", "last_error": "died"}
+
+    def test_an_undetermined_liveness_is_unknown(self):
+        assert se.mcp_section(_pids("unknown"), log=_log(), waited=True) == {"status": "unknown"}
+
+    def test_nothing_after_a_wait_is_a_startup_timeout(self):
+        value = se.mcp_section(_pids("none"), log=_log(readable=False), waited=True)
+        assert value == {"status": "down", "last_error": "startup-timeout"}
+
+
+class TestTheMcpSectionFromTheLivenessCheck:
+    """What the liveness check hands: its PID evidence, the timed port, the call's registration."""
+
+    def test_a_live_pid_with_the_calls_registration_is_up_and_timed(self):
+        value = se.mcp_section(
+            _pids("alive"), port=_port("reachable"), latency_ms=12, call_registered=True
+        )
+        assert value == {"status": "up", "latency_ms": 12}
+
+    def test_a_live_pid_beside_a_refusing_port_is_up_untimed(self):
+        value = se.mcp_section(_pids("alive"), port=_port("closed"), call_registered=True)
+        assert value == {"status": "up"}
+
+    def test_every_pid_file_dead_is_died_before_the_port_is_asked(self):
+        value = se.mcp_section(
+            _pids("dead"), port=_port("reachable"), latency_ms=5, call_registered=True
+        )
+        assert value == {"status": "down", "last_error": "died"}
+
+    @pytest.mark.parametrize("pids", ["unknown", "none"])
+    def test_with_no_pid_verdict_an_answering_port_is_up_and_timed(self, pids):
+        value = se.mcp_section(
+            _pids(pids), port=_port("reachable"), latency_ms=7, call_registered=True
+        )
+        assert value == {"status": "up", "latency_ms": 7}
+
+    @pytest.mark.parametrize("pids", ["unknown", "none"])
+    def test_the_calls_registration_alone_never_makes_a_refusing_port_up(self, pids):
+        """A call over no readable PID file and a fresh refused port is a sidecar that refuses.
+
+        The two kinds of registration: one ``tools_registered`` flag would have read it ``up``.
+        """
+        value = se.mcp_section(_pids(pids), port=_port("closed"), call_registered=True)
+        assert value == {"status": "down", "last_error": "tcp-unreachable"}
+
+    @pytest.mark.parametrize("port", ["stale", "none"])
+    def test_an_undetermined_pid_with_no_port_verdict_is_unknown(self, port):
+        value = se.mcp_section(_pids("unknown"), port=_port(port), call_registered=True)
+        assert value == {"status": "unknown"}
+
+    @pytest.mark.parametrize("port", ["stale", "none"])
+    def test_nothing_without_a_wait_is_unknown_not_a_timeout(self, port):
+        value = se.mcp_section(_pids("none"), port=_port(port), call_registered=True)
+        assert value == {"status": "unknown"}
+
+
+class TestTheMcpSectionsVocabulary:
+    """The rule owns the statuses and the closed set of causes; every input reaches only those."""
+
+    def test_the_rules_statuses_and_causes_are_closed(self):
+        seen_status, seen_cause = set(), set()
+        for pids in (None, "alive", "dead", "unknown", "none"):
+            for port in (None, "reachable", "closed", "stale", "none"):
+                for saw in (None, "ready", "crashed", "died"):
+                    for registered in (False, True):
+                        for flag in (False, True):
+                            value = se.mcp_section(
+                                None if pids is None else _pids(pids),
+                                port=None if port is None else _port(port),
+                                latency_ms=3,
+                                log=_log(registered=registered),
+                                wait_saw=saw,
+                                waited=flag,
+                                call_registered=flag,
+                            )
+                            seen_status.add(value["status"])
+                            if "last_error" in value:
+                                seen_cause.add(value["last_error"])
+        assert seen_status == set(se.MCP_STATUSES)
+        assert seen_cause == se.MCP_DOWN_CAUSES
+
+
+# --- the engine line: which engine code this session's MCP server runs ------------------------
+
+#: A made-up engine commit; the phrases name its first seven characters.
+_COMMIT = "a1b2c3d" + "0" * 33
+
+_PINNED = {"told": True, "mode": "pinned", "commit": _COMMIT, "uncommitted": 14}
+_LIVE_OPTIN = {"told": True, "mode": "live-optin", "commit": _COMMIT, "uncommitted": 3}
+_LIVE_FALLBACK = {
+    "told": True,
+    "mode": "live-fallback",
+    "commit": _COMMIT,
+    "uncommitted": 0,
+    "snapshot_error": "git archive failed",
+}
+_UNRECOGNISED = {"told": True, "mode": "frozen", "commit": None, "uncommitted": None}
+_NOT_TOLD = {"told": False}
+
+
+def _engine_log_line(report: dict, message: str = "This server runs some engine code") -> str:
+    """One ``[ENGINE]`` start-up line as the engine logs it through ``log_phase``.
+
+    ``log_phase`` adds the ``call_id`` to the JSON tail; the reader drops it.
+    """
+    tail = json.dumps({**report, "call_id": "startup-1"})
+    return f"2026-10-21 17:22:11,773 ivy_lsp INFO: [MIL:startup] [ENGINE] {message} | {tail}\n"
+
+
+class TestTheEngineLine:
+    """``mcp_log`` reads the engine's start-up line, in the same pass and behind the same owner gate
+    as every other field: the last ``[ENGINE]`` line, its JSON tail cut to the five keys the
+    phrase needs, and only when that JSON has a boolean ``told``.
+    """
+
+    @pytest.mark.parametrize(
+        "report",
+        [_PINNED, _LIVE_OPTIN, _LIVE_FALLBACK, _UNRECOGNISED, _NOT_TOLD],
+        ids=["pinned", "live-optin", "live-fallback", "unrecognised", "not-told"],
+    )
+    def test_each_state_is_read_without_the_call_id(self, seed, owner, report):
+        seed.log(ME, 4242, _STARTING + _engine_log_line(report) + _READY)
+        owner(True)
+        assert se.mcp_log(ME).engine == report
+
+    def test_the_last_engine_line_is_the_one_read(self, seed, owner):
+        seed.log(ME, 4242, _engine_log_line(_PINNED) + _READY + _engine_log_line(_LIVE_OPTIN))
+        owner(True)
+        assert se.mcp_log(ME).engine == _LIVE_OPTIN
+
+    def test_a_bar_inside_the_snapshot_error_does_not_cut_the_json(self, seed, owner):
+        """The error is quoted in the message too, so the line holds `` | `` before its JSON."""
+        error = 'export | {"told": false} | exit 2'
+        report = {**_LIVE_FALLBACK, "snapshot_error": error}
+        message = f"This server runs the live engine tree after a failed snapshot export ({error})"
+        seed.log(ME, 4242, _engine_log_line(report, message))
+        owner(True)
+        assert se.mcp_log(ME).engine == report
+
+    def test_a_broken_json_tail_reads_no_engine(self, seed, owner):
+        seed.log(ME, 4242, '[ENGINE] This server runs engine commit x | {"told": true, "mode": \n')
+        owner(True)
+        ev = se.mcp_log(ME)
+        assert ev.readable and ev.engine is None
+
+    def test_a_broken_last_line_is_not_replaced_by_an_earlier_one(self, seed, owner):
+        seed.log(ME, 4242, _engine_log_line(_PINNED) + "[ENGINE] cut short | {\n")
+        owner(True)
+        assert se.mcp_log(ME).engine is None
+
+    @pytest.mark.parametrize(
+        "report", [{"told": "yes", "mode": "pinned"}, {"mode": "pinned", "commit": _COMMIT}]
+    )
+    def test_a_json_without_a_boolean_told_reads_no_engine(self, seed, owner, report):
+        seed.log(ME, 4242, _engine_log_line(report))
+        owner(True)
+        assert se.mcp_log(ME).engine is None
+
+    def test_a_log_with_no_engine_line_reads_none(self, seed, owner):
+        seed.log(ME, 4242, _STARTING + _READY)
+        owner(True)
+        ev = se.mcp_log(ME)
+        assert ev.readable and ev.engine is None
+
+    def test_a_dead_owners_engine_line_is_not_read(self, seed, owner):
+        seed.log(ME, 999999, _engine_log_line(_PINNED))
+        owner(False)
+        ev = se.mcp_log(ME)
+        assert ev.exists and not ev.readable and ev.engine is None
+
+    def test_an_undetermined_owners_engine_line_is_read(self, seed, monkeypatch):
+        seed.log(ME, 4242, _engine_log_line(_PINNED))
+        monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "unknown")
+        ev = se.mcp_log(ME)
+        assert (ev.owner, ev.engine) == ("unknown", _PINNED)
+
+    def test_its_text_is_sanitised(self, seed, owner):
+        """The error reaches the model through both SessionStart hooks, like a quoted log line."""
+        report = {**_LIVE_FALLBACK, "snapshot_error": "\x1b[31mdisk\r\nfull\x1b[0m"}
+        seed.log(ME, 4242, _engine_log_line(report))
+        owner(True)
+        assert se.mcp_log(ME).engine["snapshot_error"] == "[31mdisk full[0m"
+
+
+class TestEnginePhrase:
+    """``engine_phrase`` owns the words both SessionStart hooks say about the engine code."""
+
+    @pytest.mark.parametrize(
+        ("engine", "phrase"),
+        [
+            (_PINNED, "pinned a1b2c3d (14 uncommitted engine file(s) not running)"),
+            (
+                {**_PINNED, "uncommitted": "unknown"},
+                "pinned a1b2c3d (uncommitted engine files: unknown)",
+            ),
+            (
+                {"told": True, "mode": "pinned", "commit": _COMMIT},
+                "pinned a1b2c3d (uncommitted engine files: unknown)",
+            ),
+            (
+                {**_PINNED, "uncommitted": True},
+                "pinned a1b2c3d (uncommitted engine files: unknown)",
+            ),
+            (
+                {**_PINNED, "commit": None},
+                "pinned at an unknown commit (14 uncommitted engine file(s) not running)",
+            ),
+            (_LIVE_OPTIN, "LIVE by choice at a1b2c3d (3 uncommitted engine file(s) running)"),
+            (
+                {"told": True, "mode": "live-optin", "commit": None, "uncommitted": "unknown"},
+                "LIVE by choice at an unknown commit (uncommitted engine files: unknown)",
+            ),
+            (
+                _LIVE_FALLBACK,
+                (
+                    "LIVE (snapshot failed: git archive failed) at a1b2c3d "
+                    "(0 uncommitted engine file(s) running)"
+                ),
+            ),
+            (
+                {"told": True, "mode": "live-fallback", "commit": None},
+                (
+                    "LIVE (snapshot failed: reason not reported) at an unknown commit "
+                    "(uncommitted engine files: unknown)"
+                ),
+            ),
+            (_UNRECOGNISED, "told an unrecognised mode 'frozen'"),
+            ({"told": True, "commit": _COMMIT, "uncommitted": 1}, "told without a mode"),
+            ({"told": True, "mode": None, "commit": _COMMIT}, "told without a mode"),
+            (_NOT_TOLD, "not told (started without the launcher's engine variables)"),
+        ],
+        ids=[
+            "pinned",
+            "pinned-count-unknown",
+            "pinned-count-missing",
+            "pinned-count-not-a-number",
+            "pinned-commit-missing",
+            "live-optin",
+            "live-optin-nothing-known",
+            "live-fallback",
+            "live-fallback-no-reason",
+            "unrecognised",
+            "told-mode-missing",
+            "told-mode-null",
+            "not-told",
+        ],
+    )
+    def test_each_state_has_its_words(self, engine, phrase):
+        assert se.engine_phrase(engine) == phrase

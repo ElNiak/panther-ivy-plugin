@@ -73,6 +73,21 @@
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/agent-dispatch.py --event PreToolUse",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/prompt-capture.py --event PreToolUse",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/askuserquestion.py --event PreToolUse",
+            "timeout": 5
           }
         ]
       },
@@ -159,7 +174,7 @@
         ]
       },
       {
-        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(verify|compile|diagnostics|coverage|iut_test|quality)",
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(verify|compile|diagnostics|coverage|iut_test|quality|assumptions|manifest)",
         "hooks": [
           {
             "type": "command",
@@ -204,7 +219,7 @@
           {
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/askuserquestion.py",
-            "timeout": 5
+            "timeout": 15
           }
         ]
       },
@@ -430,6 +445,15 @@
             "timeout": 2
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/askuserquestion.py --event SessionEnd",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "Stop": [
@@ -464,6 +488,11 @@
           {
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/journaling/contract-inject.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/agent-dispatch.py --event SubagentStart",
             "timeout": 5
           },
           {
@@ -524,6 +553,37 @@
           {
             "type": "command",
             "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event UserPromptSubmit",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/prompt-capture.py --event UserPromptSubmit",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/askuserquestion.py --event UserPromptSubmit",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "matcher": "^panther-ivy-plugin:",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/skill-invocation.py --event UserPromptExpansion",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event UserPromptExpansion",
             "timeout": 5
           }
         ]

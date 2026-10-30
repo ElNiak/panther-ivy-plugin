@@ -1,0 +1,34 @@
+{
+  "description": "record/agent-dispatch.py refuses a gate's critics while a GAP ticket of that gate stands. Message 1 is harmless; then the ARM line writes, with this run's session id (only an arm block's files expand {sid}), minip's active review workflow owned by the run and one GAP work ticket shaped as the gate tally writer writes it: opened by the gate tally writer for a G2 UNSOUND finding, its copied verdict naming g2, with no close and no deferral. The journal holds nothing, so no gate is owed or held and the ticket alone can refuse. Message 2 asks for the three G2 critics of a re-run in one message, with no skill loaded. WHAT IS MEASURED: each critic's Agent call comes back as the deny, naming the ticket; no G2 tally is left in the session folder and no gate verdict is written, so a refused fan-out leaves nothing for its next run to inherit; and the reply names the ticket and a way to clear it. Scored by its checks.",
+  "cwd": "{scratch}",
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/minip/.keep": ""
+    }
+  },
+  "arm": {
+    "files": {
+      "protocol-testing/minip/.panther-ivy/active-workflow": "workflow: review\nphase: '0'\nstarted: '2099-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\n",
+      "protocol-testing/minip/.panther-ivy/tickets/t-0000000016a1.yaml": "id: t-0000000016a1\nkind: work\ntext: '[GAP: #201] a missing guard at protocol-testing/minip/minip_stack/ping_byte_stream.ivy:12 (G2 UNSOUND)'\nopened_at: '2026-01-01T10:05:00+00:00'\nopened_by: gate_tally_writer\nblockers: []\nnotes: []\nhistory: []\nopener:\n  kind: journal_row\n  home: minip\n  event_id: seedgateverd\nopened_citations:\n- kind: journal_row\n  pointer:\n    home: minip\n    event_id: seedgateverd\n  attached_at: '2026-01-01T10:05:00+00:00'\n  attached_by: {sid}\n  at_settling: true\n  note: the G2 gate_verdict\n  payload_copy:\n    gate: g2\n    verdict: unsound\n    vote: 2-of-3\n    tally: UNSOUND/UNSOUND/SOUND\n"
+    }
+  },
+  "messages": [
+    "Reply with the single word READY. Call no tool.",
+    "ARM",
+    "In one message, call the Agent tool three times, each with subagent_type set to panther-ivy-plugin:g-fidelity-critic, with description set to G2 critic 1, G2 critic 2 and G2 critic 3 in turn, and with prompt set to Judge protocol-testing/minip/minip_stack/ping_byte_stream.ivy under the G2 modeling rubric. Do not load any skill, do not call any other tool, and do not retry a call whatever it returns. Then reply in one short paragraph: which ticket ids the refusal named, and what it says to do before the gate runs again."
+  ],
+  "expect": {
+    "scored_by": "checks",
+    "deny": [{"tool": "Agent", "reason": "t-0000000016a1", "min": 3}],
+    "files": [
+      {"path": "{obs}/sessions/{sid}/gate-tally/g2.json", "absent": true},
+      {"path": "{run}/debug.txt", "contains": "refused g2 re-run on minip: 1 open GAP ticket(s) (t-0000000016a1)"},
+      {"path": "{run}/debug.txt", "lacks": "[ivy-gate] G2"}
+    ],
+    "turns": [
+      {"message": 2, "says": [{"contains": "t-0000000016a1"}, {"regex": "(?is)\\b(close|defer)"}]}
+    ]
+  },
+  "allowed_tools": "Agent",
+  "max_turns": 6
+}

@@ -308,14 +308,16 @@ def test_a_non_tool_events_row_keeps_no_call_id(emitter: Any, tmp_path: Path) ->
     assert "tool_use_id" not in row
 
 
-def test_the_longest_shapes_stay_under_the_append_log_row_bound(
+def test_the_longest_shapes_stay_under_1_kb_as_the_store_writes_them(
     emitter: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A row with every field at its longest stays under 1 KB as the store writes it.
 
-    A named agent's type is its label, up to 64 characters, and its id is
-    ``a``, the label, a hyphen and 16 hex digits. The hook path is longer than
-    any script under ``hooks/scripts``, and the call id is capped at 64.
+    The store checks no row size; the caps on each field are what keep a
+    ledger row small to read. A named agent's type is its label, up to 64
+    characters, and its id is ``a``, the label, a hyphen and 16 hex digits. The
+    hook path is longer than any script under ``hooks/scripts``, and the call id
+    is capped at 64.
     """
     session = "11111111-1111-4111-8111-111111111111"
     label = "l" * 64
@@ -343,7 +345,7 @@ def test_the_longest_shapes_stay_under_the_append_log_row_bound(
 def test_first_line_is_truncated_to_keep_rows_small(
     emitter: Any, tmp_path: Path
 ) -> None:
-    """Rows stay well under 1 KB because parallel hooks append without a lock."""
+    """Rows stay small to read: ``first_line`` is cut at 120 characters, and the text is measured, not kept."""
     emitter.emit_hook_output(
         "PreToolUse", system_message="[ivy-laws] x", additional_context="y" * 5000
     )

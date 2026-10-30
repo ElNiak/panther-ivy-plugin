@@ -1,10 +1,14 @@
-"""Tests for the PostToolUse:Skill hook ``record/skill-invocation.py``.
+"""Tests for the skill hook ``record/skill-invocation.py``.
 
-The hook tracks every ``Skill`` tool call:
+The hook sees a ``Skill`` tool call (PostToolUse) and a name of the plugin's
+the user typed (UserPromptExpansion):
 
   * Plugin skill → emits an ``[ivy-skill] <name> loaded (...)`` system message
     and, when a ``references/`` directory exists, surfaces ``references/*.md``
     as ``additionalContext`` under an 8000-char budget.
+  * Plugin command → ``[ivy-skill] command <name> loaded``, nothing else.
+  * A typed name of the plugin's → ``[ivy-skill] [command ]<name> typed by
+    the user``; another plugin's typed name → an ``[ivy-noop]`` line.
   * Non-plugin skill (e.g. ``superpowers:brainstorming``) → emits a minimal
     ``[ivy-skill] non-plugin skill: <name>`` line; nothing else.
 
@@ -16,6 +20,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -401,6 +408,304 @@ class TestPluginSkill:
         assert "1 further reference file(s) exceeded the 8000-char auto-load budget" in ctx
         assert "auto-load cap" not in ctx
         assert "keeper alpha" in ctx
+
+
+# ---------------------------------------------------------------------------
+# 3b. A plugin command called through the Skill tool is named as a command
+# ---------------------------------------------------------------------------
+
+
+def _plugin_tree(tmp_path: Path, *, skills=(), commands=()) -> tuple[Path, Path]:
+    """Build a plugin tree holding the named skill directories and command files.
+
+    Returns ``(plugin_root, script_path)``, the script copied into the tree.
+    """
+    plugin_root = tmp_path / "plugin"
+    for name in skills:
+        (plugin_root / "skills" / name).mkdir(parents=True)
+    (plugin_root / "commands").mkdir(parents=True, exist_ok=True)
+    for name in commands:
+        (plugin_root / "commands" / f"{name}.md").write_text(f"# {name}\n")
+    return plugin_root, _materialise_scripts(plugin_root)
+
+
+def _skill_post_tool_use(skill: str, command_name: str | None = None) -> dict:
+    """A PostToolUse ``Skill`` payload in the shape recorded on the wire.
+
+    ``tool_response`` is ``{"success": true, "commandName": <resolved name>}``,
+    the shape a headless Claude Code 2.1.294 session handed a hook for a
+    ``Skill`` call (the typed-command measurement's ``Skill`` case).
+    """
+    return {
+        "session_id": "skill-invocation-test",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Skill",
+        "tool_input": {"skill": skill},
+        "tool_response": {"success": True, "commandName": command_name or skill},
+    }
+
+
+class TestPluginCommand:
+    def test_a_command_is_called_a_command(self, run_hook, tmp_path: Path):
+        plugin_root, script = _plugin_tree(tmp_path, commands=("hook-outcomes",))
+        out = run_hook(
+            script,
+            _skill_post_tool_use("panther-ivy-plugin:hook-outcomes"),
+            env={"CLAUDE_PLUGIN_ROOT": str(plugin_root), "TMPDIR": str(tmp_path)},
+            cwd=tmp_path,
+        )
+        line = out["systemMessage"]
+        assert line.startswith("[ivy-skill] command hook-outcomes loaded"), line
+        assert "references" not in line
+        assert "additionalContext" not in out.get("hookSpecificOutput", {})
+
+    def test_a_skill_beside_a_command_of_the_same_name_stays_a_skill(
+        self, run_hook, tmp_path: Path
+    ):
+        plugin_root, script = _plugin_tree(
+            tmp_path, skills=("ivy-syntax",), commands=("ivy-syntax",)
+        )
+        out = run_hook(
+            script,
+            _skill_post_tool_use("panther-ivy-plugin:ivy-syntax"),
+            env={"CLAUDE_PLUGIN_ROOT": str(plugin_root), "TMPDIR": str(tmp_path)},
+            cwd=tmp_path,
+        )
+        assert out["systemMessage"].startswith("[ivy-skill] ivy-syntax loaded")
+
+
+# ---------------------------------------------------------------------------
+# 3c. A bare name is the plugin's when the plugin's own tree holds it
+# ---------------------------------------------------------------------------
+
+
+class TestBareName:
+    # A bare call's commandName is the name as sent, no prefix: measured on
+    # a headless Claude Code session, {"skill": "reference-drift"} came back
+    # with {"success": true, "commandName": "reference-drift"}. So the
+    # plugin's own skills/ and commands/ decide.
+
+    def _run(self, run_hook, tmp_path: Path, name: str, **tree) -> dict:
+        plugin_root, script = _plugin_tree(tmp_path, **tree)
+        session_id = "skill-bare-name"
+        out = run_hook(
+            script,
+            {**_skill_post_tool_use(name), "session_id": session_id},
+            env={
+                "CLAUDE_PLUGIN_ROOT": str(plugin_root),
+                "IVY_OBSERVABILITY_DIR": str(tmp_path / "obs"),
+                "IVY_SESSION_ACTIVITY_LOG": "1",
+                "TMPDIR": str(tmp_path),
+            },
+            cwd=tmp_path,
+        )
+        out["_signals"] = tmp_path / "obs" / "sessions" / session_id / "signals.log"
+        return out
+
+    def test_a_bare_skill_of_ours_takes_the_plugin_branch(
+        self, run_hook, tmp_path: Path
+    ):
+        out = self._run(
+            run_hook, tmp_path, "reference-drift", skills=("reference-drift",)
+        )
+        line = out["systemMessage"]
+        assert line.startswith("[ivy-skill] reference-drift loaded"), line
+        assert "(skill:panther-ivy-plugin:reference-drift)" in line
+        signals = out["_signals"].read_text()
+        assert "skill:panther-ivy-plugin:reference-drift" in signals
+
+    def test_a_bare_command_of_ours_is_called_a_command(
+        self, run_hook, tmp_path: Path
+    ):
+        out = self._run(
+            run_hook, tmp_path, "hook-outcomes", commands=("hook-outcomes",)
+        )
+        line = out["systemMessage"]
+        assert line.startswith("[ivy-skill] command hook-outcomes loaded"), line
+
+    def test_a_bare_name_the_plugin_lacks_stays_non_plugin(
+        self, run_hook, tmp_path: Path
+    ):
+        out = self._run(
+            run_hook, tmp_path, "brainstorming", skills=("reference-drift",)
+        )
+        assert out["systemMessage"] == "[ivy-skill] non-plugin skill: brainstorming"
+        assert not out["_signals"].exists()
+
+    def test_a_name_with_a_path_separator_is_never_ours(
+        self, run_hook, tmp_path: Path
+    ):
+        # skills/reference-drift/. is a directory: only the separator rule refuses it.
+        out = self._run(
+            run_hook, tmp_path, "reference-drift/.", skills=("reference-drift",)
+        )
+        line = out["systemMessage"]
+        assert line == "[ivy-skill] non-plugin skill: reference-drift/."
+
+    def test_a_dot_name_is_never_ours(self, run_hook, tmp_path: Path):
+        # skills/.. is a directory, so only the leading-dot rule refuses it.
+        out = self._run(run_hook, tmp_path, "..", skills=("reference-drift",))
+        assert out["systemMessage"] == "[ivy-skill] non-plugin skill: .."
+
+
+# ---------------------------------------------------------------------------
+# 3d. A name the user typed reaches the hook on UserPromptExpansion
+# ---------------------------------------------------------------------------
+
+
+def _typed_payload(command_name: str, session_id: str) -> dict:
+    """A UserPromptExpansion payload in the shape recorded on the wire.
+
+    A typed ``/<plugin>:<name>`` reached a hook with ``command_name``
+    namespaced, ``command_source: "plugin"`` and ``expansion_type:
+    "slash_command"`` (headless Claude Code 2.1.294); the shape is the same
+    for a skill, a command and a ``context: fork`` skill.
+    """
+    return {
+        "session_id": session_id,
+        "hook_event_name": "UserPromptExpansion",
+        "command_name": command_name,
+        "command_args": "",
+        "command_source": "plugin",
+        "expansion_type": "slash_command",
+        "prompt": f"/{command_name}",
+        "prompt_id": "typed-name-test",
+        "permission_mode": "default",
+    }
+
+
+class TestTypedName:
+    def _run(self, tmp_path: Path, command_name: str, **tree) -> dict:
+        plugin_root, script = _plugin_tree(tmp_path, **tree)
+        fork = plugin_root / "skills" / "ivy-syntax"
+        if fork.is_dir():
+            fork.joinpath("SKILL.md").write_text(
+                "---\nname: ivy-syntax\ncontext: fork\n---\n"
+            )
+        session_id = "skill-typed-name"
+        env = {k: v for k, v in os.environ.items() if k != "IVY_SESSION_ID"}
+        env.update(
+            {
+                "CLAUDE_PLUGIN_ROOT": str(plugin_root),
+                "IVY_OBSERVABILITY_DIR": str(tmp_path / "obs"),
+                "IVY_SESSION_ACTIVITY_LOG": "1",
+                "TMPDIR": str(tmp_path),
+            }
+        )
+        proc = subprocess.run(
+            [sys.executable, str(script), "--event", "UserPromptExpansion"],
+            input=json.dumps(_typed_payload(command_name, session_id)),
+            capture_output=True,
+            text=True,
+            timeout=20,
+            cwd=str(tmp_path),
+            env=env,
+        )
+        assert proc.returncode == 0, proc.stderr
+        out = json.loads(proc.stdout) if proc.stdout.strip() else {}
+        folder = tmp_path / "obs" / "sessions" / session_id
+        out["_signals"] = folder / "signals.log"
+        out["_flag"] = folder / "session-activity"
+        return out
+
+    def test_a_typed_skill_gives_the_line_and_sets_the_flag(self, tmp_path: Path):
+        out = self._run(
+            tmp_path,
+            "panther-ivy-plugin:reference-drift",
+            skills=("reference-drift",),
+        )
+        assert out["systemMessage"] == (
+            "[ivy-skill] reference-drift typed by the user; recorded 1 activity"
+            " signal (skill:panther-ivy-plugin:reference-drift) to side-state slot"
+            " SESSION_ACTIVITY"
+        )
+        assert out["_flag"].exists()
+        signals = out["_signals"].read_text()
+        assert "skill:panther-ivy-plugin:reference-drift" in signals
+        assert "additionalContext" not in out.get("hookSpecificOutput", {})
+
+    def test_a_typed_command_is_called_a_command(self, tmp_path: Path):
+        out = self._run(
+            tmp_path, "panther-ivy-plugin:hook-outcomes", commands=("hook-outcomes",)
+        )
+        line = out["systemMessage"]
+        assert line.startswith("[ivy-skill] command hook-outcomes typed by the user;")
+        assert out["_flag"].exists()
+
+    def test_a_typed_fork_skill_is_treated_as_any_skill(self, tmp_path: Path):
+        out = self._run(
+            tmp_path, "panther-ivy-plugin:ivy-syntax", skills=("ivy-syntax",)
+        )
+        line = out["systemMessage"]
+        assert line.startswith("[ivy-skill] ivy-syntax typed by the user;"), line
+        assert out["_flag"].exists()
+
+    def test_another_plugins_typed_name_sets_nothing(self, tmp_path: Path):
+        out = self._run(
+            tmp_path, "superpowers:brainstorming", skills=("reference-drift",)
+        )
+        assert out["systemMessage"].startswith("[ivy-noop]")
+        assert "superpowers:brainstorming" in out["systemMessage"]
+        assert not out["_flag"].exists()
+        assert not out["_signals"].exists()
+
+
+class TestTypedNameRegistration:
+    def _entries(self) -> list[tuple[str, str]]:
+        data = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text())
+        return [
+            (group.get("matcher", ""), hook["command"])
+            for group in data["hooks"].get("UserPromptExpansion", [])
+            for hook in group["hooks"]
+            if "record/skill-invocation.py" in hook["command"]
+        ]
+
+    def test_the_hook_is_registered_on_user_prompt_expansion(self):
+        entries = self._entries()
+        assert len(entries) == 1, entries
+        _matcher, command = entries[0]
+        assert command.endswith("--event UserPromptExpansion")
+
+    @pytest.mark.parametrize(
+        "argv, event",
+        [
+            (["--event", "UserPromptExpansion"], "UserPromptExpansion"),
+            (["--event=UserPromptExpansion"], "UserPromptExpansion"),
+            ([], "PostToolUse"),
+            (["--event", "Bogus"], "PostToolUse"),
+        ],
+    )
+    def test_the_outcome_record_names_the_registered_event(
+        self, tmp_path: Path, argv: list[str], event: str
+    ):
+        # The crash guard and the outcome record take the event from argv
+        # before argparse runs; the record's rows show which one it took.
+        session_id = "skill-event-argv"
+        env = {k: v for k, v in os.environ.items() if k != "IVY_SESSION_ID"}
+        env.update(
+            {
+                "IVY_OBSERVABILITY_DIR": str(tmp_path / "obs"),
+                "TMPDIR": str(tmp_path),
+            }
+        )
+        subprocess.run(
+            [sys.executable, str(SCRIPT), *argv],
+            input=json.dumps(_typed_payload("superpowers:brainstorming", session_id)),
+            capture_output=True,
+            text=True,
+            timeout=20,
+            cwd=str(tmp_path),
+            env=env,
+        )
+        record = tmp_path / "obs" / "sessions" / session_id / "hook-outcomes.jsonl"
+        rows = [json.loads(line) for line in record.read_text().splitlines()]
+        assert rows and {row["event"] for row in rows} == {event}, rows
+
+    def test_its_matcher_takes_this_plugins_names_only(self):
+        (matcher, _command), = self._entries()
+        assert re.search(matcher, "panther-ivy-plugin:reference-drift")
+        assert not re.search(matcher, "superpowers:brainstorming")
+        assert not re.search(matcher, "other:panther-ivy-plugin:x")
 
 
 # ---------------------------------------------------------------------------

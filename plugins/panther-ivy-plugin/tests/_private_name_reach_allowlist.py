@@ -30,10 +30,6 @@ HELD: dict[str, frozenset[tuple[str, str]]] = {
             ("hooks/scripts/posttooluse/gates/gate_handlers.py", "_is_layer_file"),
             ("hooks/scripts/posttooluse/gates/gate_handlers.py", "_is_test_spec"),
             ("hooks/scripts/posttooluse/gates/gate_handlers.py", "_now_iso"),
-            (
-                "hooks/scripts/posttooluse/gates/gate_handlers.py",
-                "_resolve_layer_from_scaffold_state",
-            ),
             ("hooks/scripts/record/agent-dispatch.py", "_journal_gate_dispatched"),
             ("hooks/scripts/record/g1-blueprint-done.py", "_PHASE"),
             ("hooks/scripts/record/g1-blueprint-done.py", "_WORKFLOW"),
@@ -107,30 +103,6 @@ HELD: dict[str, frozenset[tuple[str, str]]] = {
             ("hooks/scripts/lib/statusline_cache/shared.py", "_tracks_write_outcome"),
         }
     ),
-    "the mcp session section's rule is deepened": frozenset(
-        {
-            ("hooks/scripts/lib/server_evidence.py", "_BORROWED_ID_LINE"),
-            ("hooks/scripts/lib/server_evidence.py", "_STARTING_LINE"),
-            ("hooks/scripts/lib/server_evidence.py", "_session"),
-            ("hooks/scripts/mcp/health.py", "_build_health_summary"),
-            ("hooks/scripts/mcp/health.py", "_categorise_recent_errors"),
-            ("hooks/scripts/mcp/health.py", "_check_pid_alive"),
-            ("hooks/scripts/mcp/health.py", "_check_sidecar_alive"),
-            ("hooks/scripts/mcp/health.py", "_filter_to_current_process"),
-            ("hooks/scripts/mcp/indexing-wait.py", "_MAX_WAIT_S"),
-            ("hooks/scripts/mcp/indexing-wait.py", "_SOURCES_WITHOUT_A_WAIT"),
-            ("hooks/scripts/mcp/indexing-wait.py", "_START"),
-            ("hooks/scripts/mcp/indexing-wait.py", "_await_this_sessions_server"),
-            ("hooks/scripts/mcp/indexing-wait.py", "_indexed_line"),
-            ("hooks/scripts/mcp/indexing-wait.py", "_model_warm"),
-            ("hooks/scripts/mcp/indexing-wait.py", "_should_wait"),
-            ("hooks/scripts/mcp/indexing-wait.py", "_statusline_update_sections"),
-            ("hooks/scripts/mcp/indexing-wait.py", "_wait_budget"),
-            ("hooks/scripts/mcp/indexing-wait.py", "_wait_for_lsp_indexed"),
-            ("hooks/scripts/mcp/indexing-wait.py", "_wait_for_mcp_ready"),
-            ("hooks/scripts/mcp/indexing-wait.py", "_workspace_info"),
-        }
-    ),
     "the session-start card is parted from the residue sweeps": frozenset(
         {
             ("hooks/scripts/cleanup/ivy-lsp.py", "_HEALTH_STATE_FILE"),
@@ -147,22 +119,6 @@ HELD: dict[str, frozenset[tuple[str, str]]] = {
             ("hooks/scripts/cleanup/stale-pids.py", "_names_workspace_root"),
             ("hooks/scripts/cleanup/stale-pids.py", "_other_root_pid_files"),
             ("hooks/scripts/cleanup/stale-pids.py", "_ps_snapshot"),
-        }
-    ),
-    "the wire probe's three jobs are deepened": frozenset(
-        {
-            ("scripts/probe/wire-probe.py", "_apply_scratch"),
-            ("scripts/probe/wire-probe.py", "_arm_scratch"),
-            ("scripts/probe/wire-probe.py", "_build_command"),
-            ("scripts/probe/wire-probe.py", "_copy_trees"),
-            ("scripts/probe/wire-probe.py", "_fill_session"),
-            ("scripts/probe/wire-probe.py", "_kill_server"),
-            ("scripts/probe/wire-probe.py", "_reap_live_pid"),
-            ("scripts/probe/wire-probe.py", "_repository_root"),
-            ("scripts/probe/wire-probe.py", "_resolve_spec"),
-            ("scripts/probe/wire-probe.py", "_session_env"),
-            ("scripts/probe/wire-probe.py", "_spawn_live_pid"),
-            ("scripts/probe/wire-probe.py", "_write_settings"),
         }
     ),
     "the hook scripts' tests cross only their public interface": frozenset(

@@ -24,6 +24,10 @@ MCP_HEALTH = Slot("mcp-health-state.json", Kind.DOCUMENT, read_ttl_s=300, per_la
 PLAN_APPROVED = Slot("plan-approved-watermark.json", Kind.DOCUMENT)
 INFERRED_PROTOCOL = Slot("inferred-protocol.json", Kind.DOCUMENT)
 DISPATCH_REGISTRY = Slot("agent-dispatch", Kind.KEYED_SET)
+# Each question call's input as issued, kept by its tool_use_id at PreToolUse:
+# the question recorder reads it back when the answer arrives without the
+# call's metadata, as an answer given through a remote client does.
+ISSUED_QUESTIONS = Slot("issued-questions", Kind.KEYED_SET)
 GATE_TALLY = Slot("gate-tally", Kind.TALLY)
 INJECTIONS = Slot(
     "injections.jsonl", Kind.APPEND_LOG, durability="record", rotate=(5 * 1024 * 1024, 5)
@@ -52,6 +56,7 @@ ALL_SLOTS = (
     PLAN_APPROVED,
     INFERRED_PROTOCOL,
     DISPATCH_REGISTRY,
+    ISSUED_QUESTIONS,
     GATE_TALLY,
     INJECTIONS,
     HOOK_EVENTS,

@@ -60,6 +60,17 @@ removes a value left from when the option was on, and a scan that could not fini
 it writes for itself and names its own reasons. It needs the payload's ``cwd``, where the walk
 to the tracker starts. A claim written through Bash is seen here, at the turn's end.
 
+**A typed ``/ivy status`` also gets the hand-run maps**, the one prompt on which this hook hands
+the model context. With ``enable_ticket_claim`` on, the claim step reads every ticket header once
+and the same scan gives one row per map that has open tickets (``ticket_claim.map_counts``); the
+rows reach the model as ``additionalContext`` under ``[ivy-maps]``, and the orchestrator's status
+view copies them. The prompt is read from the payload, as typed: ``/ivy status`` or
+``/panther-ivy-plugin:ivy status`` and nothing else, so a request for the same view in prose gets
+no rows. Only a hook can do this, because a command the model runs never sees the option; and it
+is read at the prompt, because a map's frontier is a value other sessions change. With the option
+off nothing is listed and the line says so; a tracker that cannot be read is told to the model as
+not listed, with the reason. Stop never carries it.
+
 The hook is a *mirror*, not a normalizer: per
 ``.claude/rules/journaling-contract.md`` §9 and
 ``feedback_no_backward_compat_shims``, hooks must not silently rewrite
@@ -76,6 +87,7 @@ so a single script services every delivery path without duplication.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -355,6 +367,60 @@ def _refresh_claim(session_id: str, hook_input: dict) -> tuple[str, bool]:
     return refresh.clause, refresh.spoke
 
 
+#: The prompt that asks for the status view, as typed; prose that asks for it is not this.
+_TYPED_IVY_STATUS = re.compile(r"/(?:panther-ivy-plugin:)?ivy[ \t]+status")
+
+#: The line the model reads before the rows, under the marker the status view names.
+_MAPS_LEAD = "[ivy-maps] The /ivy status view ends with these lines, copied verbatim:\n"
+
+
+def _typed_ivy_status(hook_input: dict) -> bool:
+    """Whether the payload's prompt is a typed ``/ivy status``, whitespace around it aside."""
+    prompt = hook_input.get("prompt")
+    return isinstance(prompt, str) and _TYPED_IVY_STATUS.fullmatch(prompt.strip()) is not None
+
+
+def _claim_and_maps(
+    session_id: str, hook_input: dict
+) -> tuple[tuple[str, bool], tuple[str, bool], str | None]:
+    """Refresh ``claim`` and read the hand-run maps for a typed ``/ivy status``, from one scan.
+
+    Args:
+        session_id: The payload's session id.
+        hook_input: The parsed hook payload, for its ``cwd``.
+
+    Returns:
+        The claim's clause and whether it speaks, the maps' clause and whether it speaks, and the
+        text for the model: the rows, or why they were not listed; ``None`` with the option off.
+    """
+    if not ticket_claim.claim_enabled():
+        off = f"maps not listed (the plugin option {ticket_claim.OPTION_KEY} is off)"
+        return _refresh_claim(session_id, hook_input), (off, False), None
+    cwd = ticket_claim.payload_cwd(hook_input)
+    tracker_root = ticket_claim.find_tracker_root(cwd)
+    if tracker_root is None:
+        why = f"no .scratch/<map>/map.md above {cwd}"
+        return (
+            _refresh_claim(session_id, hook_input),
+            (f"maps not listed for /ivy status ({why})", True),
+            _MAPS_LEAD + ticket_claim.maps_not_listed(why),
+        )
+    scan = ticket_claim.scan_tracker(tracker_root)
+    refresh = ticket_claim.refresh_claim_from(session_id, ticket_claim.held_in(scan, session_id))
+    if scan.failed is not None:
+        return (
+            (refresh.clause, refresh.spoke),
+            (f"maps not listed for /ivy status ({scan.failed})", True),
+            _MAPS_LEAD + ticket_claim.maps_not_listed(scan.failed),
+        )
+    counts = ticket_claim.map_counts(scan, session_id)
+    return (
+        (refresh.clause, refresh.spoke),
+        (f"maps: {len(counts)} listed for /ivy status", True),
+        _MAPS_LEAD + ticket_claim.maps_block(counts),
+    )
+
+
 def _refresh_session_sections(event_name: str, hook_input: dict) -> None:
     """Re-read each turn-boundary Session section, write the ones that changed, refresh ``claim``, then heal ``mcp``.
 
@@ -364,7 +430,8 @@ def _refresh_session_sections(event_name: str, hook_input: dict) -> None:
     outcome is read (39's must-use check), and the one line names what was recorded, or why not.
 
     Args:
-        event_name: ``UserPromptSubmit`` or ``Stop``; the line is ``systemMessage`` only on both.
+        event_name: ``UserPromptSubmit`` or ``Stop``; the line is ``systemMessage`` only on both,
+            but for the rows a typed ``/ivy status`` hands the model.
         hook_input: The parsed hook payload.
     """
     names = "+".join(_TURN_BOUNDARY_SECTIONS)
@@ -398,9 +465,16 @@ def _refresh_session_sections(event_name: str, hook_input: dict) -> None:
             recorded.append(f"{name}: {_describe(value)} not recorded ({outcome.reason})")
 
     # The claim before the heal, for the reason the readers come first: the scan has its own
-    # budget, and the heal is the step that can wait on ``ps``.
-    clause, spoke = _refresh_claim(session_id, hook_input)
-    (recorded if spoke else quiet).append(clause)
+    # budget, and the heal is the step that can wait on ``ps``. A typed ``/ivy status`` reads the
+    # maps from the same scan.
+    maps_context: str | None = None
+    if event_name == "UserPromptSubmit" and _typed_ivy_status(hook_input):
+        claim, maps, maps_context = _claim_and_maps(session_id, hook_input)
+        for clause, spoke in (claim, maps):
+            (recorded if spoke else quiet).append(clause)
+    else:
+        clause, spoke = _refresh_claim(session_id, hook_input)
+        (recorded if spoke else quiet).append(clause)
 
     # After the readers: their writes are done before the one step that can wait on ``ps``, so
     # a run killed at its registration's timeout there has already recorded them.
@@ -409,7 +483,9 @@ def _refresh_session_sections(event_name: str, hook_input: dict) -> None:
 
     if recorded:
         emit_hook_output(
-            event_name, system_message="[ivy-statusline] " + "; ".join(recorded + quiet)
+            event_name,
+            system_message="[ivy-statusline] " + "; ".join(recorded + quiet),
+            additional_context=maps_context,
         )
     else:
         emit_noop(event_name, "; ".join(quiet))

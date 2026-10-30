@@ -260,8 +260,8 @@ after packet_event(src:ip.endpoint, dst:ip.endpoint, pkt:quic_packet) {
 ## RFC Traceability Tags
 
 ```ivy
-require conn_state = open;                  # [rfc9000:4.1]
-require pkt.size <= max_packet_size;        # [rfc9000:14.1, rfc9000:8.1]
+require ~sent_pkt(scid,pkt.ptype,pkt.seq_num);  # [rfc9000:12.3:no_packet_number_reuse]
+require stream_id_allowed(dcid,f.id,e);  # [rfc9000:19.11:no_open_beyond_limit, rfc9000:4.6:stream_limit]
 ```
 
 ## Weight Attributes (test generation bias)

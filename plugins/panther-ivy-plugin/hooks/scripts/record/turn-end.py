@@ -9,8 +9,7 @@ map ticket 13, from 01's ruling 6). Stop fires on every turn end, so the row
 landed once per turn -- 306 rows across the journals, bgp alone 29 against 11
 starts -- and never meant "the session ended"; the observability stream has
 seen ONE ``SessionEnd`` hook event in 13 sessions. Rows already on disk under
-the old name are not rewritten: ``lib.workflow_state.schema.alias_legacy_entry``
-reads them back as ``turn_end`` at the journal's read door.
+the old name are not rewritten, and are read back as written.
 
 **G6 is recorded here** (hook-review ticket 33, landing ticket 15's ruling 1
 and the three rulings taken at landing). After the ``turn_end`` append, the
@@ -125,7 +124,7 @@ def _capture_off_clause() -> str | None:
 
 
 def _record_g6(protocol_dir: str, workflow: str | None, phase: str | None,
-               session_id: str | None) -> str:
+               session_id: str) -> str:
     """Count this turn's G6 batch and record it when non-empty.
 
     Args:
@@ -133,20 +132,15 @@ def _record_g6(protocol_dir: str, workflow: str | None, phase: str | None,
         workflow: The active workflow, for the record's envelope.
         phase: The active phase, for the record's envelope.
         session_id: The payload's session id -- what finds this turn's
-            ``turn_end`` row, and the record's owner.
+            ``turn_end`` row, and the record's owner. Never None: ``None``
+            would match a peer's unstamped row as this turn's, so ``main``
+            stops a sessionless Stop before calling this.
 
     Returns:
         The ``G6: ...`` clause for the ``[ivy-session]`` line. It always says
         which of the outcomes happened: a record appended (T2), no fresh
         candidates, a rejected append, or why the batch was not counted.
     """
-    if session_id is None:
-        # `None == None` would match a peer's unstamped row as "this turn's".
-        # Unreachable today: `main`, the only caller, stops a sessionless Stop
-        # before any lookup (hook-review ticket 46). Kept, not deleted -- the
-        # parameter stays `str | None` and the guard is what narrows it
-        # (hook-review ticket 47).
-        return "G6: not counted (no session id in the payload to find this turn's turn_end by)"
     rows = [
         e
         for e in get_journal_entries(protocol_dir, last_n=_G6_WINDOW_ROWS)

@@ -82,7 +82,7 @@ def test_session_end_is_no_longer_a_registered_type(proto):
 
     The old name leaves `_VALID_EVENT_TYPES`, so a stale writer is refused
     with a warning (the closed-set policy). Rows already on disk under the
-    old name are read back as `turn_end` -- see test_journal_integrity.py.
+    old name are read back as written -- see test_journal_integrity.py.
     """
     ok = append_journal_event(
         proto,
@@ -110,6 +110,25 @@ def test_stale_cleared_is_an_extra_key_now(proto):
     )
     assert ok is True
     assert any("stale_cleared" in w for w in drain_warnings())
+
+
+def test_gate_dispatched_layer_is_an_extra_key_now(proto):
+    """A build's blueprint is work tickets, so no gate row names a layer.
+
+    The G2 writer resolved `layer` from `build-state.yaml: layers`, which a
+    build no longer writes. A writer that still sends it is drift, flagged the
+    closed-type way: warned, and the row is written.
+    """
+    ok = append_journal_event(
+        proto,
+        event_type="gate_dispatched",
+        payload={"gate": "g2", "trigger": "t", "artifact": "a.ivy", "layer": "bgp_fsm"},
+        workflow="build",
+        phase="2",
+    )
+    assert ok is True
+    assert any("layer" in w for w in drain_warnings())
+    assert len(get_journal_entries(proto)) == 1
 
 
 def test_unknown_event_type_is_rejected_and_warns(proto):
@@ -200,7 +219,7 @@ def test_closed_type_extra_key_warns_and_still_writes(
 _OPEN_TYPE_PAYLOADS = [
     ("progress", {"detail": "did a thing"}, "kind_specific_evidence"),
     ("gate_verdict", {"gate": "g2", "verdict": "sound", "vote": "2-of-3"}, "tally"),
-    ("decision", {"summary": "s", "context": "c"}, "rationale"),
+    ("decision", {"summary": "s", "determination_id": "d-0123456789ab"}, "rationale"),
     ("error", {"pattern": "p"}, "tools_denied"),
 ]
 
@@ -340,18 +359,36 @@ def test_a_close_citing_nothing_writes_an_empty_list_without_warning(proto):
     "payload",
     [
         {"summary": "s", "determination_id": "d-0123456789ab"},
-        {"summary": "s"},
-        {"summary": "s", "context": "written before the pointer existed"},
+        {"summary": "s", "determination_id": "d-0123456789ab", "context": "c"},
     ],
 )
-def test_a_decision_row_needs_only_its_summary(proto, payload):
+def test_a_decision_row_is_a_summary_and_a_determination_id(proto, payload):
     """The pointer row: a one-line gist and the determination's id, `context`
-    optional; a row carrying only its summary draws no warning.
+    optional; with both required keys present it draws no warning.
     """
     ok = append_journal_event(proto, event_type="decision", payload=payload,
                               workflow="refine", phase="compile")
     assert ok is True
     assert drain_warnings() == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"summary": "s"},
+        {"summary": "s", "context": "a free note, not a pointer"},
+    ],
+)
+def test_a_decision_row_without_a_determination_id_is_warned_about(proto, payload):
+    """Only a determination's writer writes `decision`, and it always names the id.
+
+    A row without one is still written and the warning names the missing key.
+    """
+    ok = append_journal_event(proto, event_type="decision", payload=payload,
+                              workflow="refine", phase="compile")
+    assert ok is True
+    assert any("determination_id" in w for w in drain_warnings())
+    assert get_journal_entries(proto)[-1]["payload"]["summary"] == "s"
 
 
 def test_nullable_required_field_does_not_warn(proto):

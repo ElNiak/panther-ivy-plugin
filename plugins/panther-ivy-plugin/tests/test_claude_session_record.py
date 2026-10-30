@@ -117,6 +117,49 @@ def test_the_start_time_is_compared_whitespace_normalised(config_dir, started):
     assert s.read_claude_session_record(PID) == SID
 
 
+#: A ``ps`` that prints ``lstart`` as the real one does: the month before the day under the C or
+#: POSIX locale, the day before the month under ``en_NZ`` and its like (measured on macOS with
+#: ``LANG=en_NZ.UTF-8``: ``Wed 21 Oct 12:30:24 2026`` against Claude Code's ``Wed Oct 21 12:30:24
+#: 2026``). ``LC_ALL`` decides before ``LC_TIME``, and ``LC_TIME`` before ``LANG``.
+_LOCALE_PS = """#!/bin/sh
+locale="${LC_ALL:-${LC_TIME:-${LANG:-C}}}"
+case "$locale" in
+    C|C.*|POSIX) echo "Mon Oct  5 10:12:49 2026" ;;
+    *) echo "Mon  5 Oct 10:12:49 2026" ;;
+esac
+"""
+
+
+@pytest.fixture
+def day_first_locale(tmp_path, monkeypatch):
+    """A ``ps`` on ``PATH`` that answers by its locale, under a day-before-month ``LANG``."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    ps = bin_dir / "ps"
+    ps.write_text(_LOCALE_PS)
+    ps.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    monkeypatch.setenv("LANG", "en_NZ.UTF-8")
+    monkeypatch.delenv("LC_ALL", raising=False)
+    monkeypatch.delenv("LC_TIME", raising=False)
+
+
+@pytest.mark.usefixtures("day_first_locale")
+def test_the_live_start_is_read_in_the_records_form_whatever_the_locale():
+    """The live start reads month first, as Claude Code records ``procStart``.
+
+    Read day first, it never equals the record, and every launch falls to the shared hint.
+    """
+    assert s.process_start_utc(PID) == "Mon Oct 5 10:12:49 2026"
+
+
+@pytest.mark.usefixtures("day_first_locale")
+def test_a_day_first_locale_still_joins_the_record(config_dir, monkeypatch):
+    _record(config_dir)
+    _hint(monkeypatch, "peer-session")
+    assert s.resolve_session_id_with_source(None, claude_pid=PID) == (SID, s.CLAUDE_SESSION_RECORD)
+
+
 # --- its place in the order ---
 
 
@@ -156,9 +199,7 @@ def test_the_record_consulted_by_default_is_the_parent_processs(config_dir, star
 
 def test_the_source_is_not_one_server_evidence_refuses():
     """The join must not read as borrowed: only the shared hint's source is."""
-    from lib import server_evidence
-
-    assert f"(source: {s.CLAUDE_SESSION_RECORD})" != server_evidence._BORROWED_ID_LINE
+    assert f"(source: {s.CLAUDE_SESSION_RECORD})" != "(source: session file)"
 
 
 # --- the launch start (Statusline Repair 48, plan-time ruling P3) ---

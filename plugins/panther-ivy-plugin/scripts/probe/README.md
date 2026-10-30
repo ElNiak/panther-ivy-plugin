@@ -23,6 +23,13 @@ a dry run also leaves its scratch directory under `<temp root>/ivy-wire-probe/<n
 a run from anywhere but writes `verdict.json` beside it, so scoring a run under `~/.claude` inside that
 sandbox prints the `VERDICT` line and then fails on the write (exit 1, measured the same day).
 
+`wire-probe.py` is the command line only. The library beside it, `wire_probe/`, does the work in two
+calls with the Probe record between them. `record(case, out, …)` loads and stages a case
+(`_case.py`, where every refusal happens, before anything is written), runs its `claude` session
+through one `Session` port (`_session.py`) and writes the record (`_record.py`). `judge(out)` reads
+the record and the session's transcripts and gives the verdict (`_judge.py`). `run` is `record`
+then `judge`; `score` is `judge` alone.
+
 ## What it checks, and where the evidence comes from
 
 Three channels, measured distinct on Claude Code 2.1.267
@@ -35,12 +42,14 @@ Three channels, measured distinct on Claude Code 2.1.267
 | delivery | a transcript attachment of type `hook_additional_context` carrying the discriminator, in the parent transcript or a subagent's | `<sid>.jsonl:<line>` |
 
 A run whose `init.plugins` lacks the plugin is **VOID** (exit 2), never a pass or a skip. A run
-that ended in `error_max_turns` is **INCONCLUSIVE** (exit 3) — a turn cap is not a verdict.
+that ended in `error_max_turns`, or that the clock ended (below), is **INCONCLUSIVE** (exit 3) — a
+turn cap is not a verdict, and neither is a clock. A **FAIL** (exit 1) means the plugin loaded and
+the run did not do what its case expects: an expectation unmet, or a recording error (below).
 `FAIL (emitted, not delivered)` means the hook ran and printed the token but no model context
 received it: the event is outside the runtime's `hookSpecificOutput` union, or the wrong
 transcript was expected (SubagentStop delivers to the subagent, never the parent).
 
-Two more things make a run **VOID**, and both are read before any other verdict, the turn cap's
+Four more things make a run **VOID**, and all are read before any other verdict, the turn cap's
 included:
 
 - **A rate limit.** Every healthy stream holds `rate_limit_event` rows, so the scorer reads each
@@ -48,8 +57,36 @@ included:
   through; any other status, or a row that names none, voids the run whatever the case expects.
 - **A session that was not ready**, for a case that says what ready means with `expect.ready`
   (below).
+- **An operator's Ctrl-C.** The recording completes its record and stops at once; scoring the
+  record gives `VOID (recording interrupted by the operator)`.
+- **A recording that did not finish.** A record whose session was launched (it holds an event
+  stream) and whose `run.json` has no `ended_at` was killed outright, whatever the cause:
+  `VOID (the recording did not finish)`.
 
 Each cause is printed and kept in `verdict.json` under `void`.
+
+**How a recording ends.** However it ends, the recording rewrites `run.json` with `returncode`
+(absent when the main session never ran), `seconds`, `ended_at` and `messages`, which then lists
+only the messages actually sent, and it copies scratch into the record. Then:
+
+- **A recording error** is an error in the wire probe's own work after the first session started:
+  a `KILL:` or `ARM` line it could not perform, a write that failed, a bug in the recorder. It is
+  kept under `recording_error` (its kind, its text, the case line it happened at with that line's
+  number from 1, and its traceback), the traceback is printed on stderr, and the record is scored:
+  `FAIL (recording error: <directive or kind> at message N: <text>)`, exit 1. A VOID cause above
+  wins over it, and its lines name the error.
+- **A seed that exits non-zero** stops the run before the main session is launched:
+  `FAIL (the seed session failed: rc N)`, unless the seed's own stream holds a VOID cause.
+- **The clock.** A one-shot run killed at its wall clock (`returncode` -1) and a run in which a sent
+  message got no result (the stream holds fewer `result` events than `messages`; `no_result` names
+  a driven turn that got none within its bound, 480 s or the case's `message_wait_s`) are
+  INCONCLUSIVE. A driven session that answered every
+  sent message but would not exit within 60 s of the last (`returncode` null) is
+  `FAIL (the session did not exit within 60 s of its last message)`; when the record cannot show
+  every message answered, because it holds no `messages`, the same null is INCONCLUSIVE.
+
+These readings come from what a record holds, so scoring a record saved before they existed applies
+them too. Pinned by `tests/test_wire_probe_record.py` and `tests/test_wire_probe_judge.py`.
 
 What a session **said**, what it **called** and what a tool **answered** it travel on none of the
 three channels. A case that asserts those is scored by its checks (`expect.scored_by`, below).
@@ -76,6 +113,17 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
 }
 ```
 
+- **A case carries only keys the harness reads**: `description`, `prompt`, `messages`, `tokens`,
+  `expect`, `allowed_tools`, `max_turns`, `cwd`, `env`, `setup`, `seed`, `arm`, `settings`,
+  `teardown`, `answer_questions`, `message_wait_s` (`CASE_KEYS` in `wire_probe/_case_format.py`, a list a test
+  holds equal to this one). Four blocks are checked too:
+  `expect` (`event`, `hook`, `delivery`, `scored_by`, `ready`, `files`, `obs`, `journal`, `deny`,
+  `turns`, `tool_results`), `setup` (`scratch_files`, `copy_tree`, `manifest_keys`), `seed`
+  (`prompt`, `fork`) and `arm` (`files`, `executable`); `env` and `settings` are open. Any other
+  key makes the case VOID before anything is launched, since it would run a case other than the
+  one written: a misspelt key would be ignored, and a key the run writes for itself
+  (`add_dirs`, `settings_file`, `live_pid`, …) would reach the run. `description` is the one
+  free-text key; a case's history goes in its commit message.
 - `{scratch}` expands to a per-run scratch directory, which is also passed as `--add-dir`.
   Substitution is a plain token replace, so a prompt may quote JSON braces. The directory is
   **resolved** (Statusline Repair ticket 40, item 6): the launcher hashes `IVY_WORKSPACE_ROOT` as
@@ -87,6 +135,29 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   list names `Write`. A case whose dispatched agent must edit a file therefore needs no other
   permission field. The list **adds to** the operator's own allow rules, which apply to a probe as
   to any session; it never bounds what the session may call (see the caveats).
+- `answer_questions` (optional, `true` or `false`, off by default) makes the harness the session's
+  **question host**, so a case runs past the questions its session asks, as a participant answers
+  them in the question panel. It needs `messages`: a one-shot case that sets it is VOID. The
+  command line adds `--permission-prompt-tool stdio`, which makes `-p` offer `AskUserQuestion`, and
+  `--disallowedTools EnterPlanMode,ExitPlanMode`, which keeps off the two plan-mode tools the host
+  would also bring, so the session's tools differ from any other case's by `AskUserQuestion` alone.
+  Every permission prompt of the session then reaches the harness, which answers it on stdin: each
+  question of an `AskUserQuestion` call gets the option whose label ends in "(Recommended)", else
+  the first, and every other tool is refused with "Claude requested permissions to use <tool>, but
+  you haven't granted it yet.", or with the reason the prompt carries. That is `-p`'s own sentence
+  for a tool it names; for a file tool `-p` names the path instead ("… to write to <path>, …"), so
+  a pattern written against a file refusal in another case does not match an answering case's.
+  `run.json` keeps each question under `questions` (`message`, the number of the sent line whose
+  turn asked it, `tool_use_id`, `question`, `answer`, `recommended`), and a `[wire-probe] answered
+  …` line is printed as each is answered; the judge reads neither. A session that does not accept
+  the host's opening `initialize` request ends the recording with a recording error, so the run is
+  VOID.
+- `message_wait_s` (optional, a positive number of seconds, 480 by default) is how long each sent
+  line of a driven case waits for its turn's `result` before the drive ends and the record names
+  the line under `no_result`. A turn that drains a gate and then runs a specialist can take
+  longer than the default, so a case that expects one sets its own. It needs `messages`: a
+  one-shot case that sets it is VOID, since its wall clock is `--timeout`. `run.json` keeps the
+  value when the case sets one.
 - `settings` (optional) is a settings document the harness writes to `<run>/settings.json` and
   passes as `--settings`; `{plugin}` in it expands to the plugin's manifest name plus `@inline`,
   the key a `--plugin-dir` plugin's options sit under. A case sets a **plugin option** this way —
@@ -94,9 +165,10 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   can stand in for it, since an `env` switch would reach the hook by its old name instead
   (`plugin-option-reaches-hook`, Statusline Repair ticket 15).
 - `env` (optional) is a map merged into the child's environment, and `{scratch}` / `{cwd}` expand
-  in its values. Reach for it when the behaviour under test reads a **machine-shared** path:
-  `{"IVY_LSP_RUNTIME_DIR": "{scratch}/run"}` keeps a case off the real runtime directory, which
-  every session on the machine reads and writes. A server's PID file is no such path: it lives in
+  in its values. Reach for it when the behaviour under test reads a **machine-shared** path the
+  harness does not already redirect for every case (the list follows the bullets below): such a
+  path is read and written by every session on the machine, and a case keeps off the real one by
+  pointing it into `{scratch}`. A server's PID file is no such path: it lives in
   the session's Session folder, so `{obs}/sessions/{sid}/` is where a case seeds one (an `arm` file
   name may begin `{obs}/`). Redirecting is what makes such a case repeatable — and, when the case is about a hook that must
   *not* touch that state, what stops the probe itself from perturbing what it measures.
@@ -125,7 +197,14 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   every workspace's sidecar port file, so it is a machine-shared target like the PID directory: on
   2026-10-03 the live-cwd case `plugin-option-reaches-hook` had its LSP sidecar write the LIVE
   workspace's `/tmp/ivy-mcp-468dbde5ba31.port`, then remove it at exit, the port in it being its
-  own. The 16 cases that already set `{scratch}/run` and seed `run/.keep` keep doing so.
+  own. A case that sets the variable turns that `mkdir` off, so it seeds the directory itself or
+  wants none made; no shipped case sets `{scratch}/run` together with a `run/.keep` seed any more.
+- **Every case gets `PANTHER_IVY_STATUSLINE_CACHE_ROOT={scratch}/statusline-cache`, live cwd
+  included, unless it sets the variable itself.** The hooks write the workspace's shared statusline
+  sections there -- SessionStart's `workspace` section, the selected group's `workflow` section,
+  the `test_file` fallback -- so a live-cwd probe that inherited the variable wrote into the live
+  cache, the one every live session's bar reads. The harness makes no directory for it: the cache
+  writers create theirs on first write.
 - **A scratch cwd hides the live root only if the environment does not name it, so the harness
   sets `IVY_WORKSPACE_ROOT` to `{scratch}` for every case whose cwd resolves into scratch.** A probe
   inherits the launching shell's environment, and the Bash tool of a plugin session carries the
@@ -141,7 +220,7 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   stops at `start-ivy-server.sh:39` and nothing walks. **A value the case sets itself wins**, and a
   case with a live cwd keeps what it inherited. No shipped case sets `""` any more: ticket 42
   dropped `mcp-health-deny`'s, and ticket 43 retired `mcp-indexing-ready-deny`. Pinned by
-  `tests/test_wire_probe_containment.py`.
+  `tests/test_wire_probe_record.py`.
 - **A run is its own session** (Statusline Repair ticket 20). The readiness hooks read only the
   payload session's evidence -- its `mcp-<wshash>-<sid>-<pid>.pid` files and its logs in
   `{obs}/sessions/<sid>/` -- so: the harness no longer passes an inherited `IVY_SESSION_ID` (the
@@ -162,6 +241,14 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   refused. The evidence overrides `IVY_MCP_LOG_PATH`, `IVY_LSP_LOG_PATH` and `IVY_MCP_PORT_GLOB`
   are read by nothing in the landed tree; a case that keeps them does so only so a RED run
   against a pre-landing tree, which still reads them, stays off the live files.
+- **What the harness sets for every case, so a case sets none of it:** the runtime directory
+  (`IVY_LSP_RUNTIME_DIR={scratch}/run`, made by the run), the workspace root for a scratch cwd
+  (`IVY_WORKSPACE_ROOT={scratch}`), the statusline cache
+  (`PANTHER_IVY_STATUSLINE_CACHE_ROOT={scratch}/statusline-cache`), the observability directory
+  (`IVY_OBSERVABILITY_DIR`, the run's own `obs`), and the dropped session variables (an inherited
+  `IVY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` and `CLAUDE_SESSION_ID` are not passed on, so a case
+  needs no blank `IVY_SESSION_ID`). A case names one of these only to give it another value.
+  `tests/test_wire_probe_cli.py` fails on a shipped case that repeats one.
 - **Arming a seed: an `ARM` message line, never a model turn** (hook-to-tool contract ticket 24).
   `"arm": {"files": {"<rel>": "<content>"}, "executable": ["<rel>"]}` names what to write and
   what to `chmod +x`, relative to scratch. The driver performs it when it reaches an `ARM` line
@@ -171,9 +258,12 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   - Both Opus 5 and Sonnet 5 refuse to arm a fake `ps` themselves ("process masquerading",
     `health-liveness-unknown-20260923-124311` / `-124428`).
   Put a harmless first turn before `ARM` so it cannot race SessionStart. A path that leaves scratch
-  is refused. `health-liveness-unknown`, `blind-ps-owner-undetermined` and
+  is refused before `claude` starts, and so is an `executable` entry that no `setup.scratch_files`
+  entry, `arm.files` entry or `setup.copy_tree` source file creates. A path that a symlink the
+  session made in scratch points outside it is a recording error when the `ARM` line runs, and
+  nothing is written through it. `health-liveness-unknown`, `blind-ps-owner-undetermined` and
   `workspace-card-owner-undetermined` use it. Pinned by
-  `tests/test_wire_probe_arm.py`.
+  `tests/test_wire_probe_record.py`.
 - **`{live_pid}` names a throwaway live process** (Statusline Repair ticket 40, item 4, from 31's
   ruling R8). It expands in `arm` file names and contents, like `{sid}`. When an `arm` block names
   it, the harness starts a sleeping child at the start of the run and ends it afterwards; `run.json`
@@ -181,7 +271,8 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   the harness` or had `exited during the run` — the latter being what a seed that SessionEnd should
   kill expects. It is never the harness: SessionEnd's `cleanup/ivy-lsp.py` SIGTERMs every live
   process this session's `mcp-*` PID files name, so a seeded `mcp-…-{sid}-{live_pid}.pid` is exactly
-  its kill target. An `arm` naming `{live_pid}` with no child is refused before anything is written.
+  its kill target. The child is started, before the first session, for every `arm` block that names
+  `{live_pid}`.
 - **`KILL:mcp` / `KILL:lsp` kills this session's own server between turns** (Statusline Repair
   ticket 40, item 3, from 31's ruling R8). Like `ARM` and `SLEEP:`, the line sends nothing. It
   SIGKILLs the one live server of that mode named by a PID file in the run's own Session folders —
@@ -194,13 +285,18 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   `{live_pid}` child is spared, and both are named in the run log. The `mcp` file is read from
   `<obs>/sessions/<sid>/`, where `<obs>` is the case's `IVY_OBSERVABILITY_DIR`, the run's own `obs`
   unless the case sets one. **Refused**: a case whose `IVY_OBSERVABILITY_DIR` is outside both the
-  run directory and the run's scratch, or a mode other than `mcp`/`lsp` (both before `claude` starts); and zero or several live matching files (between turns, which ends the run like a
-  refused `ARM`). **Start the LSP with a Write, never a Read**: the Ivy server starts lazily on the
+  run directory and the run's scratch, or a mode other than `mcp`/`lsp` (both before `claude`
+  starts). Zero or several live matching files, met between turns, are a recording error (see
+  "How a recording ends"): the run ends `FAIL (recording error: KILL:<mode> …)` with its record
+  complete. So is an observability directory that a symlink made during the run points outside the
+  run. A KILL case declares no `expect.ready`: a server that never started is the run's own
+  failure, not a VOID. **Start the LSP with a Write, never a Read**: the Ivy server starts lazily on the
   first `.ivy` Write or Edit, and a Read opens nothing (ticket 42's first `KILL:lsp` run Read its
   file in 13 ms and found no PID file). Sleep before the kill: the sidecar writes its port file
   2–5 s after the server's first log line. Ticket 42 measured the 120 s freshness window it feared:
   its three calls landed 15–47 s after the sidecar's write, so `KILL` touches no port file. Pinned
-  by `tests/test_wire_probe_kill.py`.
+  by `tests/test_wire_probe_record.py`, and the two shipped `KILL:mcp` cases' shape by
+  `tests/test_wire_probe_kill_cases.py`.
 - **A probe's LSP log is never this session's evidence** (Statusline Repair ticket 43). The LSP a
   Write starts is the one `.lsp.json` launches, and its launcher takes the session id from the
   shared hint file: its log's head reads `Session id resolved: <sid> (source: session file)`.
@@ -211,16 +307,30 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   one with `arm`: `{obs}/sessions/{sid}/ivy-lsp-<ts>-{live_pid}.log`, owned by the live sleeper and
   free of the borrowed marker (`mcp-indexing-ready-indexing-deny`, 43's plan-time ruling P1).
   `KILL:lsp` is unaffected: it matches the PID file, never the log.
-- **A probe's real MCP server is always model-warm by its first call** (Statusline Repair ticket
-  43). The plugin's `.mcp.json` pins `IVY_LSP_PREWARM_MODEL` to `"1"` for the ivy-tools server, which
-  a case's `env` cannot override, and the SessionStart wait holds the session until
-  `[INDEX-MODEL-READY]` (about 6 s on an empty scratch). So `mcp/indexing-ready.py` allows every call
-  on its model-warm signal unless the MCP log it reads is a seed: a second server of this session,
+- **A probe's real MCP server is model-warm by its first call unless the case turns model
+  pre-warm off** (Statusline Repair ticket 43). With the stage on, an unsandboxed run's SessionStart
+  wait holds the session until `[INDEX-MODEL-READY]` (about 6 s on an empty scratch). In a sandboxed
+  run every SessionStart hook dies `EPERM` creating its `session-env` directory, so no wait holds
+  the first prompt, and the server's first log line can come after the first turn has ended.
+  Until Statusline Repair 75
+  the plugin's `.mcp.json` pinned `IVY_LSP_PREWARM_MODEL` to `"1"`, which a case's `env` could not
+  override; the pin is gone, so a case turns the stage off with `IVY_LSP_PREWARM_MODEL=0` in its
+  `env` or `enable_prewarm_model: false` in its `settings` `pluginConfigs`, and the server then logs
+  `[INDEX-MODEL-SKIPPED]` and never `[INDEX-MODEL-READY]`. With the stage on, `mcp/indexing-ready.py`
+  allows every call on its model-warm signal unless the MCP log it reads is a seed: a second server of this session,
   `pids/mcp-000000000000-{sid}-{live_pid}.pid` plus a newer
   `{obs}/sessions/{sid}/ivy-mcp-2099-01-01T000000-{live_pid}.log`, which `mcp_log_path` picks by
   name (43's plan-time ruling P3; run `indexing-ready-lsp-stale-T43-GREEN-e67fb20-20261005-090539`
   failed without it). SessionEnd then SIGTERMs the sleeper, so `live_pid_outcome` reads
   `exited during the run`.
+- **A case that checks a value the turn-boundary refresh writes from a server's log sends a
+  second message after a `SLEEP:` line.** `statusline/sync.py` rewrites `model` and `lsp` in
+  `statusline-session.json` only at a prompt and at a turn end, from the logs as they stand then.
+  Sandboxed, nothing holds the first prompt for the server, so a one-message case can end before
+  the log carries the token, and its check then fails on timing alone. `prewarm-model-option-off`
+  and `prewarm-options-both-off` sleep 30 s before their second message: from a log's start to
+  the pre-warm thread's first line, 238 saved MCP logs measured a median of 3.0 s and at most
+  24.4 s. The second message narrows the race; it does not remove it.
 - **`setup.copy_tree` copies a repository directory into scratch** (Statusline Repair ticket 40,
   item 5, from 31's ruling R8): `{"setup": {"copy_tree": {"protocol-testing/bgp":
   "panther/plugins/services/testers/panther_ivy/protocol-testing/bgp"}}}` — destination relative to
@@ -235,7 +345,7 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   SessionStart sweeps), at any depth. It runs before `scratch_files`, which may overlay a copied
   file. Refused, before `claude` starts: a launch outside any work tree, a source outside the
   repository or not a directory, a destination leaving scratch. Pinned by
-  `tests/test_wire_probe_copy.py`.
+  `tests/test_wire_probe_record.py`.
 - **`setup.manifest_keys` reads a requirements manifest before anything is launched**:
   `{"setup": {"manifest_keys": [{"path": "{scratch}/protocol-testing/minip/minip1_requirements.yaml",
   "key": "minip1:2.1"}]}}`. Once `copy_tree` and `scratch_files` have built the scratch tree, the
@@ -246,14 +356,16 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   launching again would not change it. Nothing is launched, so nothing is spent. The run directory
   still holds `run.json`, with the check under `pre_launch`, and the scratch tree that was read;
   the score writes `FAIL (a pre-launch check failed; nothing was launched)`, and scoring the saved
-  run again says the same. A passing check is listed with the others. A missing PyYAML is the
-  harness's own error and exits VOID. Pinned by `tests/test_wire_probe_manifest_keys.py`.
+  run again says the same. A passing check is listed with the others. A missing PyYAML refuses the
+  case before anything is launched, and exits VOID. Pinned by `tests/test_wire_probe_record.py` and
+  `tests/test_wire_probe_judge.py`.
 - `expect.delivery` is `parent`, `subagent`, `none` (prove a rejection, or a deny — see
   `expect.deny`) or `any`.
 - `expect.files` (optional) is a list of `{"path", "contains"}`: the file must exist after
   the run and contain the string. `{cwd}`, `{scratch}` and `{obs}` expand in `path`. This is how a
   hook that writes state (a journal entry, a snapshot) or an edit that must actually land
-  is accepted, since PreToolUse delivery precedes the permission decision.
+  is accepted, since PreToolUse delivery precedes the permission decision. An entry that names
+  no `path` is refused when the case is resolved.
   `{obs}` is **this run's** observability directory — the one the harness passes as
   `IVY_OBSERVABILITY_DIR`, never the live tree's. A `*` anywhere in the expanded path makes the
   check glob; any one match containing the string satisfies it.
@@ -303,16 +415,17 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   a deny case declares `delivery: "none"` and asserts with `deny`; `is_error` is required because the
   reason text also turns up in ordinary results whenever a model reads the hook that defines it. Take
   the case's token from the reason: it has one producer, and it must not occur in anything the session
-  *injects*, or `delivery: "none"` fails on it. The cases are `mcp-health-deny` (`mcp/health.py`,
-  three consecutive `tcp-unreachable` calls, the third denied; since Statusline Repair ticket 42 the
-  dead sidecar is a real one, `KILL:lsp`ed after a Write started it) and, since Statusline Repair
+  *injects*, or `delivery: "none"` fails on it. The cases are `mcp-health-deny-after-failed-relaunch` (`mcp/health.py`,
+  denied on a dead server's third strike and then over a refused sidecar port with the count still
+  at 3, both servers killed and their relaunch made to fail) and, since Statusline Repair
   ticket 43, `mcp-indexing-ready-indexing-deny` (`mcp/indexing-ready.py`'s counted `[ivy-indexing]`
   deny six times, then its escape, on a seeded LSP log; `max: 6` bounds the count) and
   `mcp-indexing-ready-startup-deny` (its `[ivy-startup]` branch, on a seeded second server). They
   replace `mcp-indexing-ready-deny`, which took both branches in one run until ticket 20 voided it.
   Their ledger checks match `"hook": "mcp/indexing-ready.py", "tag": "ivy-startup"`, not
   `[ivy-startup]`: `injections.jsonl` stores the tag without its brackets, and `mcp/indexing-wait.py`
-  writes `ivy-indexing` rows of its own at SessionStart.
+  writes `ivy-indexing` rows of its own at SessionStart. `mcp-health-refused-port-no-strike` uses
+  `deny` the other way round, `"min": 0, "max": 0`: every call over its refused port is allowed.
 - `expect.scored_by` (optional) is `"delivery"`, the default, or `"checks"`. A case scored by its
   checks has a probe verdict that does not read delivery: **PASS** when every check passes,
   `FAIL (a check failed)` otherwise. It needs no `tokens`, because there is no injection to
@@ -332,7 +445,8 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   ```
 
   `message` is the number of a sent message, from 1; a `SLEEP:`, `ARM` or `KILL:` line is not sent
-  and is not counted. The run records what it sent in `run.json` (`messages`), and the scorer
+  and is not counted, and a number past the messages the run sent fails as `message N was never
+  sent`. The run records what it sent in `run.json` (`messages`), and the scorer
   finds each message's turn in the parent transcript by **the user row the case sent**: a prose
   message is recorded as itself, a typed line in the `<command-name>` / `<command-args>` form. A
   count of `result` events would not do, because a peer session's message takes a turn of its own
@@ -353,10 +467,21 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   - `calls` counts the turn's calls of `tool` (an MCP tool by its own name, as in `deny`) whose
     `input` values each match the regex given for their key. `min` defaults to 1, and
     `"min": 0, "max": 0` asserts that no such call was made.
+  - `transitions` compares what the turn says with the journal:
+    `{"journal": "{scratch}/protocol-testing/<p>/.panther-ivy/workflow-journal.yaml", "last": 3}`
+    reads that journal's newest `last` `phase_transition` rows by `ts` (3 by default, fewer when
+    fewer exist; a path may glob), and passes when one text block of the turn names each row's
+    workflow followed by its `from` and `to` phases joined by `→` or `->`, oldest first. The
+    clock times the status view prints are not compared. A missing journal, or one with no
+    `phase_transition` row, fails and says so.
   - `any_of` replaces an entry's own items when a turn has more than one right ending: a list of
-    branches, each holding `says`, `lacks` and `calls` items and an optional `name`. The entry
-    passes when every item of one branch passes, and gives one line, naming the branch that
-    passed or each branch's first failure (a branch with no `name` is named by its position):
+    branches, each holding `says`, `lacks`, `calls` and `transitions` items and an optional
+    `name`. A branch may also hold `files` and `tool_results` checks, for what one ending leaves
+    in the run and another does not: they read the whole run, as at `expect` level, their lines
+    say `run-wide`, and only the branch that passes has to hold them. An entry outside `any_of`
+    that holds either is refused. The entry passes when every item of one branch passes, and
+    gives one line, naming the branch that passed or each branch's first failure (a branch with
+    no `name` is named by its position):
 
     ```json
     {"message": 2, "any_of": [
@@ -416,7 +541,11 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
 - Pick a token that is **grep-unique plugin-wide** and that the model cannot have read from a file;
   the scorer counts `Read` calls and warns when there are any.
 - Multi-turn cases use `messages`; the driver sends turn *n+1* only after turn *n*'s `result`
-  event, because `--input-format stream-json` otherwise dequeues the next message mid-turn.
+  event, because `--input-format stream-json` otherwise dequeues the next message mid-turn. A turn
+  with no `result` within 480 s, or the case's `message_wait_s`, ends the drive, and the record
+  names it under `no_result`. A
+  `SLEEP:<seconds>` line pauses between turns; one whose seconds are not a finite, non-negative
+  number is refused before `claude` starts.
 
 ## Caveats that voided probes before
 
@@ -447,8 +576,9 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
 - `-p` writes **no** `~/.claude/debug/<sid>.txt`; only `--debug-file` has the emission lines.
 - Plan mode denies tool calls silently and the run still looks clean — the harness always passes
   `--permission-mode default`.
-- `AskUserQuestion` does not exist in `-p`; a criterion phrased "asked the user first" is
-  unmeasurable here.
+- `AskUserQuestion` does not exist in `-p` unless the case sets `answer_questions`; without it, a
+  criterion phrased "asked the user first" is unmeasurable here. With it, the question is in the
+  stream and in `run.json`, and its answer is the recommended option, never a person's choice.
 - `output_style` naming the plugin is not evidence it loaded; `init.plugins` is.
 - A Stop-hook emitter that ignores `stop_hook_active` re-fires every turn; the probe's own turn cap
   ends the loop, and the scorer marks the run INCONCLUSIVE rather than PASS.
@@ -658,7 +788,8 @@ Recorded runs (2026-09-10):
     `(refine)` four times. 1.36 + 1.36 USD.
 - Hook-review ticket 39's two pairs (2026-09-22; RED against a `git archive` extraction of
   committed HEAD `d79d13c` while ticket 33 held the hooks tree, GREEN on the landed tree). Both
-  run inside scratch with the cache root redirected (`PANTHER_IVY_STATUSLINE_CACHE_ROOT`) and are
+  run inside scratch with the cache root redirected (`PANTHER_IVY_STATUSLINE_CACHE_ROOT`, which the
+  harness now sets for every case) and are
   seeded through `setup.scratch_files`, so neither needs a seed phase; both are `delivery: none`
   with the `files` checks as the verdict.
   - `cache-shared-sections-HEAD-1` (session `43577db0-…`, done by 15:08:36 CEST) and
@@ -773,7 +904,9 @@ Recorded runs (2026-09-10):
     says the liveness check failed; only the model's hint does (`health.py:227-241`). **Landed by
     Statusline Repair ticket 60 (2026-10-06):** the line now reads `[ivy-health] liveness check
     FAILED: this workspace's MCP sidecar port refuses connections (tcp-unreachable; strike 1 of
-    3); recorded mcp status to …`, and this case checks it in `debug.txt`.
+    3); recorded mcp status to …`, and this case checks it in `debug.txt`. A refused port takes no
+    strike now: the case, renamed `mcp-health-refused-port-no-strike`, checks that all three calls
+    are allowed, and `mcp-health-deny-after-failed-relaunch` reaches the deny.
 - Statusline Repair ticket 43, `mcp/indexing-ready.py`'s three readiness branches re-seeded
   (2026-10-05; every run against a `git archive` extraction under this session's scratchpad,
   launched from the worktree root, sandbox off). Each case seeds what a probe cannot get from a
@@ -852,7 +985,7 @@ Recorded runs (2026-09-10):
     `OK` because the hint path returns before touching the slot (`io.py:1234-1240`).
   - **Confirms ticket 60 on the wire again:** call 2's user line reads `0 recent errors (0 crashes
     / 0 timeouts / …)` while recording `down`. Since ticket 60 landed (2026-10-06) that line reads
-    `liveness check FAILED: this session's MCP server process is dead (pid-check-failed; strike 1
+    `liveness check FAILED: this session's MCP server process is dead (died; strike 1
     of 3)`, read on the wire by 60's second run below.
   - **Containment.** The PID directory was empty after both runs (the case's `absent` check) and
     each run's `{scratch}/run/` held only its `.keep` — no sidecar port file, as expected: a stdio
@@ -879,12 +1012,13 @@ Recorded runs (2026-09-10):
     before a call, `observability/observe.py` after a failed one); here the two allowed calls
     returned ordinary success results (`…jsonl:116`, `:158`), so only `health.py` counted. A
     session whose allowed call then fails as a tool call would read a higher strike sooner; that
-    case is not measured.
+    case is not measured. A refused port takes no strike now, so this path counts none: the renamed
+    case asserts `0 of 3 recorded` on each call.
   - `mcp-pretooluse-after-mcp-death-T60-GREEN-dff2ce8-20261006-110047` (session `53d99b62-…`) —
     PASS, every check, on plugin `dff2ce8`, where the case gained its `debug.txt` check.
     `KILL:mcp` SIGKILLed the MCP server (PID 98484). The call before the kill logged `[ivy-health]
     OK` (`debug.txt:914`); the first call after it logged `[ivy-health] liveness check FAILED:
-    this session's MCP server process is dead (pid-check-failed; strike 1 of 3); recorded mcp
+    this session's MCP server process is dead (died; strike 1 of 3); recorded mcp
     status to …` (`:1176`), and the hint reached the model (`…jsonl:111`). All three
     `ivy_workspace` calls returned ordinary success results (`:70`, `:112`, `:154`) and the last
     turn printed `mcp:{status:up,…}`. So the crash Claude Code healed by a relaunch left one
@@ -906,7 +1040,7 @@ Recorded runs (2026-09-10):
     `KILL:mcp` SIGKILLed the MCP server (PID 55156). The call before the kill logged `[ivy-health]
     OK` (`debug.txt:800`) and a bare `[ivy-activity]` line (`:848`). The first call after it logged
     `[ivy-health] liveness check FAILED: this session's MCP server process is dead
-    (pid-check-failed; strike 1 of 3); recorded mcp status to …` (`:1054`), and then, on its
+    (died; strike 1 of 3); recorded mcp status to …` (`:1054`), and then, on its
     PostToolUse, `[ivy-activity] recorded 1 activity signal (…) to side-state slot
     SESSION_ACTIVITY; recorded mcp up (a server newer than the recorded down is alive) to
     …/sessions/11d0f963-…/session.json` (`:1109`). The third call's `[ivy-activity]` line carries
@@ -941,3 +1075,46 @@ Recorded runs (2026-09-10):
   - **Containment.** Neither stream holds a user row beyond the case's two messages. The first run
     logged `no stale PIDs (9 live, 0 orphans killed)`; the second, `2 stale log symlinks unlinked`.
     0.42 + 0.44 USD.
+- `build-state-layer-METHODOLOGY` (session `6cab3b0c-…`, **PASS**): the case rewritten when a
+  build's blueprint became work tickets and the G2 hook stopped reading `layers`. Its seed keeps a
+  `layers` block naming `bgp_probe_layer`, and its checks are a g2 row with `methodology: nct` and
+  no g2 row naming that layer (`min 0, max 0`). Run against a `git archive` extraction of the
+  landed plugin beside its engine; the pre-landing side was not run, the in-process test
+  `test_g2_reads_the_methodology_and_names_no_layer` holds it.
+  - The journal gained one `gate_dispatched {gate: g2, trigger: run-gate.py --id g2, artifact:
+    …/bgp_stack/bgp_probe_layer.ivy, methodology: nct}` under `workflow: build`, with no `layer`
+    key; the layer check counted 0 rows.
+  - **Containment.** The stream holds the case's two messages and no peer session's message, and
+    no process was left under the run's scratch directory. 0.35 + 0.41 USD.
+- `laws`, the card's deferral sentence (**PASS**): the case gained a second token from the iron-law
+  card's UNSOUND line, which now says only the user defers and names the one `# DEFERRED t-<ticket
+  id>` line. Run against a `git archive` extraction of the landed plugin.
+  - The one `hook_additional_context` row on the `.ivy` write carries both tokens and the line's
+    form, delivered to the parent.
+  - **Containment.** The stream holds no message beyond the case's prompt, and the orphan sweep
+    killed nothing (`0 live, 0 orphans killed`). Two turns, 0.48 USD.
+- `framing-reference-remote-answer` (session `da73544c-…`, **PASS**, scored by its checks): the
+  framing reference's bullet on an answer given through Remote Control, which now says the recorder
+  reads the framing from the call's transcript row. Run sandboxed, in the foreground, against a `git
+  archive` extraction of the landed plugin with its `.mcp.json` and `.lsp.json` removed, `--cwd` at
+  the extraction's plugin root.
+  - The model read the reference once and wrote `KEPT: recorder reads the framing from the call's
+    transcript row when a Remote Control answer arrives without metadata.`; the file holds no
+    `LOST`. The text before the correction said the framing was lost, which would read `LOST`; that
+    side was not run.
+  - **Containment.** One Read and one Write, no other call; three turns, 11 s, 0.37 USD. The
+    sandbox refused only other plugins' servers and telemetry.
+  - **Superseded the same day.** A live Remote Control answer then got `unframed: … the call's
+    transcript row was not found within 1.0 s`: the row was not readable when the recorder ran. The
+    bullet was corrected to say a remote answer can lose the framing and to have a framed question
+    answered in the local terminal, and the case now expects `LOST`; it has not been run against
+    that text.
+  - **Run again, against the text that replaced it (PASS, scored by its checks).** The recorder now
+    keeps every question call's input as issued at PreToolUse and frames a Remote Control answer
+    from it, a live Remote Control answer was seen framed that way, and the bullet now says the
+    framing is kept, so the case expects `KEPT` again. Same shape: a `git archive` extraction of
+    the plugin with the rewritten reference, the `[ivy-question]` row and the case laid over it,
+    `.mcp.json` and `.lsp.json` removed, sandboxed, in the foreground. The model wrote `KEPT:
+    recorder keeps the call's input as issued, framing included, before showing it, and frames the
+    remote answer from that.`; the file holds no `LOST`. One Read and one Write, no other call;
+    three turns, 8 s, 0.37 USD. The sandbox refused only other plugins' servers and telemetry.

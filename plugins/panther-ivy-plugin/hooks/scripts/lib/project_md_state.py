@@ -46,7 +46,6 @@ PROJECT_MD_KEYS: FrozenSet[str] = frozenset(
         "rfc_sections_covered",
         "open_counterexamples",
         "last_iut_run",
-        "deferred_layers",
     }
 )
 

@@ -23,6 +23,7 @@ The hooks below are real subprocesses through ``run_hook_main`` and
 
 from __future__ import annotations
 
+import functools
 import gc
 import importlib.util
 import inspect
@@ -97,6 +98,39 @@ class TestTheLibraryNotesWhatItReturns:
         sc.update_session_sections(str(ws), SID, {"mcp": {"status": "up"}, "lsp": {"status": "ready"}})
 
         assert [u.sections for u in sc.take_unread_writes()] == ["mcp+lsp"]
+
+    def test_a_call_its_signature_rejects_names_its_sections_as_unknown(self):
+        """The note reads ``?`` when the writer's declared signature does not fit the call.
+
+        A writer is called before its sections are named, so only a writer whose
+        declared signature differs from what it accepts can reach this.
+        """
+        from lib.statusline_cache.shared import _tracks_write_outcome
+
+        def declared(section: str) -> sc.WriteOutcome: ...
+
+        @functools.wraps(declared)
+        def writer(*args, **kwargs) -> sc.WriteOutcome:
+            return sc.WriteOutcome(path=None, written=False)
+
+        _tracks_write_outcome(writer)("mcp", "lsp")
+
+        assert [u.sections for u in sc.take_unread_writes()] == ["?"]
+
+    def test_any_other_error_naming_the_sections_reaches_the_caller(self):
+        """Only the signature's rejection reads ``?``; a defect is not hidden as one."""
+        from lib.statusline_cache.shared import _tracks_write_outcome
+
+        class Unprintable:
+            def __str__(self) -> str:
+                raise ValueError("no name")
+
+        @_tracks_write_outcome
+        def writer(section: object) -> sc.WriteOutcome:
+            return sc.WriteOutcome(path=None, written=False)
+
+        with pytest.raises(ValueError, match="no name"):
+            writer(Unprintable())
 
     def test_a_write_that_did_not_land_is_noted_too(self, tmp_path: Path):
         """A claiming site must say ``not recorded (<reason>)``; dropping that is the same defect."""

@@ -1,6 +1,6 @@
 # Worked example — QUIC handshake verification (FAIL → SOUND)
 
-A full end-to-end walkthrough of one verify cycle: compile, fail, inline counterexample interpretation, fix, re-verify, completion-gate. The example is illustrative — the exact JSON shapes and trace formats may evolve with the verifier; refresh this page whenever a verifier-pattern is added to `skills/verification-failures/references/verifier_patterns.md`.
+A full end-to-end walkthrough of one verify cycle: compile, fail, inline counterexample interpretation, fix, re-verify, completion-gate. The example is illustrative — the exact replies (each opens with its reply header, the `**Outcome**` line first) and trace formats may evolve with the verifier; refresh this page whenever a verifier-pattern is added to `skills/verification-failures/references/verifier_patterns.md`.
 
 ## Setup
 
@@ -12,9 +12,19 @@ A full end-to-end walkthrough of one verify cycle: compile, fail, inline counter
 ## Phase 3 — Compile (success)
 
 ```text
-ivy_compile(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_server_test_handshake.ivy")
-→ {"status": "OK", "binary": "/tmp/ivy-build/quic_server_test_handshake",
-   "duration_seconds": 18.4}
+ivy_compile(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_server_test_handshake.ivy", protocol="quic")
+→
+**Outcome**: PASS
+**Evidence**: none, 1 evaluated, 1 discharged, 0 refuted, 0 skipped
+**Contract**: 1.0.0
+**Preserved**: `protocol-testing/quic/.panther-ivy/preserved/tool_output/<digest>` (digest <digest>, 2048 bytes, tool_output, protocol quic)
+**Success**: true
+**Duration**: 18.40s
+**Target**: test
+
+## Compilation: SUCCESS
+**Duration**: 18.40s
+**Target**: `test`
 ```
 
 The structural-check + Ivy → C++ compile completed in 18 s. Phase 3 advances.
@@ -23,21 +33,38 @@ The structural-check + Ivy → C++ compile completed in 18 s. Phase 3 advances.
 
 ```text
 ivy_verify(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_server_test_handshake.ivy", protocol="quic")
-→ {
-    "status": "FAIL",
-    "started_at": "2026-04-27T09:14:02Z",
-    "duration_seconds": 41.7,
-    "counterexample": {
-      "assertion": "conn_seen(C)",
-      "assertion_line": 142,
-      "steps": [
-        {"action": "quic_packet.handle", "vars": {"conn_seen(0x4c)": "false", "scid": "0x4c"}},
-        {"action": "frame.crypto.handle", "vars": {"conn_seen(0x4c)": "false", "data_len": "528"}}
-      ]
-    },
-    "counterexample_trace": "Violated assertion (Line 142):\n  require conn_seen(C)\nExecution trace (2 steps):\n  Step 1: quic_packet.handle\n    conn_seen(0x4c) = false\n    scid = 0x4c\n  Step 2: frame.crypto.handle\n    conn_seen(0x4c) = false\n    data_len = 528"
-  }
+→
+**Outcome**: FAIL
+**Reason**: check_failed
+**Detail**: 1 of 5 check(s) refuted
+**Evidence**: checks, 5 evaluated, 4 discharged, 1 refuted, 0 skipped
+**Subjects**: `this`
+**Contract**: 1.0.0
+**Preserved**: `protocol-testing/quic/.panther-ivy/preserved/tool_output/<digest>` (digest <digest>, 9312 bytes, tool_output, protocol quic)
+**Success**: false
+**Duration**: 41.70s
+**Failed checks**: 1 of 5: `this`
+
+## Verification: FAIL
+**Duration**: 41.70s
+
+### Failed Checks (1/5)
+**this** / frame.crypto.handle:
+- `quic_server_test_handshake.ivy:142` (assertion)
+
+### Counterexample
+    Violated assertion (Line 142):
+      require conn_seen(C)
+    Execution trace (2 steps):
+      Step 1: quic_packet.handle
+        conn_seen(0x4c) = false
+        scid = 0x4c
+      Step 2: frame.crypto.handle
+        conn_seen(0x4c) = false
+        data_len = 528
 ```
+
+(The reply's counterexample is a fenced code block; it is indented here only because this example is itself inside one.)
 
 The refiner dispatches G4 inline (three context-isolated `g-fidelity-critic` agents in parallel, per `skills/ivy/references/parallel-dispatch.md`). They cite verifier-pattern catalog `#410` (missing guard) — the trace shows `frame.crypto.handle` firing while `conn_seen(scid)` is still `false`, meaning a precondition is missing on the `before` block. Verdict: `UNSOUND(#410, missing-guard, quic_server_test_handshake.ivy:142)`.
 
@@ -72,12 +99,21 @@ Attempt counter is at 0 (first fix on this file this session), well below the ca
 
 ## Phase 4 — Re-verify (SOUND)
 
-`NO_FIX_WITHOUT_VERIFY` binds: the claim of resolution is not licensed until a fresh `ivy_verify` returns OK on the edited spec.
+`NO_FIX_WITHOUT_VERIFY` binds: the claim of resolution is not licensed until a fresh `ivy_verify` reply reads `**Outcome**: PASS` on the edited spec.
 
 ```text
 ivy_verify(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_server_test_handshake.ivy", protocol="quic")
-→ {"status": "OK", "started_at": "2026-04-27T09:18:36Z",
-   "duration_seconds": 39.9}
+→
+**Outcome**: PASS
+**Evidence**: checks, 5 evaluated, 5 discharged, 0 refuted, 0 skipped
+**Subjects**: `this`
+**Contract**: 1.0.0
+**Preserved**: `protocol-testing/quic/.panther-ivy/preserved/tool_output/<digest>` (digest <digest>, 8790 bytes, tool_output, protocol quic)
+**Success**: true
+**Duration**: 39.90s
+
+## Verification: PASS
+**Duration**: 39.90s
 ```
 
 G4 critics re-dispatch on the new tool result. Verdict: `SOUND` (3-of-3 vote).
@@ -98,4 +134,4 @@ Invoke `Skill(skill="panther-ivy-plugin:ivy")` and read `references/completion-g
 | `skills/ivy/references/completion-gate.md` | Final IDENTIFY → THEN-claim. |
 | G2/G3 follow the edit | The Phase 7 fix is a test-spec edit under refine, so G3 fires on it. |
 
-Refresh trigger: when a new verifier-pattern is added to `verification-failures/references/verifier_patterns.md`, re-derive the JSON / trace format here so the example stays representative of current verifier output.
+Refresh trigger: when a new verifier-pattern is added to `verification-failures/references/verifier_patterns.md`, re-render the three replies here with the engine's own `_format_result` (header, body and trace) so the example stays representative of current verifier output.

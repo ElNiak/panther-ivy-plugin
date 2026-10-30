@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._active_workflow import seed_active_workflow
+
 pytestmark = pytest.mark.unit
 
 _HOOK_SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent / "hooks" / "scripts")
@@ -34,7 +36,7 @@ def _import_module():
 class TestSetAndGetActiveWorkflow:
     def test_roundtrip(self, tmp_path):
         mod = _import_module()
-        mod.set_active_workflow(str(tmp_path), "refine", "init")
+        seed_active_workflow(str(tmp_path), "refine", "init")
         result = mod.get_active_workflow(str(tmp_path))
         assert result is not None
         assert result["workflow"] == "refine"
@@ -45,24 +47,10 @@ class TestSetAndGetActiveWorkflow:
         assert set(result.keys()) == {"workflow", "phase", "started", "last_activity"}
 
 
-class TestUpdatePhase:
-    def test_only_phase_changes(self, tmp_path):
-        mod = _import_module()
-        mod.set_active_workflow(str(tmp_path), "build", "compile")
-        original = mod.get_active_workflow(str(tmp_path))
-
-        mod.update_workflow_phase(str(tmp_path), "link")
-        updated = mod.get_active_workflow(str(tmp_path))
-
-        assert updated["phase"] == "link"
-        assert updated["workflow"] == original["workflow"]
-        assert updated["started"] == original["started"]
-
-
 class TestClearActiveWorkflow:
     def test_clear_removes_file(self, tmp_path):
         mod = _import_module()
-        mod.set_active_workflow(str(tmp_path), "refine", "init")
+        seed_active_workflow(str(tmp_path), "refine", "init")
         assert mod.get_active_workflow(str(tmp_path)) is not None
 
         mod.clear_active_workflow(str(tmp_path))
@@ -76,7 +64,7 @@ class TestClearActiveWorkflow:
 class TestIsWorkflowStale:
     def test_stale_detection(self, tmp_path):
         mod = _import_module()
-        mod.set_active_workflow(str(tmp_path), "refine", "init")
+        seed_active_workflow(str(tmp_path), "refine", "init")
 
         state_file = tmp_path / ".panther-ivy" / "active-workflow"
         data = yaml.safe_load(state_file.read_text())
@@ -91,7 +79,7 @@ class TestIsWorkflowStale:
 
     def test_fresh_workflow_is_not_stale(self, tmp_path):
         mod = _import_module()
-        mod.set_active_workflow(str(tmp_path), "refine", "init")
+        seed_active_workflow(str(tmp_path), "refine", "init")
         assert mod.is_workflow_stale(str(tmp_path), max_age_hours=2) is False
 
     def test_no_workflow_is_not_stale(self, tmp_path):
@@ -117,7 +105,9 @@ class TestScaffoldStateRoundtrip:
             "targets": ["quic_server_test"],
             "completed": ["quic_types"],
         }
-        mod.set_scaffold_state(str(tmp_path), state)
+        state_dir = tmp_path / ".panther-ivy"
+        state_dir.mkdir()
+        (state_dir / "build-state.yaml").write_text(yaml.safe_dump(state))
         result = mod.get_scaffold_state(str(tmp_path))
         assert result == state
 
@@ -132,7 +122,9 @@ class TestGetScaffoldStateParseFailure:
     def test_valid_file_returns_dict(self, tmp_path):
         mod = _import_module()
         state = {"phase": "compile", "layers": {"quic_types": "complete"}}
-        mod.set_scaffold_state(str(tmp_path), state)
+        state_dir = tmp_path / ".panther-ivy"
+        state_dir.mkdir()
+        (state_dir / "build-state.yaml").write_text(yaml.safe_dump(state))
         assert mod.get_scaffold_state(str(tmp_path)) == state
 
     def test_malformed_yaml_raises(self, tmp_path):
@@ -212,7 +204,7 @@ class TestValidateActiveWorkflow:
 
     def test_valid_3_field_schema_passes(self, tmp_path):
         mod = _import_module()
-        mod.set_active_workflow(str(tmp_path), "build", "modeling")
+        seed_active_workflow(str(tmp_path), "build", "modeling")
         ok, reason = mod.validate_active_workflow(str(tmp_path), known_workflows=self._KNOWN)
         assert (ok, reason) == (True, None)
 
