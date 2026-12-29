@@ -15,9 +15,7 @@ matters here: the ``~/Documents`` sync sometimes renames the index to
 ``index 2``, and the export must not depend on it.
 
 A snapshot is pruned once it has not been launched for 14 days, unless it is
-the current ``HEAD``'s. Unlike ``evals/optimize/probe/freeze.py``, which copies
-the working tree (uncommitted edits included), a snapshot never contains an
-uncommitted edit; only the manifest idea is shared.
+the current ``HEAD``'s. A snapshot never contains an uncommitted edit.
 
 The engine kind (``--kind engine``) pins the engine package the same way, for a
 server instead of a session. Every Language Server and MCP server imports
@@ -41,12 +39,26 @@ Usage::
         [--server-pid <int>] [--server-mode <text>] [--session-id <text>]
 
 On success, prints the absolute snapshot path on stdout and exits 0. On
-refusal, prints exactly one line on stderr and exits 1, leaving nothing behind.
+refusal, prints exactly one line on stderr and exits 1. A half-made export is
+never left behind; a finished one stays for the next launch, with whatever
+server marker was written, when a later step is what failed.
 
 The engine kind's line on stdout has three tab-separated fields instead: that
 path, the full commit id, and the number of uncommitted changes under
 ``ivy_lsp`` in the engine tree, which the server is not running (``unknown``
 when ``git status`` fails).
+
+The engine kind refuses a folder that is not the top of its own work tree: git
+answers there for another repository, or for the checkout the folder was copied
+from, so the commit it names need not be the folder's. The launcher then runs
+the folder in place. ``rev-parse`` is the judge, so a symlink to a checkout and
+a linked worktree pass; so does a copy of a linked worktree, which git takes for
+that worktree.
+
+In both kinds an inherited ``GIT_DIR`` or ``GIT_WORK_TREE``, which can name
+another repository, is ignored. Git's other variables are not: an inherited
+``GIT_INDEX_FILE`` can make the count wrong, and a ``GIT_COMMON_DIR`` or
+``GIT_OBJECT_DIRECTORY`` can hide the repository's own ``HEAD`` commit.
 """
 
 from __future__ import annotations
@@ -125,20 +137,28 @@ def _git(
 ) -> subprocess.CompletedProcess:
     """Run ``git -C <repo> <args>`` and return the completed process.
 
+    Git runs in this process's environment without ``GIT_DIR`` and
+    ``GIT_WORK_TREE``: an inherited one can name another repository.
+
     Args:
         repo: Directory to run git in.
         *args: Git arguments.
         binary: Capture stdout as bytes instead of text.
-        env: The environment git runs in; this process's own when omitted.
+        env: Variables to add to that environment.
 
     Returns:
         The completed process; the caller checks ``returncode``.
     """
+    inherited = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in ("GIT_DIR", "GIT_WORK_TREE")
+    }
     return subprocess.run(
         ["git", "-C", str(repo), *args],
         capture_output=True,
         text=not binary,
-        env=env,
+        env={**inherited, **(env or {})},
     )
 
 
@@ -195,7 +215,7 @@ def uncommitted_count(repo: str | Path) -> int | None:
             "--porcelain",
             "--",
             ENGINE_PACKAGE,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            env={"GIT_OPTIONAL_LOCKS": "0"},
         )
     except OSError:
         return None
@@ -208,10 +228,17 @@ def _head_sha(repo: Path, kind: str = PLUGIN) -> str:
     Raises:
         SnapshotError: The directory is not a git repo, has no ``HEAD``, or
             ``HEAD`` carries no ``hooks.json`` (for the engine kind, no
-            ``ivy_lsp/__init__.py``).
+            ``ivy_lsp/__init__.py``); for the engine kind also, it is not the
+            top of its own work tree.
     """
     if not repo.is_dir():
         raise SnapshotError(f"repo {repo} is not a directory")
+    if kind == ENGINE:
+        # Asked before ``HEAD``, so a refusal names no other repository's commit.
+        # "true" and an empty prefix at the top: no path is compared.
+        place = _git(repo, "rev-parse", "--is-inside-work-tree", "--show-prefix")
+        if place.returncode == 0 and place.stdout.strip() != "true":
+            raise SnapshotError(f"{repo} is not the top of its own git work tree")
     proc = _git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
     if proc.returncode != 0:
         inside = _git(repo, "rev-parse", "--is-inside-work-tree")
@@ -299,7 +326,15 @@ def _process_start(pid: int) -> str | None:
 
     Returns:
         The start time, or None when ``ps`` cannot say: there is no such
-        process, ``ps`` cannot run, or the hook library cannot be loaded.
+        process, ``ps`` cannot run, or the hook library cannot be loaded (an
+        import that fails, a syntax error, a file that cannot be read).
+
+    Raises:
+        SnapshotError: The reader raised an ``OSError``. It is renamed because
+            the callers handle an ``OSError`` as one of their own files'.
+        Exception: Any other error of the library. Like the first, it is not read
+            as a dead server: the export fails and names it, and the launcher,
+            which has a stand-in for a failed export, still starts.
     """
     hooks = str(Path(__file__).resolve().parent.parent / "hooks" / "scripts")
     if hooks not in sys.path:
@@ -308,10 +343,15 @@ def _process_start(pid: int) -> str | None:
         from lib.hook_utils.session import (  # pyright: ignore[reportMissingImports]
             process_start_utc,
         )
-
-        return process_start_utc(pid)
-    except Exception:  # noqa: BLE001 - no reading must fail a launch or a prune
+    except (ImportError, SyntaxError, OSError):
         return None
+    try:
+        return process_start_utc(pid)
+    except OSError as exc:
+        raise SnapshotError(
+            "reading a process start time failed: "
+            f"{type(exc).__name__}: {_one_line(str(exc))}"
+        ) from exc
 
 
 def _write_server_marker(
@@ -321,6 +361,7 @@ def _write_server_marker(
 
     Raises:
         OSError: The marker could not be written.
+        Exception: The reader of ``ps`` is broken (see ``_process_start``).
     """
     servers = snapshot / SERVERS
     servers.mkdir(exist_ok=True)
@@ -389,7 +430,9 @@ def prune(snapshots_dir: str | Path, keep_sha: str, now: float) -> list[Path]:
     A snapshot directory (named like a commit id) goes once its launch marker,
     or its own mtime if the marker is missing, is older than 14 days, unless it
     is ``keep_sha``. A ``.tmp-*`` directory goes once older than one hour.
-    Errors are ignored: pruning never fails a launch.
+    A file system error is ignored, and so is a hook library that cannot be
+    loaded; a broken reader of ``ps`` is not, and fails the export that asked for
+    the prune.
 
     A stale snapshot that holds server markers stays while one of them names a
     live server, and loses its dead markers. Markers are weighed for a stale
@@ -404,6 +447,9 @@ def prune(snapshots_dir: str | Path, keep_sha: str, now: float) -> list[Path]:
 
     Returns:
         The directories removed.
+
+    Raises:
+        Exception: The reader of ``ps`` is broken (see ``_process_start``).
     """
     removed: list[Path] = []
     try:
@@ -465,8 +511,10 @@ def export_snapshot(
         The absolute path of ``HEAD``'s snapshot.
 
     Raises:
-        SnapshotError: The repo, its ``HEAD`` or the export was refused. No
-            temporary directory is left behind.
+        SnapshotError: The repo, its ``HEAD``, the export or a marker was
+            refused. No temporary directory is left behind.
+        Exception: The reader of ``ps`` is broken (see ``_process_start``). The
+            finished export stays, and so does a server marker already written.
     """
     if server_pid is not None and kind != ENGINE:
         raise SnapshotError("a server marker (--server-pid) needs --kind engine")

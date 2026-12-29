@@ -73,8 +73,9 @@ _STATUSLINE_FOLDER_LOG=""
 _log() {
     [ "${PANTHER_IVY_STATUSLINE_DEBUG:-0}" = "1" ] || return 0
     if [ -n "$_STATUSLINE_FOLDER_LOG" ]; then
-        printf '%s %s\n' "$(date -u +%FT%TZ 2>/dev/null || echo ???)" "$*" \
-            >> "$_STATUSLINE_FOLDER_LOG" 2>/dev/null || true
+        # Only its owner reads a session's file; the subshell keeps the mask here.
+        (umask 077 && printf '%s %s\n' "$(date -u +%FT%TZ 2>/dev/null || echo ???)" "$*" \
+            >> "$_STATUSLINE_FOLDER_LOG") 2>/dev/null || true
         return 0
     fi
     local log_dir="$HOME/.claude/panther-ivy-plugin/logs"
@@ -270,7 +271,7 @@ fi
 export STC_PROTOCOL
 
 # Two files, one bar. CACHE_FILE is the selected group's partition and
-# carries `workflow` / `test_file` (hook-review ticket 39, R2); SESSION_FILE is
+# carries `workflow`; SESSION_FILE is
 # this session's own file and carries its Session sections, `mcp` / `lsp`
 # (statusline-renderer map, ticket 19, from ticket 10 Q1, Q5 and Q9). It sits
 # in the session's Session folder, which workspace.sh finds by the launcher's
@@ -311,7 +312,7 @@ if [ -z "$IVY_SEGMENTS" ] && [ "${STC_SESSION_ERROR:-0}" = "1" ] && [ "${STC_GRO
     IVY_SEGMENTS="${EMO_PROTOCOL}${CACHE_ERROR_TOKEN}"
 elif [ -z "$IVY_SEGMENTS" ]; then
     # The current-test load is best-effort: no entry for this group leaves
-    # STC_SESSION_* empty so segments fall through to the shared cache.
+    # STC_SESSION_* empty, so the test-file segment is hidden.
     if [ -n "$CURRENT_TEST_FILE" ]; then
         statusline_current_test_load "$CURRENT_TEST_FILE" "$STATUSLINE_ACTIVE_GROUP" || \
             _log "current_test_load returned non-zero"
@@ -319,18 +320,17 @@ elif [ -z "$IVY_SEGMENTS" ]; then
     # One unreadable file blanks only its own half (statusline-renderer map,
     # ticket 06 Q1/Q4, and 10 Q11 for the session file): the token stands where
     # that file's first segment would be — `wf` for the group file, `lsp` for
-    # this session's — and the file's other segments (`test`; `mcp`, `model`) are
-    # left out. `tk` and `sp` are this session's too and need no arm below: the
-    # loader leaves their values empty when the file is unreadable, so they
-    # print nothing.
+    # this session's — and the session file's other segments (`mcp`, `model`) are
+    # left out. `test` needs no arm below: its value is in a third file, the
+    # session's current-test file. Nor do `tk` and `sp`, which are this session's
+    # too: the loader leaves their values empty when the session file is
+    # unreadable, so they print nothing.
     parts=()
     for seg in "${STATUSLINE_SEGMENTS[@]}"; do
         render_fn="render_$seg"
         case "$render_fn" in
             render_workflow)
                 [ "$STC_GROUP_ERROR" = "1" ] && { parts+=("$CACHE_ERROR_TOKEN"); continue; } ;;
-            render_testfile)
-                [ "$STC_GROUP_ERROR" = "1" ] && continue ;;
             render_lsp)
                 [ "$STC_SESSION_ERROR" = "1" ] && { parts+=("$CACHE_ERROR_TOKEN"); continue; } ;;
             render_mcp|render_model)

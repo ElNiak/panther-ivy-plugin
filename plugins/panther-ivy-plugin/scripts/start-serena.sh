@@ -16,7 +16,7 @@ source "$SCRIPT_DIR/workspace-common.sh"
 # (Statusline Repair ticket 16, ruling 7). Until ticket 15 this tested "0" alone,
 # so the false the option renders launched Serena anyway (ticket 14, measured).
 if ! plugin_flag enable_serena PANTHER_IVY_ENABLE_SERENA 0; then
-    echo "[serena] Disabled (neither the enable_serena option nor PANTHER_IVY_ENABLE_SERENA is on)." >&2
+    _write_text "[serena] Disabled (neither the enable_serena option nor PANTHER_IVY_ENABLE_SERENA is on)."$'\n' >&2 2>/dev/null || true
     exit 0
 fi
 
@@ -96,15 +96,23 @@ if [ -n "${IVY_SESSION_ID:-}" ]; then
         _SESSION_LOG_DIR_SOURCE="stand-in"
     fi
     SESSION_LOG_DIR="$RESOLVED_SESSION_LOG_DIR"
-    mkdir -p "$SESSION_LOG_DIR"
-    open_launcher_log "${SESSION_LOG_DIR}/serena-${_SERENA_LOG_TS}-$$.log"
-    # A stand-in folder was logged, with its reason, when it was taken.
-    if [ "$_SESSION_LOG_DIR_SOURCE" = "python resolver" ]; then
+    # A folder that cannot be made or written stops no launch: the log is then where a
+    # launch with no session writes it, as start-ivy-server.sh's is.
+    if make_session_folder "$SESSION_LOG_DIR"; then
+        open_log "${SESSION_LOG_DIR}/serena-${_SERENA_LOG_TS}-$$.log" serena "$_SERENA_LOG_TS"
+    else
+        log "Session folder $SESSION_LOG_DIR cannot be written; this launch's log is elsewhere"
+        open_log "$_NO_SESSION_LOG" serena "$_SERENA_LOG_TS"
+    fi
+    # A stand-in folder was logged, with its reason, when it was taken, and
+    # open_log named the place of a log that is elsewhere.
+    if [ "$_SESSION_LOG_DIR_SOURCE" = "python resolver" ] \
+        && [ "${LOG_FILE%/*}" = "$SESSION_LOG_DIR" ]; then
         log "Log file in the session dir (python resolver): $SESSION_LOG_DIR"
     fi
     log "Session id resolved: ${IVY_SESSION_ID} (source: ${_SESSION_ID_SOURCE})"
 else
-    open_launcher_log "$_NO_SESSION_LOG"
+    open_log "$_NO_SESSION_LOG" serena "$_SERENA_LOG_TS"
     log "Session id unresolved; the ivy_lsp child runs without one"
 fi
 
@@ -151,7 +159,7 @@ fi
 
 if [ -z "$SERENA_SRC" ]; then
     log "ERROR: panther-serena not found"
-    echo "Error: panther-serena source not found" >&2
+    _write_text "Error: panther-serena source not found"$'\n' >&2 2>/dev/null || true
     exit 1
 fi
 
@@ -172,7 +180,8 @@ elif command -v serena-mcp-server &>/dev/null; then
 # 3. Try uv sync to populate .venv
 else
     log "serena-mcp-server not found, trying uv sync..."
-    if uv sync --project "$SERENA_SRC" 2>>"$LOG_FILE"; then
+    # Standard input and output are the server's channel: uv may touch neither.
+    if uv sync --project "$SERENA_SRC" </dev/null >>"$LOG_FILE" 2>&1; then
         if [ -x "$SERENA_VENV/bin/serena-mcp-server" ]; then
             SERENA_BIN="$SERENA_VENV/bin/serena-mcp-server"
             log "uv sync succeeded: $SERENA_BIN"
@@ -182,7 +191,7 @@ fi
 
 if [ -z "$SERENA_BIN" ]; then
     log "ERROR: serena-mcp-server not found. Run: cd $SERENA_SRC && uv sync"
-    echo "ERROR: serena-mcp-server not found. Run: cd $SERENA_SRC && uv sync" >&2
+    _write_text "ERROR: serena-mcp-server not found. Run: cd $SERENA_SRC && uv sync"$'\n' >&2 2>/dev/null || true
     exit 1
 fi
 
@@ -190,8 +199,8 @@ fi
 if ! command -v ivy_lsp &>/dev/null && [ ! -x "$SERENA_VENV/bin/ivy_lsp" ]; then
     log "ERROR: ivy_lsp not found. Serena requires ivy_lsp on PATH."
     log "Fix: cd $SERENA_SRC && uv sync"
-    echo "ERROR: ivy_lsp not found. Serena requires ivy_lsp on PATH." >&2
-    echo "Fix: cd $SERENA_SRC && uv sync" >&2
+    _write_text "ERROR: ivy_lsp not found. Serena requires ivy_lsp on PATH."$'\n' >&2 2>/dev/null || true
+    _write_text "Fix: cd $SERENA_SRC && uv sync"$'\n' >&2 2>/dev/null || true
     exit 1
 fi
 
@@ -221,11 +230,7 @@ pin_engine_snapshot "$$" "${IVY_SESSION_ID:-}"
 if [ -n "$ENGINE_PIN_NOTE" ]; then
     log "$ENGINE_PIN_NOTE"
 fi
-if [ -n "$ENGINE_PIN_ERROR_OUTPUT" ]; then
-    while IFS= read -r _engine_pin_line; do
-        log "$_engine_pin_line"
-    done <<<"$ENGINE_PIN_ERROR_OUTPUT"
-fi
+_launcher_report_lines "$ENGINE_PIN_ERROR_OUTPUT"
 
 # --- Performance profile ---
 # Serena's IvyLanguageServer spawns ivy_lsp with this environment, so the
@@ -245,8 +250,9 @@ export_tool_timeout_scale
 export_rfc_offline
 
 # --- Pre-warm stages ---
-# The same child gets a pre-warm stage turned off when the enable_prewarm_model
-# or enable_prewarm_graph plugin option, or its variable, says off.
+# The same child gets a pre-warm stage turned on when the enable_prewarm_model
+# or enable_prewarm_graph plugin option, or its variable, says on (both are off
+# by default).
 export_prewarm_stages
 
 # --- Starting workspace ---

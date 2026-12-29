@@ -5,7 +5,7 @@ because nothing about it may ask a user to edit ``~/.zshrc``. It derives the
 plugin repo from its own location, so each test copies the launcher and the
 export helper into a throwaway git repo with the real plugin layout, runs the
 copy, and puts a fake ``claude`` first on ``PATH`` that records its argv and the
-three ``IVY_PLUGIN_*`` variables. Four properties:
+three ``IVY_PLUGIN_*`` variables. Five properties:
 
 1. By default the session runs ``HEAD``'s snapshot, and learns how many
    uncommitted plugin changes it is not running.
@@ -14,6 +14,8 @@ three ``IVY_PLUGIN_*`` variables. Four properties:
    reason on.
 4. ``claude`` replaces the launcher, so its exit status is the launcher's, and a
    symlink to the launcher still finds the real plugin directory.
+5. An inherited ``GIT_DIR`` or ``GIT_WORK_TREE``, which can name another
+   repository, changes neither the snapshot nor the count.
 """
 
 from __future__ import annotations
@@ -25,6 +27,10 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from tests._hook_run import START_PYTHON
+from tests._launchers import uv_naming
+from tests._stand_in_claude import search_path, write_claude
 
 pytestmark = pytest.mark.unit
 
@@ -89,15 +95,13 @@ def world(tmp_path: Path) -> dict:
     (bundle / "scripts" / "launch").mkdir(parents=True)
     (bundle / "hooks" / "hooks.json").write_text('{"hooks": {}}\n', "utf-8")
     shutil.copy2(HELPER, bundle / "scripts" / "session-snapshot.py")
+    shutil.copy2(START_PYTHON, bundle / "scripts")
     shutil.copy2(LAUNCHER, bundle / "scripts" / "launch" / "ivy-claude")
     _git(tmp_path, "init", "-q", str(repo))
     sha = _commit(repo)
 
     bindir = tmp_path / "bin"
-    bindir.mkdir()
-    fake = bindir / "claude"
-    fake.write_text(FAKE_CLAUDE, "utf-8")
-    fake.chmod(0o755)
+    write_claude(bindir, FAKE_CLAUDE)
     return {
         "tmp": tmp_path,
         "repo": repo,
@@ -109,12 +113,12 @@ def world(tmp_path: Path) -> dict:
     }
 
 
-def _run(
+def _launch(
     world: dict, extra_env: dict | None = None, launcher: Path | None = None
 ) -> tuple[subprocess.CompletedProcess, dict]:
     """Run the launcher copy by path, as a user would, and read the fake's record."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("IVY_PLUGIN_")}
-    env["PATH"] = f"{world['bin']}{os.pathsep}{env.get('PATH', '')}"
+    env["PATH"] = search_path(world["bin"])
     env["FAKE_CLAUDE_OUT"] = str(world["out"])
     env["IVY_PLUGIN_PYTHON"] = sys.executable
     env.update(extra_env or {})
@@ -141,9 +145,10 @@ def _plugin_dir(record: dict) -> Path:
     return Path(args[args.index("--plugin-dir") + 1])
 
 
-def test_the_launcher_is_committed_executable():
+@pytest.mark.parametrize("script", [LAUNCHER, START_PYTHON], ids=lambda script: script.name)
+def test_a_script_started_by_its_path_is_committed_executable(script):
     mode = subprocess.run(
-        ["git", "ls-files", "-s", "--", str(LAUNCHER)],
+        ["git", "ls-files", "-s", "--", str(script)],
         cwd=PLUGIN_ROOT,
         check=True,
         capture_output=True,
@@ -156,7 +161,7 @@ def test_the_launcher_is_committed_executable():
 def test_default_launch_runs_head_snapshot(world: dict):
     (world["bundle"] / "hooks" / "hooks.json").write_text("{MID-EDIT", "utf-8")
 
-    proc, record = _run(world)
+    proc, record = _launch(world)
 
     snap = (world["repo"] / ".plugin-snapshots" / world["sha"]).resolve()
     assert _plugin_dir(record).resolve() == snap
@@ -169,8 +174,23 @@ def test_default_launch_runs_head_snapshot(world: dict):
     assert proc.stderr == ""
 
 
+@pytest.mark.parametrize("startup", ["", "echo noise\n"], ids=["", "a BASH_ENV file that prints"])
+def test_the_export_runs_under_the_plugins_own_python(world: dict, tmp_path: Path, startup: str):
+    """No ``IVY_PLUGIN_PYTHON``; and the export can start its hooks the same way."""
+    path = f"{world['bin']}:/usr/bin:/bin:{uv_naming(tmp_path / 'uv')}"
+    env = {"IVY_PLUGIN_PYTHON": "", "PATH": path, "CLAUDE_CONFIG_DIR": str(tmp_path / "config")}
+    (tmp_path / "startup.sh").write_text(startup, "utf-8")
+    env["BASH_ENV"] = str(tmp_path / "startup.sh")
+    proc, record = _launch(world, env)
+
+    assert record["mode"] == "snapshot", proc.stderr
+    kept = tmp_path / "config" / "panther-ivy-plugin" / "hook-python"
+    assert kept.is_file(), "scripts/start-python.sh did not run"
+    assert os.access(_plugin_dir(record) / "scripts" / "start-python.sh", os.X_OK)
+
+
 def test_live_opt_in_runs_the_live_tree(world: dict):
-    proc, record = _run(world, {"IVY_PLUGIN_LIVE": "1"})
+    proc, record = _launch(world, {"IVY_PLUGIN_LIVE": "1"})
 
     assert _plugin_dir(record).resolve() == world["bundle"].resolve()
     assert record["mode"] == "live-optin"
@@ -183,7 +203,7 @@ def test_failed_export_falls_back_to_live_loudly(world: dict):
     _git(world["repo"], "rm", "-q", str(BUNDLE / "hooks" / "hooks.json"))
     _commit(world["repo"])
 
-    proc, record = _run(world)
+    proc, record = _launch(world)
 
     assert _plugin_dir(record).resolve() == world["bundle"].resolve()
     assert record["mode"] == "live-fallback"
@@ -201,7 +221,7 @@ def test_helper_reason_line_is_passed_through(world: dict):
     fake_py.write_text("#!/bin/sh\necho 'session-snapshot: disk on fire' >&2\nexit 1\n")
     fake_py.chmod(0o755)
 
-    proc, record = _run(world, {"IVY_PLUGIN_PYTHON": str(fake_py)})
+    proc, record = _launch(world, {"IVY_PLUGIN_PYTHON": str(fake_py)})
 
     assert record["mode"] == "live-fallback"
     assert "disk on fire" in record["error"]
@@ -214,6 +234,39 @@ def test_a_symlink_to_the_launcher_finds_the_real_plugin(world: dict):
     link.parent.mkdir()
     link.symlink_to(world["launcher"])
 
-    _, record = _run(world, {"IVY_PLUGIN_LIVE": "1"}, launcher=link)
+    _, record = _launch(world, {"IVY_PLUGIN_LIVE": "1"}, launcher=link)
 
     assert _plugin_dir(record).resolve() == world["bundle"].resolve()
+
+
+def _inherited_git(world: dict, names: tuple[str, ...]) -> dict[str, str]:
+    """Git variables naming another plugin repository: a later commit, a clean tree."""
+    other = world["tmp"] / "other"
+    shutil.copytree(world["repo"], other)
+    (other / BUNDLE / "more.txt").write_text("another commit\n", "utf-8")
+    assert _commit(other) != world["sha"]
+    inherited = {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+    return {name: inherited[name] for name in names}
+
+
+@pytest.mark.parametrize("names", [("GIT_DIR",), ("GIT_DIR", "GIT_WORK_TREE")])
+def test_an_inherited_git_repository_does_not_choose_the_snapshot(
+    world: dict, names: tuple[str, ...]
+):
+    _, record = _launch(world, _inherited_git(world, names))
+
+    snap = (world["repo"] / ".plugin-snapshots" / world["sha"]).resolve()
+    assert record["mode"] == "snapshot"
+    assert _plugin_dir(record).resolve() == snap
+
+
+@pytest.mark.parametrize("names", [("GIT_DIR",), ("GIT_DIR", "GIT_WORK_TREE")])
+def test_an_inherited_git_repository_does_not_change_the_count(
+    world: dict, names: tuple[str, ...]
+):
+    for name in ("one.txt", "two.txt"):
+        (world["bundle"] / name).write_text("uncommitted\n", "utf-8")
+
+    _, record = _launch(world, _inherited_git(world, names))
+
+    assert record["uncommitted"] == "2"

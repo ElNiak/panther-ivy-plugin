@@ -4,10 +4,11 @@ The loop reads its owed gates and its knowledge-capture batch by session id, and
 triage skill opens this session's logs by it. Each of those reads has to refuse an id
 another session could have supplied, so each makes the same call,
 ``lib.hook_utils.session.session_id_from_own_environment``, and says which source it
-refused. The checks below compare the skills' text with that function: the call is
-named where the read is described, the sources the text lists are the ones the function
-accepts, and no passage sends a reader to a variable a child of the Bash tool does not
-have.
+refused. The owed-gate read is a script that makes the call itself
+(``tests/test_owed_gates_script.py`` runs it). The checks below compare the skills' text
+with that function: the call is named where the read is described, the sources the text
+lists are the ones the function accepts, and no passage sends a reader to a variable a
+child of the Bash tool does not have.
 """
 
 from __future__ import annotations
@@ -56,10 +57,10 @@ def _paragraphs(text: str) -> list[str]:
 
 
 def _where_the_id_comes_from() -> str:
-    """The passage that tells the loop how to read its id, as one run of text."""
+    """The passage that tells the loop how to read its id, up to its last sentence."""
     section = _section(LOOP, OWED_GATES)
     start = section.index("**Where this session's id comes from.**")
-    end = section.index("which drains every session's records.", start)
+    end = section.index("names whichever session started last.", start)
     return section[start:end]
 
 
@@ -75,9 +76,9 @@ def _skip_lines() -> dict[str, str]:
 
 
 def _command(text: str) -> str:
-    """The one `python3 -c` line of a passage: what a session runs, whatever the prose says."""
-    lines = [line for line in text.splitlines() if "python3 -c" in line]
-    assert len(lines) == 1, f"expected one python3 -c line, found {len(lines)}"
+    """The one line of a passage that starts Python: what a session runs, whatever the prose says."""
+    lines = [line for line in text.splitlines() if "start-python.sh" in line]
+    assert len(lines) == 1, f"expected one line that starts Python, found {len(lines)}"
     return lines[0]
 
 
@@ -85,7 +86,7 @@ def test_the_call_the_skills_name_exists():
     assert callable(getattr(session, THE_CALL))
 
 
-def test_the_owed_gate_read_takes_the_id_from_the_one_call():
+def test_the_loop_takes_the_id_from_the_one_call():
     passage = _where_the_id_comes_from()
     assert THE_IMPORT in _command(passage)
     assert "os.environ" not in passage
@@ -181,5 +182,5 @@ def test_the_runbook_uses_the_directory_the_check_printed_and_repeats_no_call():
     step = _section(RUNBOOK, LOG_STEP)
     assert "`log directory: <path>`" in step
     assert 'echo "log directory: $log_dir"' in _section(TRIAGE, LOG_CHECK)
-    for absent in (THE_CALL, "CLAUDE_PLUGIN_ROOT", "python3 -c"):
+    for absent in (THE_CALL, "CLAUDE_PLUGIN_ROOT", "start-python.sh"):
         assert absent not in step

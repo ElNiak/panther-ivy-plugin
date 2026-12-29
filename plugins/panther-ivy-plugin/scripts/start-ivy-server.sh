@@ -10,23 +10,26 @@
 # configuration.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=workspace-common.sh
+source "$SCRIPT_DIR/workspace-common.sh"
+
 # --- Parse arguments ---
 MODE=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --mode) MODE="$2"; shift 2 ;;
-        *) echo "Unknown argument: $1" >&2; exit 1 ;;
+        *)
+            _write_text "Unknown argument: $1"$'\n' >&2 2>/dev/null || true
+            exit 1
+            ;;
     esac
 done
 
 if [[ "$MODE" != "lsp" && "$MODE" != "mcp" ]]; then
-    echo "Usage: $0 --mode lsp|mcp" >&2
+    _write_text "Usage: $0 --mode lsp|mcp"$'\n' >&2 2>/dev/null || true
     exit 1
 fi
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=workspace-common.sh
-source "$SCRIPT_DIR/workspace-common.sh"
 
 # --- Log setup ---
 # The path of the log is final only once the session lookup below has
@@ -187,7 +190,10 @@ trap '[ -z "$_OWN_PID_FILE" ] || rm -f "$_OWN_PID_FILE" 2>/dev/null' TERM INT
 # folder of its own event files from IVY_WORKSPACE_ROOT, which here is only
 # the start directory, and its own last resort is a different temp root; the
 # explicit root is the one answer both sides take first, so every file of the
-# session lands in one folder. A root the caller set is never replaced.
+# session lands in one folder. A root the caller set is never replaced. The root
+# is handed on also when that folder cannot be written: without it the engine
+# would make a folder of its own in the start directory.
+_HANDED_OBSERVABILITY_ROOT=""
 if [ -n "${IVY_SESSION_ID:-}" ] && [ -n "${IVY_WORKSPACE_ROOT:-}" ]; then
     if resolve_session_log_dir "$IVY_SESSION_ID" "$DETECTED_TYPE"; then
         _SESSION_LOG_DIR_SOURCE="python resolver"
@@ -195,14 +201,18 @@ if [ -n "${IVY_SESSION_ID:-}" ] && [ -n "${IVY_WORKSPACE_ROOT:-}" ]; then
         _SESSION_LOG_DIR_SOURCE="stand-in"
     fi
     SESSION_LOG_DIR="$RESOLVED_SESSION_LOG_DIR"
-    mkdir -p "$SESSION_LOG_DIR"
-
-    _HANDED_OBSERVABILITY_ROOT=""
     if [ "$DETECTED_TYPE" = "fallback" ] && [ -z "${IVY_OBSERVABILITY_DIR:-}" ]; then
         export IVY_OBSERVABILITY_DIR="${SESSION_LOG_DIR%/sessions/*}"
         _HANDED_OBSERVABILITY_ROOT="$IVY_OBSERVABILITY_DIR"
     fi
-
+    # A folder that cannot be made or written stops no launch: the server runs
+    # as one with no session does, with one log and no PID file or heartbeat.
+    if ! make_session_folder "$SESSION_LOG_DIR"; then
+        log "Session folder $SESSION_LOG_DIR cannot be written; this launch leaves no PID file and no heartbeat there, and its log is elsewhere"
+        SESSION_LOG_DIR=""
+    fi
+fi
+if [ -n "$SESSION_LOG_DIR" ]; then
     # The PID file goes in the folder as soon as the folder is known, before
     # the log opens and before the python calls that choose the ivy-lsp source.
     # Claude Code starts this script and runs the SessionStart hooks at the same
@@ -211,28 +221,40 @@ if [ -n "${IVY_SESSION_ID:-}" ] && [ -n "${IVY_WORKSPACE_ROOT:-}" ]; then
     # on a resume). `exec` keeps the PID, so the file names the server from here
     # on. The stale sweep below skips `$$`. A launch whose tag is "unknown"
     # writes none: nothing could tell its file from another such launch's.
+    # The file is created and written in one step, so that it hardly ever stands
+    # empty. The mask is set in a subshell: `exec` would hand another one to the
+    # server. A PID that a full disk refuses comes out on the subshell's standard
+    # output, so the whole block's is /dev/null and never the server's channel.
     if [ "$_SESSION_TAG" != "unknown" ]; then
-        echo $$ > "$SESSION_LOG_DIR/${_PID_PREFIX}-$$.pid"
-        export IVY_PID_FILE="$SESSION_LOG_DIR/${_PID_PREFIX}-$$.pid"
-        _OWN_PID_FILE="$IVY_PID_FILE"
-    fi
+        _OWN_PID_FILE="$SESSION_LOG_DIR/${_PID_PREFIX}-$$.pid"
+        if (umask 077 && echo $$ > "$_OWN_PID_FILE") 2>/dev/null; then
+            export IVY_PID_FILE="$_OWN_PID_FILE"
+        else
+            log "The PID file $_OWN_PID_FILE cannot be written; this launch leaves none"
+            rm -f "$_OWN_PID_FILE" 2>/dev/null || true
+            _OWN_PID_FILE=""
+        fi
+    fi >/dev/null
 
-    open_launcher_log "${SESSION_LOG_DIR}/ivy-${MODE}-${_IVY_LOG_TS}-$$.log"
+    open_log "${SESSION_LOG_DIR}/ivy-${MODE}-${_IVY_LOG_TS}-$$.log" "ivy-${MODE}" "$_IVY_LOG_TS"
     export IVY_LSP_LOG_FILE="$LOG_FILE"
     export IVY_LSP_DEBUG_LOG_PATH="${SESSION_LOG_DIR}/debug-trace.log"
 
-    # A stand-in folder was logged, with its reason, when it was taken.
-    if [ "$_SESSION_LOG_DIR_SOURCE" = "python resolver" ]; then
+    # A stand-in folder was logged, with its reason, when it was taken, and
+    # open_log named the place of a log that is elsewhere.
+    if [ "$_SESSION_LOG_DIR_SOURCE" = "python resolver" ] \
+        && [ "${LOG_FILE%/*}" = "$SESSION_LOG_DIR" ]; then
         log "Log files redirected to session dir (python resolver): $SESSION_LOG_DIR"
     fi
-    if [ -n "$_HANDED_OBSERVABILITY_ROOT" ]; then
-        log "No workspace above the start directory; the engine is handed the observability root $_HANDED_OBSERVABILITY_ROOT"
-    fi
 else
-    # No session, so no folder: the log is one file, and the engine is handed
-    # its path so that it writes there too and opens no file of its own.
-    open_launcher_log "$_NO_SESSION_LOG"
+    # No session, or no folder that can be written: the log is one file, and the
+    # engine is handed its path so that it writes there too and opens no file of
+    # its own.
+    open_log "$_NO_SESSION_LOG" "ivy-${MODE}" "$_IVY_LOG_TS"
     export IVY_LSP_LOG_FILE="$LOG_FILE"
+fi
+if [ -n "$_HANDED_OBSERVABILITY_ROOT" ]; then
+    log "No workspace above the start directory; the engine is handed the observability root $_HANDED_OBSERVABILITY_ROOT"
 fi
 
 if [ -n "${IVY_SESSION_ID:-}" ]; then
@@ -275,11 +297,7 @@ pin_engine_snapshot "$$" "${IVY_SESSION_ID:-}"
 if [ -n "$ENGINE_PIN_NOTE" ]; then
     log "$ENGINE_PIN_NOTE"
 fi
-if [ -n "$ENGINE_PIN_ERROR_OUTPUT" ]; then
-    while IFS= read -r _engine_pin_line; do
-        log "$_engine_pin_line"
-    done <<<"$ENGINE_PIN_ERROR_OUTPUT"
-fi
+_launcher_report_lines "$ENGINE_PIN_ERROR_OUTPUT"
 
 # The force_reinstall plugin option or IVY_LSP_FORCE_REINSTALL, on if either
 # says on (Statusline Repair ticket 16, rulings 1 and 3). Only the local-source
@@ -294,7 +312,10 @@ fi
 # The identity it reads (SESSION_LOG_DIR, _PID_PREFIX) and this launcher's own
 # PID file were set up once the Session folder was known, above. Both loops
 # skip `$$`, that own file, and neither runs for a launch tagged "unknown",
-# which has no PID file and no folder of its own to look in.
+# which has no PID file and no folder of its own to look in. Both pass over a
+# young empty file: a launcher that starts at this moment has yet to write its
+# PID. An old one belongs to a launcher that died in between; the second loop,
+# which reads this session's folder too, removes it.
 #
 # Both loops act on `ps -p` verdicts, and a `ps` that cannot run (refused by a
 # sandbox, or missing) fails exactly as a dead PID does. So one probe of this
@@ -341,6 +362,7 @@ if [ "$_SESSION_TAG" != "unknown" ] && [ -n "$SESSION_LOG_DIR" ]; then
             '' | *[!0-9]*) continue ;;
         esac
         old_pid="$(cat "$pidfile" 2>/dev/null)" || continue
+        [ -n "$old_pid" ] || continue
         [ "$old_pid" = "$$" ] && continue
         if ps -p "$old_pid" > /dev/null 2>&1; then
             log "Killing stale ${MODE} server for this session (PID=$old_pid)"
@@ -359,6 +381,10 @@ if [ "$_SESSION_TAG" != "unknown" ] && [ -n "$SESSION_LOG_DIR" ]; then
         [ "$_PS_SEES" = 1 ] || break
         [ -f "$pidfile" ] || continue
         old_pid="$(cat "$pidfile" 2>/dev/null)" || continue
+        if [ -z "$old_pid" ]; then
+            find "$pidfile" -empty -mmin +5 -exec rm -f {} \; 2>/dev/null || true
+            continue
+        fi
         [ "$old_pid" = "$$" ] && continue
         if ! ps -p "$old_pid" > /dev/null 2>&1; then
             rm -f "$pidfile" 2>/dev/null || true
@@ -372,9 +398,12 @@ fi
 # time says when the session last launched a server. Nothing reads it today.
 # A launch tagged "unknown" writes none.
 if [ "$_SESSION_TAG" != "unknown" ] && [ -n "$SESSION_LOG_DIR" ]; then
-    touch "$SESSION_LOG_DIR/heartbeat"
-    log "Session registered: ${_SESSION_TAG} (workspace=${_WS_HASH}); heartbeat ${SESSION_LOG_DIR}/heartbeat"
-else
+    if create_private_file "$SESSION_LOG_DIR/heartbeat" && touch "$SESSION_LOG_DIR/heartbeat"; then
+        log "Session registered: ${_SESSION_TAG} (workspace=${_WS_HASH}); heartbeat ${SESSION_LOG_DIR}/heartbeat"
+    else
+        log "The heartbeat ${SESSION_LOG_DIR}/heartbeat cannot be written"
+    fi
+elif [ "$_SESSION_TAG" = "unknown" ]; then
     log "Session tag is 'unknown'; skipping heartbeat registration"
 fi
 
@@ -399,8 +428,9 @@ export_rfc_offline
 
 # --- Pre-warm stages ---
 # The enable_prewarm_model and enable_prewarm_graph plugin options, or their
-# variables, off if either says off. Both modes export them: the language
-# server's sidecar reads the model stage, and the MCP server reads both.
+# variables, on if either says on; both are off by default. Both modes export
+# them: the language server's sidecar reads the model stage, and the MCP server
+# reads both.
 export_prewarm_stages
 
 # --- Starting workspace ---

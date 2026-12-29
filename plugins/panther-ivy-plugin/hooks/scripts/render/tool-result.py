@@ -73,9 +73,6 @@ from lib.hook_utils.rendered_result import (
 )
 
 
-# The server's positive assertion that the run settled nothing about the model.
-NON_VERDICT_OUTCOMES = ("vacuous", "incomplete", "error")
-
 # Per verdict tool (one of `VERDICT_TOOLS`): the `**Key**` naming what the run
 # was aimed at, and the word used when the render omits it. What a failure is
 # called when the render carries no better description is `FAILURE_PHRASES`,

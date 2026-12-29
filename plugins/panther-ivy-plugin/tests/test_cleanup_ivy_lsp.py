@@ -19,25 +19,26 @@ topology, and every seed carries that root's hash (:func:`_seed_pid_file`).
 
 ``IVY_MCP_PORT_DIR`` (default ``/tmp``) is still set by ``_base_env`` and is
 now **inert**: ticket 34's ruling 2 took the sidecar port files and the MCP
-health-state file away from this hook entirely, because both belong to the
-engine — it removes its own port file on shutdown, unlinks a stale one on
-evidence, and owns ``ivy-mcp-health-state.json`` as its circuit breaker. The
-variable stays set because a test that stopped setting it would silently
-depend on the hook's *absence* of a glob rather than assert it;
+health-state file away from this hook entirely. A sidecar removes its own port
+file on shutdown, and ``mcp/health.py`` unlinks a stale one on evidence.
+``ivy-mcp-health-state.json`` held that hook's strike count before the Session
+folder did, and nothing writes it now. The variable stays set because a test
+that stopped setting it would silently depend on the hook's *absence* of a glob
+rather than assert it;
 ``test_never_touches_port_files_or_health_state`` seeds files where the old
 glob would have found them and asserts they survive.
 
-These tests need the Bash sandbox off: the hook's liveness probe is
-``ps -p``, which the sandbox blocks, so under the sandbox every PID looks
-dead and the hook refuses to sweep at all. The tests that do not depend on
-a live process pass either way — ``test_ps_unavailable_leaves_pid_files_in_place``,
+The tests that call ``require_ps`` need a ``ps`` that can be read: the hook's
+liveness probe is ``ps -p``, and where it fails the hook refuses to sweep at
+all, so there those tests skip. The others pass either way, among them
+``test_ps_unavailable_leaves_pid_files_in_place``,
 ``test_never_touches_port_files_or_health_state``,
 ``test_envelope_is_top_level_only``, and the pure
 ``test_owned_by_session_predicate`` table.
 
 Liveness in the test itself is read from the decoy's own ``Popen`` handle
 (``poll()``), never ``ps -p``: the handle is waitpid-backed and therefore
-immune both to the sandbox and to PID reuse after the decoy exits.
+immune both to an unreadable ``ps`` and to PID reuse after the decoy exits.
 """
 
 from __future__ import annotations
@@ -52,6 +53,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from tests._hook_run import run_hook_script
+from tests._ps import require_ps
+from tests._statusline_files import workspace_digest
 
 pytestmark = pytest.mark.unit
 
@@ -143,15 +148,8 @@ def _port_dir(env: dict[str, str]) -> Path:
 def _run_hook(
     tmp_path: Path, env: dict[str, str], payload: dict
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(tmp_path),
-        env=env,
-        timeout=15,
+    return run_hook_script(
+        SCRIPT, payload, env=env, inherit=False, cwd=tmp_path, timeout=15, raw=True
     )
 
 
@@ -176,6 +174,7 @@ def test_kills_only_pid_files_tagged_with_this_session(tmp_path):
     hash, so the hook reads both: they differ only in whose session they
     are, which is the whole point. The pre-fix hook SIGTERMed both.
     """
+    require_ps()
     env = _base_env(tmp_path)
     root_hash = _root_hash(tmp_path)
 
@@ -214,19 +213,6 @@ def test_kills_only_pid_files_tagged_with_this_session(tmp_path):
         _reap(decoy_a, decoy_b)
 
 
-def _ps_sees_own_process() -> bool:
-    """The hook's own trust probe (``_ps_can_see_processes``), run from the test."""
-    try:
-        return subprocess.run(
-            ["ps", "-p", str(os.getpid())],
-            capture_output=True,
-            timeout=2,
-            env=os.environ.copy(),
-        ).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-
-
 def test_a_peer_whose_id_extends_this_one_is_not_killed(tmp_path):
     """A peer tagged ``x-sess-A`` survives the SessionEnd of ``sess-A``.
 
@@ -235,11 +221,9 @@ def test_a_peer_whose_id_extends_this_one_is_not_killed(tmp_path):
     and the hook SIGTERMed it. Asserting survival alone would prove nothing
     under a blind ``ps``, where the hook stands down and every decoy
     survives on the old code too; so the test also asserts the foreign
-    count the hook reports, and it skips -- rather than fail as one more
-    sandbox-only row -- when ``ps`` cannot see this process.
+    count the hook reports.
     """
-    if not _ps_sees_own_process():
-        pytest.skip("ps cannot see this process (the Bash sandbox); the hook would stand down")
+    require_ps()
     env = _base_env(tmp_path)
 
     decoy = _spawn_decoy()
@@ -269,6 +253,7 @@ def test_unlinks_dead_pid_files_of_any_session(tmp_path):
     Here the file is another session's, of this root, in that session's
     folder.
     """
+    require_ps()
     env = _base_env(tmp_path)
     dead_file = _seed_pid_file(_root_hash(tmp_path), "sess-B", DEAD_PID)
 
@@ -307,6 +292,7 @@ def test_unknown_session_terminates_nothing(tmp_path, payload, tag):
     id, so only a matching tag can prove the normalisation prevents a
     kill rather than merely changing a message.
     """
+    require_ps()
     env = _base_env(tmp_path)
 
     decoy = _spawn_decoy()
@@ -359,7 +345,7 @@ def test_envelope_is_top_level_only(tmp_path):
 
 
 def test_never_touches_port_files_or_health_state(tmp_path):
-    """Ticket 34, ruling 2: both files are the engine's, so no hook deletes them.
+    """Ticket 34, ruling 2: neither file is this hook's, so it deletes neither.
 
     This test used to assert the opposite. The hook globbed every
     ``ivy-mcp-*.port`` in ``IVY_MCP_PORT_DIR`` and unlinked
@@ -368,11 +354,12 @@ def test_never_touches_port_files_or_health_state(tmp_path):
     sidecar discovery file, which made merely running this module
     destructive and is what forced the redirect in the first place.
 
-    Neither file was ever the hook's. The engine removes its own port file
-    on shutdown and unlinks a stale one on evidence (TCP refused *and*
-    older than its staleness window), and ``ivy-mcp-health-state.json`` is
-    the engine's circuit-breaker file, which no hook writes. The plugin's
-    own health slot is a different file under the side-state root.
+    Neither file was ever the hook's. A sidecar removes its own port file on
+    shutdown, and ``mcp/health.py`` unlinks a stale one on evidence (TCP
+    refused *and* older than its staleness window). ``ivy-mcp-health-state.json``
+    held that hook's strike count before the Session folder did; nothing writes
+    it now. The plugin's own health slot is a different file under the
+    side-state root.
 
     The files are seeded exactly where the old glob would have found them,
     so this case fails if the glob ever comes back. It needs no ``ps``: no
@@ -392,8 +379,7 @@ def test_never_touches_port_files_or_health_state(tmp_path):
         f"back; stdout={proc.stdout!r}"
     )
     assert health_state.exists(), (
-        "the hook unlinked the engine's MCP health-state file -- its "
-        f"circuit breaker; stdout={proc.stdout!r}"
+        f"the hook unlinked a health-state file; stdout={proc.stdout!r}"
     )
 
 
@@ -460,7 +446,7 @@ def test_a_slow_ps_keeps_the_files_and_the_line_names_the_bound(tmp_path):
     assert "0.5 s" in message, message
 
 
-_UUID = "245e29f0-f4cc-4df6-b852-5edb1287673e"
+_UUID = "01234567-89ab-4cde-8f01-23456789abcd"
 
 
 @pytest.mark.parametrize(
@@ -657,10 +643,7 @@ def test_session_end_leaves_the_sessions_statusline_files(tmp_path):
 
 def test_session_end_leaves_an_older_snapshots_cache_directories_to_the_sweep(tmp_path):
     env, workspace = _statusline_env(tmp_path)
-    sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
-    from lib.statusline_cache import _workspace_digest
-
-    digest_dir = tmp_path / "cache" / _workspace_digest(str(workspace.resolve()))
+    digest_dir = tmp_path / "cache" / workspace_digest(workspace)
     old = [
         digest_dir / "sessions" / "sess-own" / "session.json",
         digest_dir / "bgp" / "sessions" / "sess-own" / "overlay.json",

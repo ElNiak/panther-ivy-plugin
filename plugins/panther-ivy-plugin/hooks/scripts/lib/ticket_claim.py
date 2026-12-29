@@ -66,10 +66,7 @@ from lib.plugin_option import plugin_flag
 from lib.statusline_cache import (
     NOTHING_TO_CLEAR,
     UNCHANGED,
-    WriteOutcome,
-    clear_session_section_from_hook,
-    read_session_section_from_hook,
-    update_session_section_from_hook,
+    Statusline,
 )
 
 #: The plugin option that turns the reader on, and the environment variable paired with it.
@@ -100,7 +97,7 @@ _OFF = f"the plugin option {OPTION_KEY} is off"
 #: What a line says of ``claim`` when the option is off and nothing is cached to remove.
 OFF_CLAUSE = f"claim not read ({_OFF})"
 
-# The scan's clock, named so a test can stand in for it without touching ``time``.
+# The scan's clock when the caller gives none.
 _now = time.monotonic
 
 
@@ -648,16 +645,17 @@ def _record(
             return mine([entry for entry in _entries(found) if entry.get("source") == source])
         return mine
 
-    current = read_session_section_from_hook(session_id, SECTION)
+    statusline = Statusline(session_id)
+    current = statusline.read(SECTION)
     wanted = _with_mine(current, _mine(current), source)
     why = f" ({because})" if because else ""
     if not wanted:
         if current is None:
             return ClaimRefresh("claim unchanged (<none>)", False)
-        cleared = clear_session_section_from_hook(session_id, SECTION)
+        cleared = statusline.clear(SECTION)
         if cleared.written:
             return ClaimRefresh(
-                f"claim: <none> (was: {describe(cleared.previous)}) removed from "
+                f"claim: <none> (was: {describe(cleared.prior(SECTION))}) removed from "
                 f"{cleared.path}{cleared.rebuild_clause}{why}",
                 True,
             )
@@ -668,13 +666,13 @@ def _record(
     def _value(found: dict | None) -> dict:
         return {"tickets": _with_mine(found, _mine(found), source)}
 
-    outcome: WriteOutcome = update_session_section_from_hook(
-        session_id, SECTION, _value, skip_if=lambda found: found == _value(found)
+    outcome = statusline.write(
+        {SECTION: _value}, skip_if=lambda found: found == _value(found)
     )
     shown = describe({"tickets": wanted})
     if outcome.written:
         return ClaimRefresh(
-            f"claim: {shown} (was: {describe(outcome.previous)}) recorded to "
+            f"claim: {shown} (was: {describe(outcome.prior(SECTION))}) recorded to "
             f"{outcome.path}{outcome.rebuild_clause}{why}",
             True,
         )
@@ -735,7 +733,7 @@ def refresh_claim(
         off nothing is scanned, and this source's entries are removed if any are cached.
     """
     if not claim_enabled(environ):
-        cached = read_session_section_from_hook(session_id, SECTION)
+        cached = Statusline(session_id).read(SECTION)
         if not any(entry.get("source") == SOURCE for entry in _entries(cached)):
             return ClaimRefresh(OFF_CLAUSE, False)
         return _record(session_id, [], _OFF)

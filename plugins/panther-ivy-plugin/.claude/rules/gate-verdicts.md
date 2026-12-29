@@ -27,10 +27,10 @@ claim the rest of this file got wrong, so it states only what was checked.
 | G0b, G2, G3, G5 | `hooks/scripts/posttooluse/gates/gate_handlers.py`, inlined in each dispatch directive | `dispatch_g0b` / `_g2` / `_g3` / `_g5` |
 | G4 | `hooks/scripts/record/workflow-error.py`, inlined in the dispatch directive | end of the directive string |
 | G0 | `skills/ivy/SKILL.md` (orchestrator body; loads on `Skill()`) | the "G0 plan-gate" paragraph, routes all three verdicts (it read "line 103" until 2026-09-23; the body has grown) |
-| G1 | `skills/ivy/SKILL.md`, which fans G1 out | § "The hold", like every gate the orchestrator drains |
-| G7, G8 | `skills/triage-ops/SKILL.md` | the G7 / G8 verdict blocks |
+| G1 | `skills/ivy/SKILL.md`, which fans G1 out | § "The hold", like G0b and G2 to G5 |
+| G7, G8 | `skills/ivy/SKILL.md`, which fans both out and sends triage out again on a vote that is not SOUND | § "The gates a phase write records", its table |
 | G6 | `skills/ivy/SKILL.md` carries the batch verdict's routing including ABSTAIN, and the per-candidate KEEP/DROP/DEFER aggregation. The gate's off switch is not routing and is not in the skill: `hooks/scripts/record/turn-end.py` reads it, and writes no g6 record while it is off | steps 8 and 9 of the G6 block |
-| Every three-critic fan-out (the orchestrator's drain, G0, G6) | `hooks/scripts/record/return-shape.py` on `PostToolUse:Agent`: its `[ivy-gate]` line names the outcome and the next step (`proceed`, `the gate is held…` for G0b and G1 to G5, `halt and surface…`, `gather more evidence and re-dispatch`, `reconcile the dissenting UNSOUND…`) and reaches the model | `gate_tally.aggregate` and the `emit_hook_output` call in `_count_critic_return` (added 2026-09-23, hook-review ticket 27's R6, landed by ticket 42) |
+| Every three-critic fan-out (the orchestrator's drain, G0, G6) | `hooks/scripts/record/return-shape.py` on `PostToolUse:Agent`, and on `PostToolUse:SendMessage` when a resumed critic's late reply closes the gate again: its `[ivy-gate]` line names the outcome and the next step (`proceed`, `the gate is held…` for G0b and G1 to G5, `dispatch triage…` for G7 and G8, `halt and surface…`, `gather more evidence and re-dispatch`, `reconcile the dissenting UNSOUND…`, and `wait for <critic>…` while a resumed critic has not been seen to stop: in place of `proceed`, and to be done before any of the others) and reaches the model. A critic in the background is counted on `SubagentStop`, and the late reply of a resumed critic can close the gate again there: that line reaches the user only. The line of a launch, on `PostToolUse:Agent`, sends the orchestrator to this dispatch's `gate_verdict` in the journal, and the line of the `SendMessage` tells it what becomes of the critic's reply, in an open round and in a closed one | `gate_tally.aggregate` and the `emit_hook_output` calls in `_count_vote`, `_count_late_reply` and `_count_late_stop` (added 2026-09-23, hook-review ticket 27's R6, landed by ticket 42) |
 
 **Known residue — struck 2026-09-22 (hook-review ticket 21).** This paragraph
 said G6's *batch-level* ABSTAIN routing — re-dispatch, cap at 2 cycles, then halt
@@ -43,7 +43,9 @@ routing. **Since 2026-09-23 the `[ivy-gate]` line reaches the model** — the
 count moved from SubagentStop to `PostToolUse:Agent`, which delivers
 `additionalContext` (hook-review ticket 27's R2 and R6, landed by ticket 42) —
 so step 8 routes on that line and aggregates the three returns itself only
-when no line came with the third return.
+when no line came with the third return. A critic in the background is the
+exception: it is counted at its SubagentStop, whose line reaches the user only,
+so step 8 then reads the verdict in the journal.
 
 Keep this file in step with those when a routing rule changes. The verdict
 *semantics* also ship on every `.ivy` edit via the iron-law card in
@@ -87,9 +89,8 @@ calibrated semantics apply across all the ops skills, not just refine.
 ABSTAIN's calibrated meaning is universal; the routing target is
 workflow-specific and stays in the owning skill body:
 
-- **G0b and G1 to G5, the gates the orchestrator drains: every vote that is not SOUND holds
-  the gate.** An ABSTAIN, an UNSOUND, and two SOUND against one UNSOUND end the same way: the
-  loop reads the dissent, says what it means for the model, and asks the user accept or fix,
+- **G0b and G1 to G5: every vote that is not SOUND holds the gate.** An ABSTAIN, an UNSOUND,
+  and two SOUND against one UNSOUND end the same way: the loop reads the dissent, says what it means for the model, and asks the user accept or fix,
   with no second round of critics. Nothing is dispatched to the refiner, builder, reviewer or
   experimenter on that protocol until the answer, journalled as a `gate_verdict` with
   `vote: user`, releases the hold; `record/agent-dispatch.py` refuses such a dispatch past one.
@@ -99,25 +100,34 @@ workflow-specific and stays in the owning skill body:
   set for G5, with a caveat naming the trace dimension that could not be attributed, and never a
   report of the run as clean; the three drift options for G0b, override being an accept.
   **An UNSOUND vote of G1 to G5 also opens one GAP work ticket per cited finding, and those
-  outlast the answer**: the gate's next fan-out is refused (`record/agent-dispatch.py` denies its
-  critics) while any of them is open and not deferred. A ticket clears when it is closed `done`
-  after the repair fixed its finding, or when the user defers it; only the user defers. Same
-  runtime copy.
-- `triage-ops`: ABSTAIN on G7 (post-Phase-2, pre-fix) → re-diagnose with
-  broader log capture and re-dispatch; cap at 2 consecutive ABSTAIN cycles,
-  then escalate to the user stating plainly that the diagnosis is unverified
-  and naming what the critics could not establish. Do not present it as
+  outlast the answer**: the gate's next fan-out on the file it judged is refused
+  (`record/agent-dispatch.py` denies its critics) while any of them is open and not deferred. On
+  another file the gate runs. An open G5 ticket refuses every trace review, since each judges the
+  folder of a new run, and a ticket whose judged file is not known refuses its gate on every file.
+  A ticket clears when it is closed `done` after the repair fixed its finding, or when the user
+  defers it; only the user defers. Same runtime copy.
+- G7 and G8 join no hold: whether a server is down is not a modelling call, so the
+  orchestrator sends triage out again. ABSTAIN on G7 (the diagnosis, before the restart
+  question) → triage diagnoses again with broader log capture; cap at 2 consecutive
+  ABSTAIN cycles, then the user is asked, stating plainly that the diagnosis is
+  unverified and naming what the critics could not establish. Do not present it as
   confirmed — the next thing the user is asked is whether to approve a repair
   based on it. *(Ruled 2026-09-09. This entry previously carried the "halt; do
-  NOT present; loop back with `CITATION_FAIL`" text, which is `triage-ops`'
+  NOT present; loop back with `CITATION_FAIL`" text, which is G7's
   **UNSOUND** routing — the two files had assigned the same routing to
   different verdicts, and ABSTAIN means unverified, not refuted, so
   `CITATION_FAIL` evidence may not exist at all.)* ABSTAIN on G8
-  (post-Phase-3, pre-return) → return to caller with caveat in digest naming
-  the unverifiable post-fix indicator.
-- `meta-self-mod-ops`: ABSTAIN on either reviewer in the three-loop →
-  retry the implementer with the cited issues, then re-run the failing
-  reviewer.
+  (the repair, before it is relayed) → triage runs its recovery check three times and
+  the majority stands with no second vote; without one the result is relayed with a caveat
+  naming the unverified post-fix indicator. A repair triage itself calls failed gets no
+  G8 review: the orchestrator closes its row as a labelled skip.
+- `meta-self-mod-ops`: ABSTAIN on either audit of its three-loop →
+  the meta agent edits again for the cited issues, then runs both
+  audits again.
+- **A gate closed again is the same round.** A `gate_verdict` that carries `supersedes` counts the
+  late reply of a critic resumed with `SendMessage`; it answers the dispatch of the row it names.
+  The last row of such a chain gives the outcome, and the chain counts once: a superseding ABSTAIN
+  is no new cycle toward a cap of two.
 
 ## Cross-rule constraints
 
@@ -138,11 +148,13 @@ workflow-specific and stays in the owning skill body:
   (finding-severity system). An UNSOUND gate verdict may cite multiple
   ERROR-severity findings; an ABSTAIN is not a WARN.
 - `journaling-contract.md` §3 — `gate_verdict` is a closed-list journal
-  event type with required fields `gate`, `verdict`, `vote` and optional
-  fields `patterns`, `cycle`, `tier`, `duration_s`, `abstain_reason`.
-  The orchestrator writes one `gate_verdict` after aggregating the 3
-  critic returns; critics themselves do NOT write the journal (per
-  contract §1).
+  event type with required fields `gate`, `verdict`, `vote`; its optional
+  fields are listed in the event table of `journaling-writers.md`.
+  `record/return-shape.py` writes it on the third critic return, and one
+  more that supersedes it for each late reply it counts. The orchestrator
+  writes one itself when the hook could not, and for the user's answer to
+  a held gate; critics themselves do NOT write the journal (per contract
+  §1).
 
 ## Restatement is required, not forbidden
 
@@ -189,7 +201,7 @@ table **and** this file in the same change.
 
 | Verdict | Meaning | Routing |
 |---|---|---|
-| SOUND | Layer file conforms to verification-failures catalog ranges #200-249 + #250-299 (+ #260-289 if NSCT). | Append `gate_verdict{gate=g2, verdict=SOUND}`; proceed to next layer. |
+| SOUND | Layer file conforms to verification-failures catalog ranges #200-249 + #250-299 (+ #260-289 if NSCT). | The builder is dispatched for the next layer. |
 | UNSOUND(#NN, reason, file:line) | Catalog violation found in the layer file. | Write `[GAP: #NN <reason>]` markers at the cited file:line locations per `.claude/rules/gap-markers.md` (orchestrator only — never let a critic edit the file). Do not proceed to the next layer until each `[GAP:]` is fixed or the user defers it; only the user defers, and the marker then becomes `# DEFERRED t-<ticket id>`. |
 | ABSTAIN | Critics could not establish soundness with available evidence. | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. |
 
@@ -197,7 +209,7 @@ table **and** this file in the same change.
 
 | Verdict | Meaning | Routing |
 |---|---|---|
-| SOUND | Test spec conforms to catalog ranges #200-208 + #256-259 + #300-399; the coverage result leaves no MUST requirement of the RFC requirement manifest uncovered. | Append `gate_verdict{gate=g3, verdict=SOUND}`; proceed to `ivy_compile` / `ivy_verify`. |
+| SOUND | Test spec conforms to catalog ranges #200-208 + #256-259 + #300-399; the coverage result leaves no MUST requirement of the RFC requirement manifest uncovered. | The builder is dispatched to go on; the refiner compiles and verifies the test. |
 | UNSOUND(#NN, reason, file:line) | Test spec gap (typically: silently fails to cover a MUST requirement, or over-constrains the generator). | Write `[GAP: #NN <reason>]` markers at the cited file:line locations. Do not proceed until resolved. |
 | ABSTAIN | Insufficient evidence to bless the test spec. | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. |
 
@@ -205,16 +217,16 @@ table **and** this file in the same change.
 
 | Verdict | Meaning | Routing |
 |---|---|---|
-| SOUND | `ivy_verify` replied `**Outcome**: PASS`; no counterexamples; all invariants hold. | Append `gate_verdict{gate=g4, verdict=SOUND}`; refine workflow advances to its terminal phase. |
-| UNSOUND(#NN, reason, isolate) | `ivy_verify` replied `**Outcome**: FAIL` (counterexample present, invariant violation, or compile error). | Refine Phase 6 (Diagnose) is dispatched: read the counterexample, classify the failure pattern (#NN per `verification-failures` catalog), draft a fix candidate. |
+| SOUND | `ivy_verify` replied `**Outcome**: PASS`; no counterexamples; all invariants hold. | The orchestrator relays the pass the refiner returned. |
+| UNSOUND(#NN, reason, isolate) | `ivy_verify` replied `**Outcome**: FAIL` (counterexample present, invariant violation, or compile error). | **Held**: on a fix, the refiner is dispatched at its Phase 6 (Diagnose), with the dissent as its hypothesis: read the counterexample, classify the failure pattern (#NN per `verification-failures` catalog), draft a fix candidate. |
 | ABSTAIN | Verifier output ambiguous (timeout without counterexample, partial run). | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. The upstream `ivy_verify` result is not authoritative. |
 
 ### G5 — trace-analysis (per-IUT-run)
 
 | Verdict | Meaning | Routing |
 |---|---|---|
-| SOUND | IUT trace matches the formal model's expected behaviour; no protocol violation observed. | Append `gate_verdict{gate=g5, verdict=SOUND}`; the experiment workflow advances to its terminal phase. |
-| UNSOUND(#NN, reason, spec-file:line) | Trace deviates from the model. The cite must reference the *spec* file:line, not the artifact path — the spec is the mutable target. | Write `[GAP: #NN <reason>]` markers at the cited spec locations. The hardest G5 call is distinguishing real IUT bugs from model bugs; when attribution is genuinely ambiguous, return ABSTAIN rather than commit to an incorrect story. |
+| SOUND | The streams bear out the run's reported verdict, whichever it is. | The orchestrator relays the result the experimenter returned. |
+| UNSOUND(#NN, reason, spec-file:line) | The streams do not bear out the run's reported verdict. The cite must reference the *spec* file:line, not the artifact path — the spec is the mutable target. | **Held**: write `[GAP: #NN <reason>]` markers at the cited spec locations; on a fix, the experimenter analyses the run again. The hardest G5 call is distinguishing real IUT bugs from model bugs; when attribution is genuinely ambiguous, return ABSTAIN rather than commit to an incorrect story. |
 | ABSTAIN | Critics could not establish attribution (real IUT bug vs. model bug). | **Held**, no second round: the loop reads the dissent, says what it means for the model, and asks the user accept or fix; the answer, a `gate_verdict` with `vote: user`, releases the hold. Never report the run as clean. |
 
 ### G6 — knowledge-capture (per-session)
@@ -223,20 +235,20 @@ table **and** this file in the same change.
 |---|---|---|
 | SOUND | At least one candidate learning is novel, load-bearing, and portable enough to capture. | Per-candidate aggregation runs: ≥2 KEEP votes → append `knowledge_captured(...)` event with `confidence=high`; ≥2 DROP → no journal write; ≥2 DEFER (or 1-1-1 split) → AskUserQuestion(KEEP / DROP / SKIP) — KEEP writes with `confidence=user-confirmed`, DROP and SKIP do not write. |
 | UNSOUND | No candidate is worth capturing this session (all are either already known, not load-bearing, or too session-specific to generalize). | No `knowledge_captured` events appended; `gate_verdict{gate=g6, verdict=UNSOUND}` is the journal trail for "we considered and rejected". |
-| ABSTAIN | Critics could not vote (dispatch failed or all returned ABSTAIN). | Re-dispatch ×3; cap at 2 cycles → halt with `gate_verdict{gate=g6, verdict=ABSTAIN, abstain_reason="dispatch_failure"}`; that batch is not offered again, and the next turn end's fresh candidates form the next batch. UX-cost note: G6 dispatches inline on cold-start-eligible session-resume turns (~90s wall-clock). To stop new g6 records, turn the `enable_knowledge_capture` plugin option off, or set `IVY_DISPATCH_G6` to an off spelling (`0`, `false`, `no`, `off`). |
+| ABSTAIN | Critics could not vote (dispatch failed or all returned ABSTAIN). | Re-dispatch ×3; cap at 2 cycles → halt with `gate_verdict{gate=g6, verdict=ABSTAIN, abstain_reason="dispatch_failure", dispatch_event_id=<the g6 record's event_id>}`; that batch is not offered again, and the next turn end's fresh candidates form the next batch. UX-cost note: G6 dispatches inline on cold-start-eligible session-resume turns (~90s wall-clock). To stop new g6 records, turn the `enable_knowledge_capture` plugin option off, or set `IVY_DISPATCH_G6` to an off spelling (`0`, `false`, `no`, `off`). |
 
-### G7 — triage diagnose (per-MCP/LSP-failure)
+### G7 — triage diagnose (per-diagnosis)
 
 | Verdict | Meaning | Routing |
 |---|---|---|
-| SOUND | Triage completed the 9-step runbook; root cause identified; repair successful. | Append `gate_verdict{gate=g7, verdict=SOUND}`; triage returns to its dispatcher when the repair is done, and names the caller in `next_dispatch_hint` when the loop dispatched it. |
-| UNSOUND(#NN, reason, runbook-step) | A runbook step failed without successful repair (e.g., MCP server cannot be revived; PID file remains stale). | Surface failure to user with the runbook step that failed. User decides: retry runbook, escalate, or abandon. |
-| ABSTAIN | Diagnosis ambiguous (multiple plausible root causes; insufficient evidence to commit). | Re-diagnose with broader log capture; cap at 2 cycles → escalate to the user, labelling the diagnosis unverified and naming what could not be established. Never present it as confirmed: the user's next decision is whether to approve a repair based on it. Delivered by `skills/triage-ops/SKILL.md`, not by this file. |
+| SOUND | The diagnosis matches the actual state of the component. | The orchestrator asks the user triage's restart question. |
+| UNSOUND(#NN, reason, evidence) | The evidence refutes the diagnosis. | The question is not asked: triage is dispatched to diagnose again from the evidence the critics cite. |
+| ABSTAIN | Diagnosis ambiguous (multiple plausible root causes; insufficient evidence to commit). | Triage is dispatched to diagnose again with broader log capture; cap at 2 cycles → the question is asked, labelling the diagnosis unverified and naming what could not be established. Never present it as confirmed: the user's next decision is whether to approve a repair based on it. Delivered by `skills/ivy/SKILL.md`, not by this file. |
 
 ### G8 — triage repair-verify (per-repair-result)
 
 | Verdict | Meaning | Routing |
 |---|---|---|
-| SOUND | Repair verified by re-running the failing tool; result matches expected pass shape. | Append `gate_verdict{gate=g8, verdict=SOUND}`; triage workflow terminates and returns to its dispatcher, naming the caller in `next_dispatch_hint` when the loop dispatched it. |
-| UNSOUND | Repair verification failed (re-run still produces the original failure or a new failure). | Return to G7 diagnose with the new evidence. |
-| ABSTAIN | Verification result inconclusive (intermittent failure, environmental flake). | Run verification 3× and aggregate; majority result wins. If still ABSTAIN, return with caveat and let user decide. |
+| SOUND | The post-fix indicators show that the repair took effect. | The orchestrator relays the result, and dispatches the calling workflow's specialist again when triage names one in `next_dispatch_hint`. |
+| UNSOUND | The indicators refute the repair (the original failure, or a new one). | Triage is dispatched to its Reflection Gate with the new evidence. |
+| ABSTAIN | Verification result inconclusive (intermittent failure, environmental flake). | Triage runs its recovery check 3×; the majority wins with no second vote. Without one, the result is relayed with a caveat and the user decides. |

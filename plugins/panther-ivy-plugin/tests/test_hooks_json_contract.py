@@ -40,10 +40,16 @@ from pathlib import Path
 
 import pytest
 
+from tests._shared_helpers import (
+    iter_hook_entries as _iter_hook_entries,
+    load_hooks_json as _load_hooks_json,
+    registered_events_by_script as _registered_events_by_script,
+    script_path_from_command as _script_path_from_command,
+)
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-HOOKS_JSON = PLUGIN_ROOT / "hooks" / "hooks.json"
 HOOKS_SCRIPTS = PLUGIN_ROOT / "hooks" / "scripts"
 
 # `run_hook_main` takes the event name as its first positional argument, exactly
@@ -53,17 +59,14 @@ HOOKS_SCRIPTS = PLUGIN_ROOT / "hooks" / "scripts"
 _EMIT_FUNCS = {"emit_hook_output", "emit_noop", "emit_dedup", "run_hook_main"}
 
 
-def _load_hooks_json() -> dict:
-    return json.loads(HOOKS_JSON.read_text(encoding="utf-8"))
-
-
 def _load_valid_event_names() -> frozenset[str]:
     """Import the real ``VALID_EVENT_NAMES`` set, not a re-typed copy.
 
-    A hand-typed duplicate of this set (as ``tests/test_manifests.py``'s
-    ``TestHooksJson.VALID_EVENT_NAMES`` already is) drifts silently from
-    the real registry -- this is exactly the "two readers of one input"
-    failure mode. Import the module instead.
+    A hand-typed duplicate of this set would drift silently from the real
+    registry -- this is exactly the "two readers of one input" failure mode.
+    Import the module instead. ``tests/test_manifests.py``'s
+    ``TestHooksJson.REGISTERED_EVENTS`` is no copy of this set: it pins the
+    events ``hooks.json`` registers.
     """
     spec = importlib.util.spec_from_file_location(
         "lib.hook_utils.io", HOOKS_SCRIPTS / "lib" / "hook_utils" / "io.py"
@@ -72,39 +75,6 @@ def _load_valid_event_names() -> frozenset[str]:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod.VALID_EVENT_NAMES
-
-
-def _iter_hook_entries(config: dict, event_name: str):
-    """Yield every ``(matcher, command)`` pair registered under one event."""
-    for entry in config["hooks"].get(event_name, []):
-        matcher = entry.get("matcher", "")
-        for hook in entry.get("hooks", []):
-            yield matcher, hook.get("command", "")
-
-
-def _script_path_from_command(command: str) -> str | None:
-    """Extract the ``hooks/scripts/...`` relative path from a command string.
-
-    Mirrors ``tests/test_manifests.py::TestHooksJson``'s
-    ``test_script_paths_reference_existing_files`` extraction technique so
-    both tests read the same shape the same way.
-    """
-    if "${CLAUDE_PLUGIN_ROOT}/" not in command:
-        return None
-    return command.split("${CLAUDE_PLUGIN_ROOT}/", 1)[1].split()[0]
-
-
-def _registered_events_by_script(config: dict) -> dict[str, set[str]]:
-    """Map each ``hooks/scripts/...`` relative path to its registered events."""
-    registered: dict[str, set[str]] = {}
-    for event_name, entries in config["hooks"].items():
-        for entry in entries:
-            for hook in entry.get("hooks", []):
-                rel = _script_path_from_command(hook.get("command", ""))
-                if rel is None:
-                    continue
-                registered.setdefault(rel, set()).add(event_name)
-    return registered
 
 
 class TestEveryEventNameIsValid:
@@ -240,7 +210,7 @@ class TestIvyToolMatchersAreAnchored:
         entries = [
             (matcher, command)
             for matcher, command in _iter_hook_entries(config, "PostToolUse")
-            if "run-gate.py --id g5" in command
+            if 'run-gate.py" --id g5' in command
         ]
         assert len(entries) == 1, f"expected one g5 entry, got {entries}"
         matcher, _ = entries[0]
@@ -273,7 +243,17 @@ class TestMatcherAlternativesAreRuntimeMatchable:
     # way the runtime reports them. A bare token outside this set that is
     # not a full MCP name is unmatchable and fails loudly here.
     _BUILTIN_TOOL_NAMES = frozenset(
-        {"Bash", "Write", "Edit", "Agent", "Skill", "AskUserQuestion", "NotebookEdit"}
+        {
+            "Bash",
+            "Write",
+            "Edit",
+            "Agent",
+            "Skill",
+            "AskUserQuestion",
+            "NotebookEdit",
+            "SendMessage",
+            "SubagentHandback",
+        }
     )
     _FULL_MCP_NAME_RE = re.compile(r"^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_]+$")
 

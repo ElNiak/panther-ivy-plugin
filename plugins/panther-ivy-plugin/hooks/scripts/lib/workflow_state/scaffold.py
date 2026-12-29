@@ -15,6 +15,7 @@ from lib.workflow_state.context import (
     _BUILD_STATE_FILE,
     _state_dir,
 )
+from lib.workflow_state.schema import UNREADABLE_YAML
 
 
 class ScaffoldStateParseError(Exception):
@@ -44,23 +45,23 @@ def get_scaffold_state(protocol_dir: str) -> dict | None:
         dict if the file parses successfully.
 
     Raises:
-        ScaffoldStateParseError: the file exists but YAML parse fails, or the
-            parse yields a non-dict root. Includes the underlying parse
-            error's message and the file path for caller diagnostics.
+        ScaffoldStateParseError: the file exists but YAML parse fails, the
+            file cannot be reached or read, or the parse yields a non-dict
+            root. Includes the underlying error's message and the file path
+            for caller diagnostics.
     """
     path = _state_dir(protocol_dir) / _BUILD_STATE_FILE
-    if not path.exists():
-        return None
     try:
-        with open(path) as f:
-            parsed = yaml.safe_load(f)
-    except OSError as exc:
-        raise ScaffoldStateParseError(
-            f"could not read build-state.yaml at {path}: {exc}"
-        ) from exc
+        parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
     except yaml.YAMLError as exc:
         raise ScaffoldStateParseError(
             f"YAML parse error in {path}: {exc}"
+        ) from exc
+    except UNREADABLE_YAML as exc:
+        raise ScaffoldStateParseError(
+            f"could not read build-state.yaml at {path}: {type(exc).__name__}: {exc}"
         ) from exc
     if not isinstance(parsed, dict):
         raise ScaffoldStateParseError(

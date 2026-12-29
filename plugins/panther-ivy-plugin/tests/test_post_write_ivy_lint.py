@@ -8,13 +8,12 @@ Verifies:
 
 from __future__ import annotations
 
-import json
 import os
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+
+from tests._hook_run import run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -35,10 +34,11 @@ def _run_hook(
     session_id: str = "test-ivy-lint-42",
     agent: dict[str, str] | None = None,
 ) -> dict:
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    env["IVY_SESSION_ID"] = session_id
-    env["TMPDIR"] = str(tmp_path)
+    env = {
+        "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
+        "IVY_SESSION_ID": session_id,
+        "TMPDIR": str(tmp_path),
+    }
 
     # The payload names the session too, as the runtime's always does: an id
     # from the environment alone is ambient, and the outcome record then writes
@@ -49,17 +49,7 @@ def _run_hook(
         "tool_input": {"file_path": file_path},
         **(agent or {}),
     }
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=10,
-        env=env,
-        cwd=str(tmp_path),
-    )
-    assert proc.returncode == 0, f"Hook exited {proc.returncode}: {proc.stderr}"
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+    return run_hook_script(SCRIPT, payload, env=env, cwd=tmp_path, timeout=10)
 
 
 def _flag_path(tmp_path: Path, session_id: str = "test-ivy-lint-42") -> Path:

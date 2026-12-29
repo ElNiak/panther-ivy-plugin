@@ -4,7 +4,7 @@ Statusline Repair map, ticket 19, landing ticket 10's rulings for the readiness
 writer (W4):
 
 - **Q5/Q9** -- the ``lsp`` Session section is written to this session's file,
-  ``statusline-session.json`` in its Session folder, never the workspace-wide
+  ``statusline-session.json`` in its Session folder, never the shared
   ``default`` partition.
 - **Q3** -- the six-denial escape allows the call but records ``indexing``: the
   hook let the call through because it stopped waiting, not because the LSP
@@ -28,13 +28,15 @@ from pathlib import Path
 
 import pytest
 
+from tests._statusline_files import group_file, session_file
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = PLUGIN_ROOT / "hooks" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import lib.statusline_cache as sc  # noqa: E402
+from lib.side_state import INDEXING_DENY, side_state  # noqa: E402
 
 INDEXING_READY = SCRIPTS / "mcp" / "indexing-ready.py"
 SID = "ready-own-session"
@@ -57,7 +59,7 @@ def starting_server(server_evidence_seeds) -> None:
     server_evidence_seeds.log(SID, os.getpid(), "INFO indexing...\n", mode="lsp")
 
 
-def _run(
+def _run_in_process(
     monkeypatch: pytest.MonkeyPatch,
     capsys,
     denials: int = 0,
@@ -65,13 +67,28 @@ def _run(
     offline: bool = False,
     pid_state: str | None = None,
 ) -> dict:
+    """Run the hook's ``main`` for this session, and return the envelope it printed.
+
+    Args:
+        denials: Which denial in a row this call is if the hook counts one; 0 leaves
+            the count as it is.
+        offline: Whether the workspace has an offline index, graded fresh.
+        pid_state: What every process id reads as; the real reading if omitted.
+    """
     spec = importlib.util.spec_from_file_location("t19_indexing_ready", INDEXING_READY)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    monkeypatch.setattr(mod, "read_stdin", lambda: {"session_id": SID})
-    monkeypatch.setattr(mod, "_signal_offline_index", lambda _hook_input: offline)
-    monkeypatch.setattr(mod, "_increment_deny", lambda hook_input=None: denials)
+    payload = {"session_id": SID}
+    monkeypatch.setattr(mod, "read_stdin", lambda: payload)
+    if offline:
+        bgp = Path(os.environ["IVY_WORKSPACE_ROOT"]) / "protocol-testing" / "bgp"
+        (bgp / ".ivy-index").mkdir(parents=True, exist_ok=True)
+        fresh = mod.freshness.Freshness(mod.freshness.FRESH)
+        monkeypatch.setattr(mod.freshness, "index_freshness", lambda _home: fresh)
+    if denials:
+        counted = side_state(payload).update(INDEXING_DENY, lambda _count: denials - 1)
+        assert counted.applied
     if pid_state is not None:
         monkeypatch.setattr(
             importlib.import_module("lib.hook_utils.session"), "pid_state", lambda pid: pid_state
@@ -82,13 +99,13 @@ def _run(
 
 
 def _lsp(ws: Path) -> dict:
-    return json.loads(sc.session_path_for(str(ws), SID).read_text())["lsp"]
+    return json.loads(session_file(ws, SID).read_text())["lsp"]
 
 
 def test_the_escape_after_six_denials_records_indexing_not_ready(
     ws, starting_server, monkeypatch, capsys
 ):
-    out = _run(monkeypatch, capsys, denials=7)
+    out = _run_in_process(monkeypatch, capsys, denials=7)
 
     assert "permissionDecision" not in json.dumps(out), out
     assert "[ivy-indexing] allowing after 7 denials" in out["systemMessage"]
@@ -98,11 +115,11 @@ def test_the_escape_after_six_denials_records_indexing_not_ready(
 def test_a_counted_deny_records_indexing_in_this_sessions_file(
     ws, starting_server, monkeypatch, capsys
 ):
-    out = _run(monkeypatch, capsys, denials=3)
+    out = _run_in_process(monkeypatch, capsys, denials=3)
 
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert _lsp(ws)["status"] == "indexing"
-    assert not sc.cache_path_for(str(ws), "default").exists()
+    assert not group_file(ws).exists()
 
 
 # --- Ticket 21: the ``lsp`` write follows this session's LSP log --------------
@@ -132,7 +149,7 @@ def test_an_offline_index_mid_scan_allows_and_records_the_scans_progress(
 ):
     server_evidence_seeds.log(SID, os.getpid(), _PROGRESS, mode="lsp")
 
-    out = _run(monkeypatch, capsys, offline=True, pid_state="alive")
+    out = _run_in_process(monkeypatch, capsys, offline=True, pid_state="alive")
 
     assert "[ivy-ready] offline index present" in out["systemMessage"], out
     assert "permissionDecision" not in json.dumps(out)
@@ -146,7 +163,7 @@ def test_an_offline_index_with_no_lsp_log_of_this_session_records_not_started(
     this session means Claude Code has not launched it yet -- no ``.ivy`` file touched -- so the
     bar says ``not started``. It said ``unknown`` (``lsp:?``) while that LSP's log was refused.
     """
-    out = _run(monkeypatch, capsys, offline=True, pid_state="alive")
+    out = _run_in_process(monkeypatch, capsys, offline=True, pid_state="alive")
 
     assert "[ivy-ready] offline index present" in out["systemMessage"], out
     assert _section(ws) == {"status": "not started"}
@@ -163,7 +180,7 @@ def test_a_resumed_launch_records_not_started_over_the_previous_launchs_log(
     server_evidence_seeds.log(SID, 999999, "x INFO: Indexed 646 of 646 files\n", mode="lsp")
     claude_launch.record(SID, time.time() + 120)
 
-    out = _run(monkeypatch, capsys, offline=True, pid_state="dead")
+    out = _run_in_process(monkeypatch, capsys, offline=True, pid_state="dead")
 
     assert "[ivy-ready] offline index present" in out["systemMessage"], out
     assert _section(ws) == {"status": "not started"}
@@ -184,7 +201,7 @@ def test_mcp_starting_with_no_lsp_log_records_not_started(
         SID, os.getpid(), "Starting ivy-lsp MCP server (workspace: x)\n"
     )
 
-    out = _run(monkeypatch, capsys, pid_state="alive")
+    out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
     assert "[ivy-ready] MCP up, LSP log stale — allowing" in out["systemMessage"], out
     assert _section(ws) == {"status": "not started"}
@@ -200,7 +217,7 @@ def test_an_uncertain_status_records_what_the_lsp_log_says(
     os.utime(mcp_log, (past, past))
     server_evidence_seeds.log(SID, os.getpid(), _PROGRESS, mode="lsp")
 
-    out = _run(monkeypatch, capsys, pid_state="alive")
+    out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
     assert "[ivy-ready] MCP server status uncertain" in out["systemMessage"], out
     assert _section(ws) == _COUNTS
@@ -215,7 +232,7 @@ def test_the_deny_and_the_escape_carry_the_scans_progress(
     )
     server_evidence_seeds.log(SID, os.getpid(), _PROGRESS, mode="lsp")
 
-    _run(monkeypatch, capsys, denials, pid_state="alive")
+    _run_in_process(monkeypatch, capsys, denials, pid_state="alive")
 
     assert _section(ws) == _COUNTS
 
@@ -228,11 +245,11 @@ def test_the_indexed_line_replaces_the_progress_with_a_bare_ready(
         SID, os.getpid(), "Starting ivy-lsp MCP server (workspace: x)\n"
     )
     log = server_evidence_seeds.log(SID, os.getpid(), _PROGRESS, mode="lsp")
-    _run(monkeypatch, capsys, 3, pid_state="alive")
+    _run_in_process(monkeypatch, capsys, 3, pid_state="alive")
     assert _section(ws) == _COUNTS
 
     log.write_text(log.read_text() + "x INFO: Indexed 646 of 646 files, 10086 symbols\n")
-    out = _run(monkeypatch, capsys, pid_state="alive")
+    out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
     assert "[ivy-ready] LSP Phase 1 indexing finished" in out["systemMessage"], out
     assert _section(ws) == {"status": "ready"}
@@ -255,7 +272,7 @@ _INDEXED = "x INFO: Indexed 646 of 646 files, 10086 symbols\n"
 
 
 def _model(ws: Path) -> dict | None:
-    model = json.loads(sc.session_path_for(str(ws), SID).read_text()).get("model")
+    model = json.loads(session_file(ws, SID).read_text()).get("model")
     if model is not None:
         model.pop("last_checked_at", None)
     return model
@@ -275,7 +292,7 @@ def test_an_allow_that_needed_no_mcp_log_records_the_model(
     server_evidence_seeds.log(SID, os.getpid(), _LATE_MCP)
     server_evidence_seeds.log(SID, os.getpid(), lsp_log, mode="lsp")
 
-    out = _run(monkeypatch, capsys, offline=offline, pid_state="alive")
+    out = _run_in_process(monkeypatch, capsys, offline=offline, pid_state="alive")
 
     assert line in out["systemMessage"], out
     assert "permissionDecision" not in json.dumps(out)
@@ -290,7 +307,7 @@ def test_a_warm_model_allows_and_records_ready(ws, server_evidence_seeds, monkey
     )
     server_evidence_seeds.log(SID, os.getpid(), _PROGRESS, mode="lsp")
 
-    out = _run(monkeypatch, capsys, pid_state="alive")
+    out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
     assert "[ivy-ready] MCP semantic model pre-warmed" in out["systemMessage"], out
     assert _model(ws) == {"status": "ready"}
@@ -304,7 +321,7 @@ def test_the_deny_and_the_escape_record_the_model(
     server_evidence_seeds.log(SID, os.getpid(), _LATE_MCP)
     server_evidence_seeds.log(SID, os.getpid(), _PROGRESS, mode="lsp")
 
-    _run(monkeypatch, capsys, denials, pid_state="alive")
+    _run_in_process(monkeypatch, capsys, denials, pid_state="alive")
 
     assert _model(ws) == _LATE
     assert _section(ws) == _COUNTS
@@ -316,7 +333,7 @@ def test_an_uncertain_status_records_the_model_too(ws, server_evidence_seeds, mo
     os.utime(mcp_log, (past, past))
     server_evidence_seeds.log(SID, os.getpid(), _PROGRESS, mode="lsp")
 
-    out = _run(monkeypatch, capsys, pid_state="alive")
+    out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
     assert "[ivy-ready] MCP server status uncertain" in out["systemMessage"], out
     assert _model(ws) == {"status": "starting"}
@@ -325,7 +342,7 @@ def test_an_uncertain_status_records_the_model_too(ws, server_evidence_seeds, mo
 def test_no_mcp_log_records_no_model(ws, server_evidence_seeds, monkeypatch, capsys):
     server_evidence_seeds.log(SID, os.getpid(), _INDEXED, mode="lsp")
 
-    _run(monkeypatch, capsys, pid_state="alive")
+    _run_in_process(monkeypatch, capsys, pid_state="alive")
 
     assert _model(ws) is None
     assert _section(ws) == {"status": "ready"}

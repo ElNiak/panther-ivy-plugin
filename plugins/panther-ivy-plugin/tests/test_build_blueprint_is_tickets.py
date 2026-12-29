@@ -43,7 +43,6 @@ _EXAMPLE_FILES = (
     SCAFFOLD_SKILL,
     LAYER_SCAFFOLDING,
     SCAFFOLD / "references" / "blueprint-methodology-choices.md",
-    SCAFFOLD / "references" / "background-compilation.md",
     ORCHESTRATOR,
     CRITIC_PROMPTS / "g0_plan.md",
     CRITIC_PROMPTS / "g1_exploration.md",

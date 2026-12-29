@@ -1,13 +1,13 @@
 """Tests for prompt/style.py UserPromptSubmit hook."""
 
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests._hook_run import run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -23,26 +23,13 @@ if _HOOK_SCRIPTS_DIR not in sys.path:
 
 def run_hook(
     env_overrides: dict | None = None,
-    stdin_data: str = "{}",
+    payload: dict | None = None,
 ) -> dict | None:
     """Run the hook script, return parsed JSON output or None."""
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = PLUGIN_ROOT
-    if env_overrides:
-        env.update(env_overrides)
-
-    result = subprocess.run(
-        [sys.executable, SCRIPT],
-        input=stdin_data,
-        capture_output=True,
-        text=True,
-        timeout=5,
-        env=env,
-    )
-    assert result.returncode == 0, f"Hook exited {result.returncode}: {result.stderr}"
-    if result.stdout.strip():
-        return json.loads(result.stdout)
-    return None
+    env = {"CLAUDE_PLUGIN_ROOT": PLUGIN_ROOT, **(env_overrides or {})}
+    proc = run_hook_script(SCRIPT, payload, env=env, timeout=5, raw=True)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout) if proc.stdout.strip() else None
 
 
 class TestNoWorkflowActive:
@@ -61,7 +48,7 @@ class TestNoWorkflowActive:
         # record's "not written" WARN leads the line (hook-review ticket 44).
         output = run_hook(
             env_overrides={"IVY_WORKSPACE_ROOT": str(tmp_path)},
-            stdin_data=json.dumps({"session_id": "compose-style-test"}),
+            payload={"session_id": "compose-style-test"},
         )
         assert output is not None, "the hook must not be silent"
         assert "additionalContext" not in output.get("hookSpecificOutput", {})
@@ -123,10 +110,9 @@ class TestWithActiveWorkflow:
         _write_workflow(tmp_path, session_id="sess-mine")
         output = run_hook(
             env_overrides={"IVY_WORKSPACE_ROOT": str(tmp_path)},
-            stdin_data=json.dumps({"session_id": "sess-mine"}),
+            payload={"session_id": "sess-mine"},
         )
-        if output is None:
-            pytest.skip("No styles dir in plugin root yet")
+        assert output is not None, "the hook must not be silent"
         ctx = output["hookSpecificOutput"]["additionalContext"]
         assert "Refine -- Workflow Overlay" in ctx
         # No dispatch yet in this arc: the body applies, no section is marked.
@@ -143,7 +129,7 @@ class TestWithActiveWorkflow:
                         ts="2026-09-23T09:20:00+00:00")
         output = run_hook(
             env_overrides={"IVY_WORKSPACE_ROOT": str(tmp_path)},
-            stdin_data=json.dumps({"session_id": "sess-mine"}),
+            payload={"session_id": "sess-mine"},
         )
         ctx = output["hookSpecificOutput"]["additionalContext"]
         assert "### When ivy-builder-agent returns [ACTIVE SPECIALIST]" in ctx
@@ -155,7 +141,7 @@ class TestWithActiveWorkflow:
         _write_dispatch(state_dir, "ivy-builder-agent", "sess-peer")
         output = run_hook(
             env_overrides={"IVY_WORKSPACE_ROOT": str(tmp_path)},
-            stdin_data=json.dumps({"session_id": "sess-mine"}),
+            payload={"session_id": "sess-mine"},
         )
         ctx = output["hookSpecificOutput"]["additionalContext"]
         assert "[ACTIVE SPECIALIST]" not in ctx
@@ -169,7 +155,7 @@ class TestWithActiveWorkflow:
                         ts="2026-09-23T10:00:00+00:00")
         output = run_hook(
             env_overrides={"IVY_WORKSPACE_ROOT": str(tmp_path)},
-            stdin_data=json.dumps({"session_id": "sess-mine"}),
+            payload={"session_id": "sess-mine"},
         )
         ctx = output["hookSpecificOutput"]["additionalContext"]
         assert "[ACTIVE SPECIALIST]" not in ctx
@@ -182,7 +168,7 @@ class TestForeignWorkflowIsNotStyled:
         _write_workflow(tmp_path, session_id="sess-peer", workflow="build")
         output = run_hook(
             env_overrides={"IVY_WORKSPACE_ROOT": str(tmp_path)},
-            stdin_data=json.dumps({"session_id": "sess-mine"}),
+            payload={"session_id": "sess-mine"},
         )
         assert output is not None, "the hook should report the suppression, not vanish"
         ctx = output.get("hookSpecificOutput", {}).get("additionalContext")
@@ -197,7 +183,7 @@ class TestForeignWorkflowIsNotStyled:
         _write_workflow(tmp_path, session_id=None, workflow="build")
         output = run_hook(
             env_overrides={"IVY_WORKSPACE_ROOT": str(tmp_path)},
-            stdin_data=json.dumps({"session_id": "sess-mine"}),
+            payload={"session_id": "sess-mine"},
         )
         assert output is not None
         ctx = output.get("hookSpecificOutput", {}).get("additionalContext")
@@ -303,7 +289,7 @@ class TestReturnShapeReadback:
         _seed_violation(state_dir, session_id="sess-mine")
         output = run_hook(
             env_overrides={"IVY_WORKSPACE_ROOT": str(tmp_path)},
-            stdin_data=json.dumps({"session_id": "sess-mine"}),
+            payload={"session_id": "sess-mine"},
         )
         assert output is not None
         ctx = output["hookSpecificOutput"]["additionalContext"]
@@ -316,12 +302,8 @@ class TestReturnShapeReadback:
         state_dir = _write_workflow(tmp_path, session_id="sess-mine")
         _seed_violation(state_dir, session_id="sess-mine")
         env = {"IVY_WORKSPACE_ROOT": str(tmp_path)}
-        first = run_hook(
-            env_overrides=env, stdin_data=json.dumps({"session_id": "sess-mine"})
-        )
-        second = run_hook(
-            env_overrides=env, stdin_data=json.dumps({"session_id": "sess-mine"})
-        )
+        first = run_hook(env_overrides=env, payload={"session_id": "sess-mine"})
+        second = run_hook(env_overrides=env, payload={"session_id": "sess-mine"})
         assert "[ivy-return]" in first["hookSpecificOutput"]["additionalContext"]
         assert "[ivy-return]" not in second["hookSpecificOutput"].get(
             "additionalContext", ""
@@ -336,16 +318,14 @@ class TestReturnShapeReadback:
         state_dir = _write_workflow(tmp_path, session_id="sess-mine")
         _seed_violation(state_dir, event_id="ev-1", session_id="sess-mine")
         env = {"IVY_WORKSPACE_ROOT": str(tmp_path)}
-        run_hook(env_overrides=env, stdin_data=json.dumps({"session_id": "sess-mine"}))
+        run_hook(env_overrides=env, payload={"session_id": "sess-mine"})
         _seed_violation(
             state_dir,
             event_id="ev-2",
             agent="ivy-builder-agent",
             session_id="sess-mine",
         )
-        output = run_hook(
-            env_overrides=env, stdin_data=json.dumps({"session_id": "sess-mine"})
-        )
+        output = run_hook(env_overrides=env, payload={"session_id": "sess-mine"})
         ctx = output["hookSpecificOutput"]["additionalContext"]
         assert "ivy-builder-agent" in ctx
         assert "ev-2" in ctx
@@ -355,7 +335,7 @@ class TestReturnShapeReadback:
         _write_workflow(tmp_path, session_id="sess-mine")
         output = run_hook(
             env_overrides={"IVY_WORKSPACE_ROOT": str(tmp_path)},
-            stdin_data=json.dumps({"session_id": "sess-mine"}),
+            payload={"session_id": "sess-mine"},
         )
         assert output is not None
         ctx = output["hookSpecificOutput"].get("additionalContext", "")
@@ -381,16 +361,12 @@ class TestReturnShapeReadback:
             session_id=session_id,
         )
         env = {"IVY_WORKSPACE_ROOT": str(tmp_path)}
-        first = run_hook(
-            env_overrides=env, stdin_data=json.dumps({"session_id": session_id})
-        )
+        first = run_hook(env_overrides=env, payload={"session_id": session_id})
         assert "ev-dedup" in json.dumps(first)
         assert side_state({"session_id": session_id}).read(RETURN_SHAPE_REPORTED) == {
             "ids": ["ev-dedup"]
         }
-        second = run_hook(
-            env_overrides=env, stdin_data=json.dumps({"session_id": session_id})
-        )
+        second = run_hook(env_overrides=env, payload={"session_id": session_id})
         assert "ev-dedup" not in json.dumps(second)
 
 
@@ -408,7 +384,7 @@ class TestOnlyThisSessionsViolationsAreSurfaced:
         _seed_violation(state_dir, session_id="peer-00000000")
         output = run_hook(
             env_overrides={"IVY_WORKSPACE_ROOT": str(tmp_path)},
-            stdin_data=json.dumps({"session_id": "sess-mine"}),
+            payload={"session_id": "sess-mine"},
         )
         ctx = output["hookSpecificOutput"].get("additionalContext", "")
         assert "[ivy-return]" not in ctx, (
@@ -421,7 +397,7 @@ class TestOnlyThisSessionsViolationsAreSurfaced:
         _seed_violation(state_dir, session_id=None)
         output = run_hook(
             env_overrides={"IVY_WORKSPACE_ROOT": str(tmp_path)},
-            stdin_data=json.dumps({"session_id": "sess-mine"}),
+            payload={"session_id": "sess-mine"},
         )
         ctx = output["hookSpecificOutput"].get("additionalContext", "")
         assert "[ivy-return]" not in ctx
@@ -437,7 +413,7 @@ class TestOnlyThisSessionsViolationsAreSurfaced:
         _seed_violation(state_dir, session_id=None, payload_stamp="sess-mine")
         output = run_hook(
             env_overrides={"IVY_WORKSPACE_ROOT": str(tmp_path)},
-            stdin_data=json.dumps({"session_id": "sess-mine"}),
+            payload={"session_id": "sess-mine"},
         )
         ctx = output["hookSpecificOutput"].get("additionalContext", "")
         assert "[ivy-return]" not in ctx

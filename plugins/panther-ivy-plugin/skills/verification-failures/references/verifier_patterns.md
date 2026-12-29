@@ -604,8 +604,8 @@ Gates load only their range slice plus the active methodology overlay. The activ
 
 <catalog_entry>
 ### #500: Verdict taken from summary without reading trace
-- **Trigger:** A G5 conclusion cites `analysis/ivy_tester_results.json` alone without opening `logs/ivy_tester/ivy_tester.log`.
-- **What to check:** The critic's output references specific trace events by timestamp or line number; a verdict that does not is premature.
+- **Trigger:** A G5 conclusion cites `analysis/ivy_tester_results.json` alone without opening `logs/ivy_tester/ivy_tester.log`, or the reported verdict does not fit the trace: the trace never exercises the behaviour under test, or it shows a violation or a crash that the verdict misses.
+- **What to check:** The critic's output references specific trace events by timestamp or line number; a verdict that does not is premature. The trace holds the events the test is about; a run without them did not test the IUT.
 - **Source:** Plugin convention (G5 read-order).
 - **Methodology tag:** `Plugin-Memory`
 

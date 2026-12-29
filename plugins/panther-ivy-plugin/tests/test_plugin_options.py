@@ -30,7 +30,8 @@ sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 from lib import plugin_option  # noqa: E402
 
 from tests import _parity  # noqa: E402
-from tests.test_performance_profile import LAUNCHERS, _launch  # noqa: E402
+from tests._launchers import uv_naming  # noqa: E402
+from tests._shared_helpers import LAUNCHERS, launch as _launch  # noqa: E402
 
 WORKSPACE_COMMON =PLUGIN_ROOT / "scripts" / "workspace-common.sh"
 
@@ -568,7 +569,7 @@ def _launch_through_a_recording_uvx(tmp_path: Path, extra_env: dict[str, str]) -
     for sub in ("logs", "home", "obs"):
         (tmp_path / sub).mkdir()
     env = {
-        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "PATH": f"{bin_dir}:/usr/bin:/bin:{uv_naming(tmp_path / 'uv')}",
         "HOME": str(tmp_path / "home"),
         "IVY_WORKSPACE_ROOT": str(workspace),
         "IVY_LSP_DEV_ROOT": str(source),

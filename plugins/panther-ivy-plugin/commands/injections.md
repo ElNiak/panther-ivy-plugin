@@ -19,13 +19,13 @@ the person supervising it.
 Run the renderer and show the user its output verbatim:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/render-injections.py"
+"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/render-injections.py"
 ```
 
 With `$1` given, pass it through as the session id:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/render-injections.py" --session "$1"
+"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/render-injections.py" --session "$1"
 ```
 
 With `--agent <value>` among the arguments, add `--agent "<value>"` to either

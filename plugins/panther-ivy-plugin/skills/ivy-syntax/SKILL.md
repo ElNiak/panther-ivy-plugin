@@ -20,7 +20,7 @@ This skill covers *language-level* decisions for `.ivy` files: before/after moni
 
 ## Canonical Syntax
 
-The canonical Ivy 1.7 syntax reference (types, relations, functions, individuals, actions, invariants, object system, module system, isolates, include directives, before/after monitors, state machines, shim bridges, RFC tags, weight attributes, RFC-to-Ivy mapping, test-spec template, generator patterns) lives in the project auto-memory as `~/.claude/projects/<project>/memory/reference_ivy_patterns.md`. The rule stub at the canonical-rules path still auto-loads for `**/*.ivy` paths and nudges Claude to `Read` the memory file.
+The canonical Ivy 1.7 syntax reference (types, relations, functions, individuals, actions, invariants, object system, module system, isolates, include directives, before/after monitors, state machines, shim bridges, RFC tags, weight attributes, RFC-to-Ivy mapping, test-spec template, generator patterns) lives in `references/ivy-1.7-patterns-reference.md`. `Read` it before you write a construct that you have not used yet.
 
 Every Ivy file begins with `#lang ivy1.7` as its first line.
 
@@ -44,7 +44,7 @@ Prefer to copy a working neighbor's shape over synthesizing a fresh declaration.
 | Z3 generation mechanics, solver scope rules, generator pitfalls | `references/generator-mechanics.md` |
 | C++ serializer / deserializer patterns (signatures, callbacks, state-machine design) | `references/serializer-patterns.md` |
 | Common pitfalls, best practices, syntax traps | `references/pitfalls.md` |
-| Concrete protocol-modeling examples (client/server roles, FSMs, packet hierarchies) | `~/.claude/projects/<project>/memory/reference_ivy_patterns.md` |
+| Concrete protocol-modeling examples (client/server roles, FSMs, packet hierarchies) | `references/ivy-1.7-patterns-reference.md` |
 
 For the full error-to-fix lookup table with code examples, load the `verification-failures` skill.
 

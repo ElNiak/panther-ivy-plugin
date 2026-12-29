@@ -23,15 +23,16 @@ import json
 
 import pytest
 
-from tests._reply import reply_text
-from tests.test_gate_hooks import (
+from tests import _parity
+from tests._reply import lost_reply_text, refused_call_text, reply_text
+from tests._shared_helpers import (
     IVY_VERIFY,
     RECORD_WORKFLOW_ERROR,
-    _make_workspace,
-    _read_journal,
-    _run,
+    make_workspace as _make_workspace,
+    read_journal as _read_journal,
+    run_gate_hook as _run,
+    run_verdict_line_hook as run_hook,
 )
-from tests.test_render_tool_result import run_hook
 
 pytestmark = pytest.mark.unit
 
@@ -366,3 +367,150 @@ def test_a_server_produced_error_status_is_still_ungated(tmp_path):
     """A status the server derived routes correctly: ERROR evaluated nothing."""
     _, events = _g4_run(str(tmp_path), _verify_response("ERROR", "tool_error"))
     assert not _dispatched_g4(events)
+
+
+# ----- G4 routing: a reply lost in flight -----
+#
+# A delegated `ivy_verify` whose reply is lost while the engine lives reads
+# INCOMPLETE `still_computing`; once the engine has ended it reads `aborted`.
+# When its `recoverable` is true, the engine's own message says that retrying
+# the same call within the window returns its result. Narrowing `isolate`
+# changes the call, so it would start a second long run while the first may
+# still be running on the engine: the guidance says to retry unchanged instead,
+# and to look the call up when that reply is lost too. A lost reply that cannot
+# recover (a tool that does not, or a retention of 0) stops the caller, as any
+# reason does that no other call can help. The refine procedure gives the same steps.
+
+_RETRY_UNCHANGED = (
+    "The reply was lost, but the engine may still be running the call. "
+    "Make the same call again, within the window when the reply names one; a narrower "
+    "`isolate` starts a second run. If that reply is lost too, make the call one "
+    'last time only when `ivy_status(mode="progress")` shows it in flight or '
+    "`done`; else stop."
+)
+_LARGER_OR_NARROWER = (
+    "Re-run `ivy_verify` with a larger `timeout` or a narrower `isolate`; the same "
+    "call can run out again."
+)
+_STOP = (
+    "The run gave no verdict. Stop and report the detail; call again only when the "
+    "user wants another run."
+)
+_ONCE_MORE = (
+    "The call gave no verdict. When it is the first such call, make it once more, "
+    "unchanged; when it is the second, stop and report the detail."
+)
+#: Follows `_ONCE_MORE` for `aborted` alone: the second call is a whole new run.
+_LOST_AFTER_AN_ENDED_ENGINE = (
+    "Only when the Ivy engine had ended and the second reply reads "
+    "`**Recoverable**: true`, make the call one last time when "
+    '`ivy_status(mode="progress")` shows it in flight or `done`.'
+)
+_INCOMPLETE_TEXTS = {_RETRY_UNCHANGED, _LARGER_OR_NARROWER, _STOP, _ONCE_MORE}
+
+
+def _engine_timeout_reply() -> str:
+    """A call the engine timed out, its message the engine's own."""
+    recovery = _parity.import_engine("ivy_lsp.mcp.tools.recovery")
+    return _transport_error(recovery.timeout_message(TimeoutError(), 900.0))
+
+
+def test_a_lost_verify_that_recovers_is_told_to_retry_the_same_call(tmp_path):
+    """``recoverable`` true: retry unchanged, never narrow; still no gate."""
+    out, events = _g4_run(
+        str(tmp_path), lost_reply_text("ivy_verify", recoverable=True)
+    )
+    ctx = _context(out)
+    assert {text for text in _INCOMPLETE_TEXTS if text in ctx} == {_RETRY_UNCHANGED}
+    assert "NO_FIX_WITHOUT_VERIFY" in ctx
+    assert not _dispatched_g4(events)
+
+
+def test_a_lost_verify_that_cannot_recover_stops_the_caller(tmp_path):
+    """``recoverable`` false (no recovery, or a retention of 0): no second run."""
+    out, _ = _g4_run(str(tmp_path), lost_reply_text("ivy_verify", recoverable=False))
+    ctx = _context(out)
+    assert {text for text in _INCOMPLETE_TEXTS if text in ctx} == {_STOP}
+
+
+def test_a_verify_whose_engine_ended_is_made_once_more(tmp_path):
+    """No run is left to come back to, so the look at the progress table is no help."""
+    recovery = _parity.import_engine("ivy_lsp.mcp.tools.recovery")
+    message = recovery.ended_message("ivy_verify", 30.0)
+    outcome = {"status": "INCOMPLETE", "reason": "aborted", "detail": message}
+    reply = reply_text({"success": False, "message": message, "outcome": outcome})
+    out, events = _g4_run(str(tmp_path), reply)
+    ctx = _context(out)
+    assert message in ctx
+    assert {text for text in _INCOMPLETE_TEXTS if text in ctx} == {_ONCE_MORE}
+    assert f"{_ONCE_MORE} {_LOST_AFTER_AN_ENDED_ENGINE}" in ctx
+    assert not _dispatched_g4(events)
+
+
+def test_a_timed_out_verify_is_told_to_change_the_call(tmp_path):
+    """A timeout is INCOMPLETE ``timeout``, never a lost reply."""
+    out, _ = _g4_run(str(tmp_path), _engine_timeout_reply())
+    ctx = _context(out)
+    assert {text for text in _INCOMPLETE_TEXTS if text in ctx} == {_LARGER_OR_NARROWER}
+
+
+@pytest.mark.parametrize(
+    ("reason", "text"),
+    [("aborted", _ONCE_MORE), ("queue_timeout", _ONCE_MORE), ("cancelled", _STOP)],
+)
+def test_any_other_unfinished_verify_is_told_what_its_reason_allows(
+    tmp_path, reason, text
+):
+    out, events = _g4_run(str(tmp_path), _verify_response("INCOMPLETE", reason))
+    ctx = _context(out)
+    assert {known for known in _INCOMPLETE_TEXTS if known in ctx} == {text}
+    assert (_LOST_AFTER_AN_ENDED_ENGINE in ctx) is (reason == "aborted")
+    assert not _dispatched_g4(events)
+
+
+# ----- a refused call: the caller corrects it, and no tool is broken -----
+
+
+@pytest.mark.parametrize(
+    ("reason", "message"),
+    [
+        ("invalid_argument", "Invalid 'isolate' 'nope': Ivy finds no isolate of that name."),
+        ("file_not_found", "File not found: protocol-testing/bgp/gone.ivy"),
+    ],
+)
+def test_a_refused_verify_is_told_to_correct_the_call(tmp_path, reason, message):
+    """The value or the path is wrong, so the text sends nobody to fix the tool."""
+    out, events = _g4_run(str(tmp_path), refused_call_text("ivy_verify", reason, message))
+    ctx = _context(out)
+    assert message in ctx
+    assert "Correct the value or the path the detail names" in ctx
+    assert "once the cause is repaired" not in ctx
+    assert "NO_FIX_WITHOUT_VERIFY" in ctx
+    assert not _dispatched_g4(events)
+
+
+def test_a_misspelt_action_is_told_to_correct_the_call(tmp_path):
+    """Ivy refuses the name when the check runs; the caller can write it right."""
+    out, _ = _g4_run(str(tmp_path), _verify_response("ERROR", "unknown_action"))
+    ctx = _context(out)
+    assert "Correct the value or the path the detail names" in ctx
+    assert "once the cause is repaired" not in ctx
+
+
+@pytest.mark.parametrize("reason", ["internal_error", "ivy_crashed"])
+def test_a_broken_tool_stops_the_caller(tmp_path, reason):
+    out, _ = _g4_run(str(tmp_path), _verify_response("ERROR", reason))
+    ctx = _context(out)
+    assert "Stop and report the detail; re-run `ivy_verify` once the cause is repaired" in ctx
+    assert "Correct the value or the path" not in ctx
+
+
+def test_the_refused_reasons_are_error_reasons_of_the_contract(
+    hook_scripts_dir, monkeypatch
+):
+    monkeypatch.syspath_prepend(str(hook_scripts_dir))
+    from lib.hook_utils.rendered_result import REFUSED_CALL_REASONS
+    from lib.outcome_contract import ERROR, REASONS_BY_STATUS
+
+    assert REFUSED_CALL_REASONS == {"invalid_argument", "file_not_found", "unknown_action"}
+    assert REFUSED_CALL_REASONS <= REASONS_BY_STATUS[ERROR]

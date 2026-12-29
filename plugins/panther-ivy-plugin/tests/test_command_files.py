@@ -155,3 +155,30 @@ def test_the_count_the_readme_states_is_the_number_of_command_files() -> None:
         if stated is not None and stated != actual:
             wrong.append(f"'{word} slash commands', and the folder holds {actual}")
     assert not wrong, "commands/README.md states " + "; ".join(wrong)
+
+
+#: Protocol names a list of groups would hold. A workspace keeps its own groups in its
+#: ``.ivyworkspace`` file, so this is a sample of names, never the list of them.
+_GROUP_NAMES = {
+    "quic", "apt", "apt_quic", "minip", "bgp", "coap", "new_prot", "mqtt", "ble"
+}
+_LIST_THE_GROUPS = 'ivy_workspace(action="list")'
+
+
+def test_no_group_is_named_where_set_workspace_describes_its_target() -> None:
+    """The groups are the workspace's own data, so a list written here goes stale."""
+    frontmatter, _ = _split(COMMANDS / "set-workspace.md")
+    (target,) = [
+        argument["description"]
+        for argument in frontmatter["arguments"]
+        if argument["name"] == "target"
+    ]
+    readme = (COMMANDS / "README.md").read_text(encoding="utf-8")
+    (row,) = [
+        line
+        for line in readme.splitlines()
+        if line.startswith("| `/set-workspace` |") and "`target`" in line
+    ]
+    for text in (target, row):
+        assert not _GROUP_NAMES & set(re.findall(r"\w+", text)), text
+        assert _LIST_THE_GROUPS in text, text

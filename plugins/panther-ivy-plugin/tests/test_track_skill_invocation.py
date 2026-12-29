@@ -22,10 +22,11 @@ import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+
+from tests._hook_run import plugin_python, run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -583,26 +584,19 @@ class TestTypedName:
                 "---\nname: ivy-syntax\ncontext: fork\n---\n"
             )
         session_id = "skill-typed-name"
-        env = {k: v for k, v in os.environ.items() if k != "IVY_SESSION_ID"}
-        env.update(
-            {
+        out = run_hook_script(
+            script,
+            _typed_payload(command_name, session_id),
+            argv=["--event", "UserPromptExpansion"],
+            env={
                 "CLAUDE_PLUGIN_ROOT": str(plugin_root),
                 "IVY_OBSERVABILITY_DIR": str(tmp_path / "obs"),
                 "IVY_SESSION_ACTIVITY_LOG": "1",
                 "TMPDIR": str(tmp_path),
-            }
+            },
+            unset=["IVY_SESSION_ID"],
+            cwd=tmp_path,
         )
-        proc = subprocess.run(
-            [sys.executable, str(script), "--event", "UserPromptExpansion"],
-            input=json.dumps(_typed_payload(command_name, session_id)),
-            capture_output=True,
-            text=True,
-            timeout=20,
-            cwd=str(tmp_path),
-            env=env,
-        )
-        assert proc.returncode == 0, proc.stderr
-        out = json.loads(proc.stdout) if proc.stdout.strip() else {}
         folder = tmp_path / "obs" / "sessions" / session_id
         out["_signals"] = folder / "signals.log"
         out["_flag"] = folder / "session-activity"
@@ -689,7 +683,7 @@ class TestTypedNameRegistration:
             }
         )
         subprocess.run(
-            [sys.executable, str(SCRIPT), *argv],
+            [plugin_python(), str(SCRIPT), *argv],
             input=json.dumps(_typed_payload("superpowers:brainstorming", session_id)),
             capture_output=True,
             text=True,

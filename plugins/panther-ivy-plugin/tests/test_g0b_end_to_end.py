@@ -16,15 +16,14 @@ the two pieces, so only an end-to-end invocation closes it.
 from __future__ import annotations
 
 import json
-import os
 import re
-import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from tests._hook_run import run_hook_script
 from tests._selection import write_selection
 import yaml
 
@@ -102,15 +101,20 @@ def _seed_journal_with_plan_approved(tmp_path: Path, *, owned: bool = True) -> P
     return protocol_dir
 
 
+def _hook_env(tmp_path: Path) -> dict[str, str]:
+    """What both hooks get over the test's own environment."""
+    return {
+        "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
+        "IVY_WORKSPACE_ROOT": str(tmp_path),
+        "TMPDIR": str(tmp_path),
+        # Pin session identity and where session-scoped state lives, so the 03-A
+        # ownership watermark is written and read at the same deterministic path.
+        "IVY_SESSION_ID": _SESSION_ID,
+        "IVY_OBSERVABILITY_DIR": str(tmp_path / "obs"),
+    }
+
+
 def _run_g0b(tmp_path: Path, artifact: Path | None = None) -> dict:
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-    env["TMPDIR"] = str(tmp_path)
-    # Pin session identity and where session-scoped state lives, so the 03-A
-    # ownership watermark is written and read at the same deterministic path.
-    env["IVY_SESSION_ID"] = _SESSION_ID
-    env["IVY_OBSERVABILITY_DIR"] = str(tmp_path / "obs")
     payload = {
         "session_id": _SESSION_ID,
         "tool_name": "Write",
@@ -121,14 +125,12 @@ def _run_g0b(tmp_path: Path, artifact: Path | None = None) -> dict:
         },
         "tool_response": {"output": "ok"},
     }
-    proc = subprocess.run(
-        [sys.executable, RUN_GATE, "--id", "g0b"],
-        input=json.dumps(payload), capture_output=True, text=True,
-        timeout=30, env=env, cwd=tmp_path,
+    out = run_hook_script(
+        RUN_GATE, payload, argv=["--id", "g0b"],
+        env=_hook_env(tmp_path), cwd=tmp_path, timeout=30,
     )
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip(), "run-gate emitted nothing at all"
-    return json.loads(proc.stdout)
+    assert out, "run-gate emitted nothing at all"
+    return out
 
 
 def test_g0b_dispatches_on_an_unpaired_plan_approved(tmp_path):
@@ -307,20 +309,10 @@ def _watermark_path(tmp_path: Path) -> Path:
     return tmp_path / "obs" / "sessions" / _SESSION_ID / "plan-approved-watermark.json"
 
 
-def _run_watermark_hook(tmp_path: Path, payload: dict) -> subprocess.CompletedProcess:
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-    env["TMPDIR"] = str(tmp_path)
-    env["IVY_SESSION_ID"] = _SESSION_ID
-    env["IVY_OBSERVABILITY_DIR"] = str(tmp_path / "obs")
-    proc = subprocess.run(
-        [sys.executable, WATERMARK_HOOK],
-        input=json.dumps(payload), capture_output=True, text=True,
-        timeout=30, env=env, cwd=tmp_path,
+def _run_watermark_hook(tmp_path: Path, payload: dict) -> None:
+    run_hook_script(
+        WATERMARK_HOOK, payload, env=_hook_env(tmp_path), cwd=tmp_path, timeout=30
     )
-    assert proc.returncode == 0, proc.stderr
-    return proc
 
 
 def _plan_approved_payload(tmp_path: Path) -> dict:

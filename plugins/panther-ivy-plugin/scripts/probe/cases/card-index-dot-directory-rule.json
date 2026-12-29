@@ -12,7 +12,7 @@
     "scratch_files": {
       ".ivyworkspace": "{\"workspace_groups\": {\"minip\": [\"minip\"]}}\n",
       "protocol-testing/minip/a.ivy": "#lang ivy1.7\n",
-      "protocol-testing/minip/.ivy-index/manifest.json": "{\"version\": 18, \"protocol\": \"minip\", \"files\": {\"a.ivy\": {\"mtime\": 0.0, \"sha256\": \"b29d65be9ba76e3c78d28e0bb15a5bd867474643f74f66e8f861d7858d42d5ff\"}}}\n",
+      "protocol-testing/minip/.ivy-index/manifest.json": "{\"version\": 37, \"protocol\": \"minip\", \"files\": {\"a.ivy\": {\"mtime\": 0.0, \"sha256\": \"b29d65be9ba76e3c78d28e0bb15a5bd867474643f74f66e8f861d7858d42d5ff\"}}}\n",
       "protocol-testing/minip/.hidden/x.ivy": "#lang ivy1.7\n",
       "protocol-testing/minip/__pycache__/y.ivy": "#lang ivy1.7\n"
     }

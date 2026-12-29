@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import importlib
 import json
-import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -32,6 +31,8 @@ from pathlib import Path
 import pytest
 
 from tests._active_workflow import seed_active_workflow
+from tests._hook_run import run_hook_script
+from tests._module_table import drop_modules
 
 pytestmark = pytest.mark.unit
 
@@ -58,18 +59,13 @@ def envelopes(stdout: str) -> list[dict]:
 def _run(
     script: Path, payload: dict, tmp_path: Path, *args: str
 ) -> subprocess.CompletedProcess:
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = str(_PLUGIN_ROOT)
-    env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-    env["TMPDIR"] = str(tmp_path)
-    return subprocess.run(
-        [sys.executable, str(script), *args],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        env=env,
-        cwd=tmp_path,
+    env = {
+        "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_ROOT),
+        "IVY_WORKSPACE_ROOT": str(tmp_path),
+        "TMPDIR": str(tmp_path),
+    }
+    return run_hook_script(
+        script, payload, argv=args, env=env, cwd=tmp_path, timeout=30, raw=True
     )
 
 
@@ -87,10 +83,12 @@ class TestReturnShape:
             protocol_dir = tmp_path / "protocol-testing"
             protocol_dir.mkdir(exist_ok=True)
             seed_active_workflow(str(protocol_dir), "refine", "compile")
-            # Opening a gate IS the empty-list update on GATE_TALLY -- the same
-            # call `record/agent-dispatch.py` makes on a critic dispatch.
+            # Opening a gate IS an update on GATE_TALLY -- the same call
+            # `record/agent-dispatch.py` makes on a critic dispatch.
+            calls = ("toolu_1", "toolu_2", "toolu_3")
+            opened = {"entries": [], "dispatched": dict.fromkeys(calls)}
             side_state_mod.side_state({"session_id": "s-env"}).update(
-                side_state_mod.GATE_TALLY, lambda v: [] if v is None else v, key="g0"
+                side_state_mod.GATE_TALLY, lambda _: opened, key="g0"
             )
 
             # The tally runs on PostToolUse:Agent since ticket 27's R2; the
@@ -111,20 +109,15 @@ class TestReturnShape:
                     ],
                 },
             }
-            _run(hook, payload, tmp_path, "--event", "PostToolUse")
-            _run(hook, payload, tmp_path, "--event", "PostToolUse")
-            third = _run(hook, payload, tmp_path, "--event", "PostToolUse")
+            for call in calls:
+                payload["tool_use_id"] = call
+                third = _run(hook, payload, tmp_path, "--event", "PostToolUse")
         finally:
             sys.path.remove(str(_SCRIPTS))
-            sys.modules.pop("lib.gate_tally", None)
             # The package goes with every submodule: a submodule left loaded
             # without its parent package cannot be reloaded by the next test
             # that tries.
-            for name in list(sys.modules):
-                if name == "lib.workflow_state" or name.startswith(
-                    "lib.workflow_state."
-                ):
-                    del sys.modules[name]
+            drop_modules("lib.gate_tally", "lib.workflow_state")
 
         docs = envelopes(third.stdout)
         assert (
@@ -147,11 +140,7 @@ class TestAgentDispatch:
             # The package goes with every submodule: a submodule left loaded
             # without its parent package cannot be reloaded by the next test
             # that tries.
-            for name in list(sys.modules):
-                if name == "lib.workflow_state" or name.startswith(
-                    "lib.workflow_state."
-                ):
-                    del sys.modules[name]
+            drop_modules("lib.workflow_state")
 
         proc = _run(
             _SCRIPTS / "record" / "agent-dispatch.py",

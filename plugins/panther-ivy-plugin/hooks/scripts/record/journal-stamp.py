@@ -17,10 +17,16 @@ the tool response and rewrites exactly those rows under ``journal_lock``.
 
 Why this cannot stamp a peer's row: a PostToolUse hook's ``tool_response`` is
 the response Claude Code delivered to THIS session's tool call, so every id in
-it names a row this session's call wrote. The one row a call writes on a
-peer's behalf -- ``workflow_ended {superseded}``, which ends whatever flag the
-new ``set`` displaced -- is deliberately never named by the tool, and a row
-already carrying a stamp is never overwritten.
+it names a row this session's call wrote. A recovered ``ivy_verify`` answer
+(one carrying ``recovered_from``) is no exception: it names the rows of the
+earlier run it was answered from, and the engine keeps those ids on it only
+when that run's caller had this call's session and ``protocol``, and drops
+them otherwise. So the ids still name rows this session wrote: rows the hook
+already stamped when that run's reply arrived stay as they are, and rows a
+lost reply never named are stamped now, by the session that wrote them. The
+one row a call writes on a peer's behalf -- ``workflow_ended {superseded}``,
+which ends whatever flag the new ``set`` displaced -- is deliberately never
+named by the tool, and a row already carrying a stamp is never overwritten.
 
 Same design as ``record/workflow-session.py``, which stamps the active-workflow
 FILE on ``set``: a hook fires every time, whereas a caller-side ``session_id``
@@ -136,6 +142,7 @@ def stamp_rows(journal: Path, event_ids: list[str], session_id: str) -> list[str
         JournalUnreadableError: The journal exists but cannot be parsed. Left
             in place -- the next append quarantines it; this hook writes
             nothing it cannot read.
+        OSError: The journal or the lock beside it cannot be written; the rows stay null.
     """
     wanted = set(event_ids)
     stamped: list[str] = []
@@ -318,6 +325,13 @@ def main() -> int:
         except JournalUnreadableError as exc:
             stamped = []
             quiet.append(f"journal unreadable, nothing stamped: {exc}")
+        except OSError as exc:
+            # The rows are in the journal and stay null, "not mine" to every reader.
+            stamped = []
+            push_warning(
+                f"[ivy-stamp] rows not stamped in {journal}: {type(exc).__name__}: {exc}"
+            )
+            clauses.append(f"row(s) {', '.join(event_ids)} not stamped")
         else:
             if not stamped:
                 quiet.append(f"no null row among {', '.join(event_ids)} to stamp in {journal}")

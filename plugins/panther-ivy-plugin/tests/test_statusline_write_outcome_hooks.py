@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -28,13 +29,16 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from tests._hook_run import run_hook_script
+from tests._shared_helpers import hook_line as _body
+from tests._statusline_files import current_test_file, door, group_file, session_file
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = PLUGIN_ROOT / "hooks" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import lib.statusline_cache as sc  # noqa: E402
 from lib.side_state import INDEXING_DENY, side_state  # noqa: E402
 
 HEALTH = SCRIPTS / "mcp" / "health.py"
@@ -43,6 +47,7 @@ INDEXING_READY = SCRIPTS / "mcp" / "indexing-ready.py"
 DETECT = SCRIPTS / "workspace" / "detect.py"
 SYNC = SCRIPTS / "statusline" / "sync.py"
 ANNOTATION = SCRIPTS / "render" / "workflow-aware-annotation.py"
+RENDERER = PLUGIN_ROOT / "scripts" / "statusline" / "main.sh"
 
 UNPARSEABLE = "not json"
 # Another version's object: rebuilt, and its two sections counted as lost.
@@ -93,12 +98,12 @@ def unwritable_lock() -> Callable[[Path], None]:
 
 
 def _default_file(ws: Path) -> Path:
-    return sc.cache_path_for(str(ws), "default")
+    return group_file(ws)
 
 
 def _session_file(ws: Path, session: str) -> Path:
     """The session's own file, in its Session folder, where ``mcp`` and ``lsp`` live."""
-    return sc.session_path_for(str(ws), session)
+    return session_file(ws, session)
 
 
 def _seed(path: Path, body: str) -> None:
@@ -106,39 +111,9 @@ def _seed(path: Path, body: str) -> None:
     path.write_text(body)
 
 
-def _body(message: str) -> str:
-    """The hook's own line, without what ``emit_hook_output`` wraps around it.
-
-    A drained warning leads as ``WARN: <cause> | `` (an in-process run, or a
-    payload naming no session, draws the ledger's), and a line whose envelope
-    also carries model context ends `` -> model <size>``. Neither is the hook's
-    wording, which is what these cases pin.
-
-    The write-result check's warning is never stripped (Statusline Repair ticket
-    39, plan-time ruling P2): it says the hook dropped a write result, so a case
-    whose line carries it fails here, whatever it compares.
-    """
-    if message.startswith("WARN:") and " | " in message:
-        block, message = message.split(" | ", 1)
-        assert sc.UNREAD_WRITE_MARK not in block, block
-    return re.sub(r" -> model .*$", "", message)
-
-
 def _run(script: Path, payload: dict, env: dict[str, str], cwd: Path) -> dict:
-    full = os.environ.copy()
-    full["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    full.update(env)
-    proc = subprocess.run(
-        [sys.executable, str(script)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=str(cwd),
-        env=full,
-    )
-    assert proc.returncode == 0, proc.stderr
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+    env = {"CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT), **env}
+    return run_hook_script(script, payload, env=env, cwd=cwd, timeout=60)
 
 
 # ---------------------------------------------------------------------------
@@ -468,9 +443,8 @@ class TestDetect:
 
         assert "replaced unreadable cache" not in msg, msg
         assert "not recorded" not in msg, msg
-        cache = json.loads(_default_file(ws).read_text())
-        assert cache["workspace"]["root"] == str(ws)
-        assert "mcp" not in cache
+        # The shared cache is the per-protocol writers' alone.
+        assert not _default_file(ws).exists()
         # The session's file holds its selection alone: no server section.
         session = json.loads(_session_file(ws, "detect-ok").read_text())
         assert "mcp" not in session
@@ -489,14 +463,14 @@ class TestDetect:
         mcp = json.loads(_session_file(ws, "detect-launching").read_text())["mcp"]
         assert mcp["status"] == "starting"
         assert mcp["provisional"] is True
-        assert "mcp" not in json.loads(_default_file(ws).read_text())
+        assert not _default_file(ws).exists()
 
     def test_a_provisional_seed_never_replaces_a_final_verdict(
         self, tmp_path, ws, server_evidence_seeds
     ):
         """A SessionStart that re-fires (``compact``) after the final verdict keeps it."""
         server_evidence_seeds.pid("detect-final", 4242)
-        sc.update_session_section(str(ws), "detect-final", "mcp", {"status": "up"})
+        door(ws, "detect-final").write({"mcp": {"status": "up"}})
 
         self._run(tmp_path, ws, "detect-final")
 
@@ -505,12 +479,92 @@ class TestDetect:
         assert "provisional" not in mcp
 
     def test_a_rebuild_is_named(self, tmp_path, ws):
-        path = _default_file(ws)
+        path = _session_file(ws, "detect-v2")
         _seed(path, OTHER_VERSION)
 
         msg = self._run(tmp_path, ws, "detect-v2")
 
         assert f"; replaced unreadable cache at {path}, 2 section(s) lost" in msg, msg
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the renderer needs jq")
+class TestTheBarAfterSessionStart:
+    """The bars that show SessionStart writes only the session's own file.
+
+    Each runs two SessionStart hooks, ``detect.py`` and then ``sync.py``, then the
+    renderer, with no workspace selected and no workflow active.
+    """
+
+    INITIALIZING = "🐍 [ivy: initializing]"
+
+    def _start(self, tmp_path: Path, ws: Path, session: str | None) -> None:
+        payload = {"hook_event_name": "SessionStart", "source": "startup"}
+        if session is not None:
+            payload["session_id"] = session
+        for hook in (DETECT, SYNC):
+            _run(hook, payload, self._env(ws), tmp_path)
+
+    def _env(self, ws: Path) -> dict[str, str]:
+        return {
+            "IVY_WORKSPACE_ROOT": str(ws),
+            "IVY_STARTING_WORKSPACE": "",
+            "CLAUDE_ENV_FILE": "",
+        }
+
+    def _bar(self, ws: Path, session: str | None) -> str:
+        stdin: dict = {"workspace": {"current_dir": str(ws)}}
+        if session is not None:
+            stdin["session_id"] = session
+        env = {
+            **os.environ,
+            **self._env(ws),
+            "NO_COLOR": "1",
+            "PANTHER_IVY_STATUSLINE_MODE": "ivy-only",
+        }
+        proc = subprocess.run(
+            ["bash", str(RENDERER)],
+            input=json.dumps(stdin),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=str(ws),
+            env=env,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout).strip()
+
+    def test_an_ordinary_session_has_a_bar_at_once(self, tmp_path, ws):
+        self._start(tmp_path, ws, "bar-plain")
+
+        assert self._bar(ws, "bar-plain") == (
+            "wf:— · S:lain · lsp:? · mcp:? · model:?"
+        )
+
+    def test_a_session_with_no_id_reads_initializing(self, tmp_path, ws):
+        self._start(tmp_path, ws, None)
+
+        assert self._bar(ws, None) == self.INITIALIZING
+
+    def test_a_session_whose_file_cannot_be_written_reads_initializing(
+        self, tmp_path, ws, unwritable_lock
+    ):
+        unwritable_lock(_session_file(ws, "bar-denied"))
+
+        self._start(tmp_path, ws, "bar-denied")
+
+        assert self._bar(ws, "bar-denied") == self.INITIALIZING
+
+    def test_a_damaged_default_file_keeps_its_token_until_the_next_write(
+        self, tmp_path, ws
+    ):
+        _seed(_default_file(ws), UNPARSEABLE)
+
+        self._start(tmp_path, ws, "bar-damaged")
+
+        assert _default_file(ws).read_text() == UNPARSEABLE
+        assert "[ivy: cache error]" in self._bar(ws, "bar-damaged")
+        door(ws).write({"workflow": {"name": "build", "phase": "init"}})
+        assert "wf:build:init" in self._bar(ws, "bar-damaged")
 
 
 # ---------------------------------------------------------------------------
@@ -642,7 +696,7 @@ class TestSync:
 
 
 # ---------------------------------------------------------------------------
-# render/workflow-aware-annotation.py -- the per-session write and the shared fallback.
+# render/workflow-aware-annotation.py -- the per-session write, its one home.
 # ---------------------------------------------------------------------------
 
 
@@ -663,7 +717,7 @@ class TestAnnotation:
         return _body(_run(ANNOTATION, payload, env, tmp_path).get("systemMessage", ""))
 
     def _current_test(self, ws: Path) -> Path:
-        return sc.current_test_path_for(str(ws), self.SESSION)
+        return current_test_file(ws, self.SESSION)
 
     def test_the_per_session_write_names_the_file_the_library_wrote(self, tmp_path, ws):
         msg = self._run(tmp_path, ws, self.SESSION)
@@ -694,22 +748,16 @@ class TestAnnotation:
             f"replaced unreadable cache at {current_test}, its contents lost"
         ), msg
 
-    def test_a_failed_shared_fallback_is_not_claimed(self, tmp_path, ws, read_only):
-        read_only(_default_file(ws).parent)
-
-        msg = self._run(tmp_path, ws, None)
-
-        assert msg.startswith(
-            "[ivy-state] test_file model.ivy not recorded (write failed: PermissionError)"
-        ), msg
-
-    def test_a_shared_fallback_rebuild_is_named(self, tmp_path, ws):
+    def test_a_payload_naming_no_session_writes_no_cache_file(self, tmp_path, ws):
         path = _default_file(ws)
-        _seed(path, json.dumps({"workflow": {"name": "refine"}}))
+        body = json.dumps({"workflow": {"name": "refine"}})
+        _seed(path, body)
 
         msg = self._run(tmp_path, ws, None)
 
-        assert msg.startswith(
-            f"[ivy-state] recorded test_file model.ivy to {path}; "
-            f"replaced unreadable cache at {path}, 1 section(s) lost"
-        ), msg
+        assert msg == (
+            "[ivy-state] test_file model.ivy not recorded "
+            "(the hook input names no session)"
+        )
+        assert path.read_text() == body
+        assert not self._current_test(ws).exists()

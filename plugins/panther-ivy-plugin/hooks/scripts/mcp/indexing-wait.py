@@ -62,10 +62,11 @@ that never comes still blocks the whole budget, as it did before 35, but records
 **A new launch starts with no Session section** (Statusline Repair ticket 48, 36's rulings R4 and
 R5). A ``--resume`` is a new **Launch** of the same session, and
 it inherits the previous launch's ``statusline-session.json`` in its Session folder. At its first look,
-after the Workspace-root gate and before the grace, the hook removes every Session section without
-the provisional marker (``clear_previous_launch_sections``), keyed on the root its final write keys
-on; every line after that names what went (``; cleared the previous launch's mcp+lsp from
-<path>``), and a fresh start's line is unchanged. Until 48 a grace that recorded nothing left 29's
+after the Workspace-root gate and before the grace, the hook applies each section's launch rule
+(``Statusline.start_launch``), which removes every server section without the provisional marker,
+in the file its final write names; every line after that names what went
+(``; cleared the previous launch's mcp+lsp from <path>``), and a fresh start's line is unchanged.
+Until 48 a grace that recorded nothing left 29's
 stuck ``lsp`` ``merge 462/646`` and, since 35, a previous ``mcp: up`` on the bar. The previous
 launch's LSP log is no log of this launch either (plan-time rulings P2 and P3,
 ``server_evidence.lsp_log_path``): one born before this Claude Code process started is skipped, so a
@@ -84,7 +85,7 @@ the previous launch left it.
 
 Replaces ``wait-for-indexing.sh``. The bash predecessor sourced
 ``statusline_update_helper.sh``; the Python rewrite calls
-``statusline_cache.update_sections_from_hook`` directly, once, for both sections.
+``Statusline.write`` directly, once, for every section it read.
 
 The harness kills this hook with SIGTERM if it exceeds its hooks.json timeout, and nothing the hook
 writes after that reaches anyone (measured 2026-09-09). The bash predecessor's ``trap`` handler and
@@ -121,9 +122,8 @@ from lib.freshness import count_ivy_files  # noqa: E402
 from lib.side_state import INDEXING_DENY, MCP_HEALTH, side_state  # noqa: E402
 from lib.statusline_cache import (  # noqa: E402
     NOTHING_TO_CLEAR,
+    Statusline,
     WriteOutcome,
-    clear_previous_launch_sections as _statusline_clear_previous_launch,
-    update_session_sections_from_hook as _statusline_update_sections,
     workspace_root_for,
 )
 
@@ -265,21 +265,17 @@ def _wait_budget(environ: Mapping[str, str]) -> WaitBudget:
     return WaitBudget(seconds, source, warnings)
 
 
-def _this_sessions_workspace_root() -> Path | None:
-    """The root this session's final write is handed, or ``None`` when that write cannot land.
+def _has_workspace_root() -> bool:
+    """Whether this session has a **Workspace root**, without which its final write cannot land.
 
-    The launcher's root (``launcher_workspace_root()``), which the statusline library files the
-    session file under, in the session's Session folder; ``None`` when it has no **Workspace
-    root** (``workspace_root_for``), because the library writes nothing then. So the gate it
-    serves holds exactly when that write could land: a bare ``.ivyworkspace`` with no
-    ``protocol-testing/`` within ten levels is no root here either (ticket 27, plan-time ruling
-    P1). The root is returned as the launcher found it, not normalised, so the reset and the final
-    write name the same folder from a start deep enough to keep a protocol directory's root.
+    Asked by the two functions a ``Statusline`` finds its root by: the launcher's root
+    (``launcher_workspace_root()``), and the Workspace root at or above it
+    (``workspace_root_for``). So the gate it serves holds exactly when that write could land: a
+    bare ``.ivyworkspace`` with no ``protocol-testing/`` within ten levels is no root here either
+    (ticket 27, plan-time ruling P1).
     """
     root = launcher_workspace_root()
-    if root is None or workspace_root_for(root) is None:
-        return None
-    return root
+    return root is not None and workspace_root_for(root) is not None
 
 
 def _this_launch_pids(
@@ -741,7 +737,7 @@ def _reset_clause(outcome: WriteOutcome) -> str:
     library's outcome").
 
     Args:
-        outcome: :func:`clear_previous_launch_sections`'s result.
+        outcome: :meth:`Statusline.start_launch`'s result.
 
     Returns:
         ``"; cleared the previous launch's <sections> from <path>"`` (plus the rebuild clause),
@@ -854,8 +850,7 @@ def main() -> None:
     # Without one the final write below could not land (18's "no root, no write"), and the launcher
     # still starts a server in such a session, falling back to the cwd -- so a grace there would find
     # it and block the session's start for a readiness nobody can record. No grace, no sleep, no write.
-    workspace_root = _this_sessions_workspace_root()
-    if workspace_root is None:
+    if not _has_workspace_root():
         emit_hook_output(
             "SessionStart",
             system_message=(
@@ -875,13 +870,11 @@ def main() -> None:
     # session file. During SessionStart only `workspace/detect.py` (a provisional `mcp`) and this
     # hook write that file, and `health.py` / `indexing-ready.py` run on ivy-tools calls, which
     # cannot happen yet -- so every value without the provisional marker is the previous launch's,
-    # and this is the race-free point to remove it. It keys the file on the root the final write
-    # keys on, and is source-agnostic: a fresh start has nothing to remove. Every line below names
+    # and this is the race-free point to remove it. One handle serves it and the final write, and
+    # it is source-agnostic: a fresh start has nothing to remove. Every line below names
     # what went (R5), and then what the launch reset above removed.
-    reset_note = (
-        _reset_clause(_statusline_clear_previous_launch(str(workspace_root), session_id))
-        + launch_note
-    )
+    statusline = Statusline(session_id)
+    reset_note = _reset_clause(statusline.start_launch()) + launch_note
 
     # The budget, read here because this is where the wait begins: the branches above wait for
     # nothing. A value not used as written leads the user's line at every start while it holds, and
@@ -1014,7 +1007,7 @@ def main() -> None:
     if model_now["status"] != "unknown":
         sections["model"] = model_now
     written = list(sections)
-    outcome = _statusline_update_sections(session_id, sections)
+    outcome = statusline.write(sections)
 
     # The T1 clause every line below carries. Composed once, here, because the
     # write-discipline lint follows string assignments to the emit site; and

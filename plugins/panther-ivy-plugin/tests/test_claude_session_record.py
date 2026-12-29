@@ -31,7 +31,7 @@ from lib.hook_utils import session as s  # noqa: E402
 
 PID = 4242
 STARTED = "Mon Oct  5 10:12:49 2026"
-SID = "6d648aa8-9780-4f8a-9f5d-e793fcf7c6bc"
+SID = "0123abcd-4567-489a-bcde-f0123456789a"
 
 
 @pytest.fixture

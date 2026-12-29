@@ -32,8 +32,7 @@ then `judge`; `score` is `judge` alone.
 
 ## What it checks, and where the evidence comes from
 
-Three channels, measured distinct on Claude Code 2.1.267
-(`.scratch/hook-tool-contract/research/01-delivery-by-event.md`):
+Three channels, measured distinct on Claude Code 2.1.267:
 
 | Channel | Witness | Cited as |
 |---|---|---|
@@ -201,10 +200,9 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   wants none made; no shipped case sets `{scratch}/run` together with a `run/.keep` seed any more.
 - **Every case gets `PANTHER_IVY_STATUSLINE_CACHE_ROOT={scratch}/statusline-cache`, live cwd
   included, unless it sets the variable itself.** The hooks write the workspace's shared statusline
-  sections there -- SessionStart's `workspace` section, the selected group's `workflow` section,
-  the `test_file` fallback -- so a live-cwd probe that inherited the variable wrote into the live
-  cache, the one every live session's bar reads. The harness makes no directory for it: the cache
-  writers create theirs on first write.
+  section there, the selected group's `workflow`, so a live-cwd probe that inherited the variable
+  wrote into the live cache, the one every live session's bar reads. The harness makes no
+  directory for it: the cache writers create theirs on first write.
 - **A scratch cwd hides the live root only if the environment does not name it, so the harness
   sets `IVY_WORKSPACE_ROOT` to `{scratch}` for every case whose cwd resolves into scratch.** A probe
   inherits the launching shell's environment, and the Bash tool of a plugin session carries the
@@ -307,16 +305,17 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   one with `arm`: `{obs}/sessions/{sid}/ivy-lsp-<ts>-{live_pid}.log`, owned by the live sleeper and
   free of the borrowed marker (`mcp-indexing-ready-indexing-deny`, 43's plan-time ruling P1).
   `KILL:lsp` is unaffected: it matches the PID file, never the log.
-- **A probe's real MCP server is model-warm by its first call unless the case turns model
-  pre-warm off** (Statusline Repair ticket 43). With the stage on, an unsandboxed run's SessionStart
+- **A probe's real MCP server is model-warm by its first call only when the case turns model
+  pre-warm on** (Statusline Repair ticket 43; both stages are off by default). With the stage
+  on, an unsandboxed run's SessionStart
   wait holds the session until `[INDEX-MODEL-READY]` (about 6 s on an empty scratch). In a sandboxed
   run every SessionStart hook dies `EPERM` creating its `session-env` directory, so no wait holds
   the first prompt, and the server's first log line can come after the first turn has ended.
   Until Statusline Repair 75
   the plugin's `.mcp.json` pinned `IVY_LSP_PREWARM_MODEL` to `"1"`, which a case's `env` could not
-  override; the pin is gone, so a case turns the stage off with `IVY_LSP_PREWARM_MODEL=0` in its
-  `env` or `enable_prewarm_model: false` in its `settings` `pluginConfigs`, and the server then logs
-  `[INDEX-MODEL-SKIPPED]` and never `[INDEX-MODEL-READY]`. With the stage on, `mcp/indexing-ready.py`
+  override; the pin is gone. At the default the server logs `[INDEX-MODEL-SKIPPED]` and never
+  `[INDEX-MODEL-READY]`; a case turns the stage on with `IVY_LSP_PREWARM_MODEL=1` in its `env` or
+  `enable_prewarm_model: true` in its `settings` `pluginConfigs`. With the stage on, `mcp/indexing-ready.py`
   allows every call on its model-warm signal unless the MCP log it reads is a seed: a second server of this session,
   `pids/mcp-000000000000-{sid}-{live_pid}.pid` plus a newer
   `{obs}/sessions/{sid}/ivy-mcp-2099-01-01T000000-{live_pid}.log`, which `mcp_log_path` picks by
@@ -327,7 +326,7 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   second message after a `SLEEP:` line.** `statusline/sync.py` rewrites `model` and `lsp` in
   `statusline-session.json` only at a prompt and at a turn end, from the logs as they stand then.
   Sandboxed, nothing holds the first prompt for the server, so a one-message case can end before
-  the log carries the token, and its check then fails on timing alone. `prewarm-model-option-off`
+  the log carries the token, and its check then fails on timing alone. `prewarm-model-option-on`
   and `prewarm-options-both-off` sleep 30 s before their second message: from a log's start to
   the pre-warm thread's first line, 238 saved MCP logs measured a median of 3.0 s and at most
   24.4 s. The second message narrows the race; it does not remove it.
@@ -409,8 +408,8 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   ```
 
   It counts `tool_result` blocks with `is_error: true` whose text contains `reason` and whose call —
-  paired by `tool_use_id`, never a running counter, as `evals/optimize/probe/score.py::parse_denials`
-  does — is named `tool` or ends in `__<tool>`, so the bare name matches a prefixed MCP tool. `min`
+  paired by `tool_use_id`, never a running counter — is
+  named `tool` or ends in `__<tool>`, so the bare name matches a prefixed MCP tool. `min`
   defaults to 1. It exists because a deny reaches the model as a tool result, never an injection, so
   a deny case declares `delivery: "none"` and asserts with `deny`; `is_error` is required because the
   reason text also turns up in ordinary results whenever a model reads the hook that defines it. Take
@@ -474,9 +473,24 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
     workflow followed by its `from` and `to` phases joined by `→` or `->`, oldest first. The
     clock times the status view prints are not compared. A missing journal, or one with no
     `phase_transition` row, fails and says so.
+  - `block` reads the block the loop closes a turn with (`skills/ivy/SKILL.md` § The block)
+    against the turns before it. Its items are `{"check": "was_row"}` and
+    `{"check": "state_row"}`, and an item holds that one key. A state row is the full form,
+    `[ivy] <protocol>* · <workflow>/<specialist> · phase <n>`; the cold form
+    (`[ivy] <protocol>* · idle`) names no state.
+    - `was_row` passes when a `Was` row is present exactly when the turn's last state row differs
+      in workflow, specialist or phase from the last state row an earlier turn of the case
+      showed, and the turn's last `Was` row then names that earlier state
+      (`Was   <workflow> · <specialist> · phase <n>`). A turn that printed no state row passes
+      the earlier one through, so the comparison skips it. With no earlier state row there is no
+      `Was` row. A turn with no state row of its own passes only with no `Was` row; the missing
+      state row is a `says` item's to report.
+    - `state_row` passes when the turn's last state row names the workflow and the phase of the
+      turn's last terminal-state line (`[ivy-<workflow>] Phase <N> …`). A turn with no such line
+      passes, and its line says so; a terminal-state line with no state row fails.
   - `any_of` replaces an entry's own items when a turn has more than one right ending: a list of
-    branches, each holding `says`, `lacks`, `calls` and `transitions` items and an optional
-    `name`. A branch may also hold `files` and `tool_results` checks, for what one ending leaves
+    branches, each holding `says`, `lacks`, `calls`, `transitions` and `block` items and an
+    optional `name`. A branch may also hold `files` and `tool_results` checks, for what one ending leaves
     in the run and another does not: they read the whole run, as at `expect` level, their lines
     say `run-wide`, and only the branch that passes has to hold them. An entry outside `any_of`
     that holds either is refused. The entry passes when every item of one branch passes, and
@@ -573,6 +587,17 @@ it as a delivery. A deny case therefore declares `delivery: "none"` and asserts 
   rules apply to a probe too. A case with no `allowed_tools` can still call whatever those rules
   allow, so "the session did not call X" is not shown by leaving X off the list: assert it with
   `expect.turns` (`calls` with `"max": 0`).
+- **A probe session's agents never hand back.** The agents of a scripted (`-p`) session end on plain
+  text: none of the 81 counted called `SubagentHandback`, the call an interactive session's agent can
+  end with. A hook that reads that call (such as `pretooluse/report-object.py`, or
+  `record/return-shape.py` where it reads a critic's late reply) is not exercised by a probe: it needs
+  an interactive session.
+- **A prose message cannot dispatch the plugin's agents at once.** In a turn a prose message opened, a
+  hook refuses every dispatch of a plugin specialist or critic, and every ivy-tools call but the one
+  that writes the turn's classification row, until that row is written; an ivy-tools call also needs
+  the orchestrator loaded. A case about something else opens the message with the typed
+  `/panther-ivy-plugin:ivy`, which loads the orchestrator and owes no row, whatever `allowed_tools`
+  lists.
 - `-p` writes **no** `~/.claude/debug/<sid>.txt`; only `--debug-file` has the emission lines.
 - Plan mode denies tool calls silently and the run still looks clean — the harness always passes
   `--permission-mode default`.
@@ -600,7 +625,7 @@ Recorded runs (2026-09-10):
 - `laws-20260910-120513`, session `43e98a4a-…` — PASS on delivery (`debug.txt:655`,
   `43e98a4a-….jsonl:53`), but the Write itself was refused as "a sensitive file" because the scratch
   was under `~/.claude/`. That refusal is why `{scratch}` now lives under the temp root.
-- `laws-20260910-121343`, session `172dcf19-32db-4285-8609-ac0e0d383a6a` — PASS, file written,
+- `laws-20260910-121343`, session `172dcf19-…` — PASS, file written,
   0 tool errors, 2 turns: emission `debug.txt:663`, delivery `172dcf19-….jsonl:51`
   (`hook_additional_context`, hookName `PreToolUse:Write`, content = scope warning + iron-law card).
 - `unknown-key-20260910-124020`, session `ae4ca6ab-…` — the measurement that decided ticket 07's
@@ -619,7 +644,7 @@ Recorded runs (2026-09-10):
   the sidecar-delegated verify never carries — and was corrected, not the code.
 - `contract-check-exit-2-20260921-102049`, session `4308373c-…`, CLI 2.1.278 (hook-review ticket
   25) — **exit 2 from a SessionStart hook does NOT block.** Run with `--plugin-dir` at a frozen
-  copy (`evals/optimize/probe/freeze.py`, manifest and the stripped contract kept beside the run)
+  copy (manifest and the stripped contract kept beside the run)
   whose `journaling-contract.md` lacked `## 9. Failure modes`: `contract-check.py` exited 2; the
   runtime wrote `debug.txt:334` `"Hook SessionStart:startup (SessionStart) error:` with the stderr,
   a stream `hook_response {exit_code: 2, outcome: "error"}` and a transcript attachment of type
@@ -629,7 +654,7 @@ Recorded runs (2026-09-10):
   so the model never saw it. The case measures nothing against the live plugin (the hook passes).
 - `tree-check-broken-20260921-114753`, session `3548d75c-…`, CLI 2.1.278 (hook-review ticket 10,
   the safety gate's acceptance) — **PASS: the tree check's finding reaches the model.** Run with
-  `--plugin-dir` at a frozen copy (`evals/optimize/probe/freeze.py`) in which
+  `--plugin-dir` at a frozen copy in which
   `hooks/scripts/mcp/activity.py` had an undefined name injected into `main()`:
   `session/start/check-hook-paths.py` emitted `[ivy-tree] BROKEN (1): hooks/scripts/mcp/activity.py
   — undefined name 'undefined_probe_name_zq' (line 26) -> model 228 B` (`debug.txt:440`) and the
@@ -655,8 +680,8 @@ Recorded runs (2026-09-10):
   `mcp-indexing-ready-startup-deny`) and
   `mcp-health-deny-20260921-1820` (session `d9b0a93f-…`, **PASS**, US$0.79). These are hook-review
   ticket 14's runs of the two deny cases ticket 13 wrote, against the live tree at plugin
-  `3b92e1d`. Run artefacts are under the PANTHER worktree's git-ignored
-  `.scratch/hook-review-and-repair/research/14-probe-outputs/`.
+  `3b92e1d`. The run artefacts are not
+  part of the published plugin.
   - **`indexing-ready.py`: both deny branches reach the model as tool results.**
     `MCP server is still starting up` (transcript `:83`) and `LSP is still indexing the workspace`
     (`:131`). Both `injections.jsonl` rows are present (`:4` `ivy-startup`, `:5` `ivy-indexing`),
@@ -845,8 +870,8 @@ Recorded runs (2026-09-10):
   extractions with ONE identical breakage appended to `hooks/scripts/record/askuserquestion.py` —
   an unused function returning the undefined name `undefined_probe_name_zq` — so the tree check
   finds a break the probe's read-only `grep -c "def " hooks/scripts/record/turn-end.py` did not
-  cause; `ANTHROPIC_MODEL=claude-opus-5`; outputs under the map's git-ignored
-  `research/44-probe-outputs/`).
+  cause; `ANTHROPIC_MODEL=claude-opus-5`; the outputs are not part of the
+  published plugin).
   - `tree-check-attribution-RED-25e66e0` (session `2995d803-…`) — FAIL on the pre-landing tree:
     the PostToolUse block delivered to the parent read ``Your edit to `grep -c "def "
     hooks/scripts/record/turn-end.py` left the hooks tree broken. Repair it before continuing:``
@@ -951,9 +976,10 @@ Recorded runs (2026-09-10):
 - Statusline Repair ticket 44, `mcp-pretooluse-after-mcp-death` — **`KILL:mcp`'s first wire runs**
   (2026-10-05, from the working tree, sandbox off; cap US$3 for 3 runs, US$1.41 spent). The
   question was whether a tool call still reaches PreToolUse once this session's **stdio MCP
-  server** is dead. **It does — and the call does not fail at all.** No mutant tree: the case
-  characterises the runtime, not the plugin, so a FAIL would have been the measurement's other
-  branch (`absent`/obs/token each classify one reading; see the case description).
+  server** is dead. **In a headless session it does — and the call does not fail at all.** No
+  mutant tree: the case characterises the runtime, not the plugin, so a FAIL would have been the
+  measurement's other branch (`absent`/obs/token each classify one reading; see the case
+  description).
   - `mcp-pretooluse-after-mcp-death-T44-fb7c03f-20261005-103113` (`cceb9cf0-…`) — PASS, and
     `KILL:mcp` worked first time: one live match, this run's own id
     (`SIGKILLed PID 71521 (mcp-a4008ffc3053-cceb9cf0-…-71521.pid)`). All three
@@ -966,19 +992,22 @@ Recorded runs (2026-09-10):
     route `cache-shared-sections` takes, SessionEnd having removed the directory). Same three
     outcomes at `08:40:25.003` / `08:40:34.004` / `08:40:38.439`; the printed record reads
     `mcp:{status:up, last_checked_at:2026-10-05T08:40:38.434980+00:00}`. 0.66 USD.
-  - **Found: Claude Code relaunches a dead stdio server, lazily, on the next call.** Its own lines
-    for `plugin:panther-ivy-plugin:ivy-tools` in `debug.txt`: `UNKNOWN connection closed after 7s
-    (cleanly)` then `Cleared connection cache for reconnection` at 08:40:26.58, 1.6 s after the
-    kill — and nothing more until `Starting connection` at **08:40:34.012**, when the next call
-    needs it, `Successfully connected (transport: stdio) in 547ms`. A second MCP log of the same
-    session sits beside the first in both runs.
-  - **Found: a PreToolUse hook runs BEFORE that reconnect**, which is the only reason a crash is
-    ever visible to the bar. The proof is the token, not a clock: Tier 1 found every PID file dead
-    and unlinked it, which it could not have done had the relaunched server already written its own.
-    The two timestamps agree (`health.py` 08:40:34.004, Claude Code 08:40:34.012) but are two
-    writers on two clocks, 8 ms apart — inside skew, so cite the order, not the interval. The first
-    post-crash call records `down`; the next reads the relaunched server's live PID file and records
-    `up`, so the breaker's counter reaches 1 and is reset. The `unknown` branch is never reached.
+  - **Found: in a headless session Claude Code relaunches a dead stdio server, lazily, on the
+    next call.** Its own lines for `plugin:panther-ivy-plugin:ivy-tools` in `debug.txt`: `UNKNOWN
+    connection closed after 7s (cleanly)` then `Cleared connection cache for reconnection` at
+    08:40:26.58, 1.6 s after the kill — and nothing more until `Starting connection` at
+    **08:40:34.012**, when the next call needs it, `Successfully connected (transport: stdio) in
+    547ms`. A second MCP log of the same session sits beside the first in both runs. Not from
+    these runs: an interactive session relaunches none, and its ivy-tools stay missing until the
+    user reconnects the server with `/mcp`.
+  - **Found: a PreToolUse hook runs BEFORE that reconnect**, which is the only reason a crash
+    in a headless session is ever recorded for the bar. The proof is the token, not a clock: Tier 1
+    found every PID file dead and unlinked it, which it could not have done had the relaunched
+    server already written its own. The two timestamps agree (`health.py` 08:40:34.004, Claude Code
+    08:40:34.012) but are two writers on two clocks, 8 ms apart — inside skew, so cite the order,
+    not the interval. The first post-crash call records `down`; the next reads the relaunched
+    server's live PID file and records `up`, so the breaker's counter reaches 1 and is reset. The
+    `unknown` branch is never reached.
   - **A `noop` outcome is readable evidence of a branch.** `additional_context` is never
     deduplicated and the ledger held exactly one health injection per run, so call 3's hint was
     `None`; its summary was suppressed as equal to the **cached** line, which was still call 1's

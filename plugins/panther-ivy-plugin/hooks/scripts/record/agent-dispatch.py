@@ -14,11 +14,11 @@ else is recorded:
   * Critics (``g-plan-critic``, ``g-fidelity-critic``, ``g-knowledge-critic``)
     get no ``agent_dispatch_*`` record. Their fan-out is journalled as
     ``gate_dispatched`` instead: by ``posttooluse/gates/run-gate.py`` for
-    g0b/g2/g3/g5, and by THIS hook for g0, g7 and g8 on the first critic
-    (``_JOURNALLED_GATES``). The aggregated ``gate_verdict`` is
-    ``record/return-shape.py``'s. (Until 2026-09-22, hook-review ticket 21, this
-    bullet credited ``run-gate.py`` alone and gave ``gate_verdict`` to the
-    orchestrator.) For G0b, G1-G5 and G6, whose ``gate_dispatched`` row exists
+    g0b/g2/g3/g5, by ``record/phase-gates.py`` for g1, g7 and g8, and by THIS
+    hook for g0 on the first critic (``_JOURNALLED_GATES``). The aggregated
+    ``gate_verdict`` is ``record/return-shape.py``'s. (Until 2026-09-22,
+    hook-review ticket 21, this bullet credited ``run-gate.py`` alone and gave
+    ``gate_verdict`` to the orchestrator.) For every gate but G0, whose ``gate_dispatched`` row exists
     before the fan-out opens, the first critic binds the gate's tally to that
     row (``lib.workflow_state.owed_gates.bind_dispatch``: the ``event_id`` the
     ``description`` names, else this session's one unpaired dispatch of the
@@ -31,7 +31,10 @@ else is recorded:
 reviewer, experimenter: ``GATED_SPECIALISTS``) is denied at PreToolUse while
 the home of this session's active workflow holds a gate this session owes a
 fan-out, or a gate whose fan-out did not vote SOUND and the user has not yet
-answered (``lib.workflow_state.owed_gates``). The orchestrator clears both
+answered (``lib.workflow_state.owed_gates``, ``REFUSING_GATES``: G7 and G8 judge
+triage's own work and refuse nothing). An owed G5 refuses nothing while a GAP
+ticket of G5 keeps its critics back, because the repair that ticket waits for
+comes first. The orchestrator clears the owed gates and the held ones
 before it dispatches; this is the backstop for a turn that did not, and it
 writes no start row for a dispatch that does not happen. The deny is decided
 here rather than in a hook of its own because hooks on one event run in
@@ -39,13 +42,18 @@ parallel: a sibling's deny would still leave this hook's start row behind.
 With no active workflow, no session id in the payload, or a journal it cannot
 read, nothing is refused.
 
-**And it refuses a gate's next run while that gate's GAP tickets stand.** A
-critic dispatched for G1-G5 is denied while the home of this session's workflow
-holds a GAP ticket of that gate that is neither closed nor deferred
-(``lib.workflow_state.owed_gates.gap_blocked_gates``): a re-run must not vote
-SOUND over a finding nobody settled. The deny comes before the critic's tally
-opens, so a refused fan-out leaves no tally and no ``gate_dispatched`` behind.
-The tickets refuse no specialist: the user's "fix" still sends the repairer.
+**And it refuses a gate's next run on a file while that gate's GAP tickets on it
+stand.** A critic dispatched for G1-G5 is denied while a GAP ticket of that gate,
+neither closed nor deferred, was opened by a vote on the file the critic would
+judge (``lib.workflow_state.owed_gates.gap_blocked_gates``): a re-run must not
+vote SOUND over a finding nobody settled. The file and the home are those of the
+``gate_dispatched`` row its tally binds to, so the deny holds after the
+specialist has cleared its flag. With no such row the home is that of this
+session's workflow, and any standing ticket of the gate refuses the critic, as
+one always does for G5 and for a row that names no file. The deny comes before
+the critic's tally opens, so a refused fan-out leaves no tally and no
+``gate_dispatched`` behind. The tickets refuse no specialist: the user's "fix"
+still sends the repairer.
 
 **It keeps the status bar's specialist**, inside a workflow or not: the ``specialist`` Session section of this session's statusline file, whose
 transforms are ``lib.statusline_cache.specialist``. A specialist's dispatch names it there, after
@@ -126,9 +134,9 @@ registration itself instead.
 from __future__ import annotations
 
 import argparse
-import re
 import sys
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -149,26 +157,27 @@ from lib.hook_utils import (  # noqa: E402
 from lib.hook_utils.session import payload_session_id  # noqa: E402
 from lib.gate_tally import (  # noqa: E402
     BINDABLE_GATES,
+    critic_number_from_description,
     dispatch_id_from_description,
     gate_from_description,
+    is_complete,
     opened_tally,
     tally_dispatch,
+    tally_entries,
 )
-from lib.side_state import GATE_TALLY, side_state  # noqa: E402
-from lib.statusline_cache import (  # noqa: E402
-    UNCHANGED,
-    read_session_section_from_hook,
-    update_session_section_from_hook,
-)
+from lib.orchestrator_entry import CLASSIFICATION_DENY_REASON, classification_pass  # noqa: E402
+from lib.side_state import CLASSIFICATION_OWED, GATE_TALLY, side_state  # noqa: E402
+from lib.statusline_cache import UNCHANGED, Statusline  # noqa: E402
 from lib.statusline_cache import specialist as specialist_entry  # noqa: E402
 from lib.workflow_state import (  # noqa: E402
     WorkflowContext,
     append_journal_event,
     journal_path,
 )
-from lib.workflow_state.context import home_label  # noqa: E402
+from lib.workflow_state.context import home_label, journal_destination  # noqa: E402
 from lib.workflow_state.owed_gates import (  # noqa: E402
     GAP_GATES,
+    REFUSING_GATES,
     bind_dispatch,
     gap_blocked_gates,
     held_gates,
@@ -178,6 +187,7 @@ from lib.workflow_state.schema import (  # noqa: E402
     JournalParserMissingError,
     JournalUnreadableError,
     load_entries,
+    readable_rows,
 )
 
 #: The events this hook is registered on. Only the dispatch writes a journal
@@ -188,70 +198,91 @@ _EVENTS = ("PreToolUse", "SubagentStart", "SubagentStop")
 
 #: Gates whose dispatch no other hook records. ``posttooluse/gates/`` writes
 #: g0b/g2/g3/g5, ``record/workflow-error.py`` writes g4,
-#: ``record/g1-blueprint-done.py`` writes g1 and ``record/turn-end.py`` writes
+#: ``record/phase-gates.py`` writes g1, g7 and g8 and ``record/turn-end.py`` writes
 #: g6, each at its trigger (hook-review ticket 33; this said "the orchestrator
-#: writes g6" until then, and it never did); these three appeared in no hook
-#: at all. G1 and G6 stay out: this set records a gate at its FAN-OUT, and a
-#: second writer per gate is what ticket 15's ruling 2 forbids.
-_JOURNALLED_GATES = frozenset({"g0", "g7", "g8"})
-
-#: Two spellings of one field, because the block is model-written and nothing
-#: validates its shape: the XML form the agent schema implies, and a plain
-#: ``artifact: value`` line.
-_ARTIFACT_PATTERNS = (
-    re.compile(r"""name=['"]artifact['"][^>]*>\s*([^<\n]+)"""),
-    re.compile(r"""\bartifact['"]?\s*[:=]\s*['"]?([^'"<>\n]+)"""),
-)
+#: writes g6" until then, and it never did). They stay out: this set records a
+#: gate at its FAN-OUT, and a second writer per gate is what ticket 15's ruling 2
+#: forbids.
+_JOURNALLED_GATES = frozenset({"g0"})
 
 
-def _dispatched_artifact(tool_input: dict) -> str | None:
-    """The component a triage critic was pointed at, best-effort.
+def _joins_round(
+    tally: object, call: str, number: int | None, answers: str | None
+) -> bool:
+    """Whether a critic's dispatch belongs to the open round of its gate.
 
-    G7/G8 differ from every other gate: they are not triggered by a tool
-    result carrying a path, so there is nothing to derive an artifact from.
-    ``triage-ops/SKILL.md`` requires the dispatcher to pass "the diagnosed
-    component as ``artifact``" inside the prompt's ``<dispatch-context>``,
-    and that free text is the only place it exists at dispatch time.
+    A round is three critics, each dispatched once. A round that was abandoned can
+    still be open: only a prompt of the user discards it, which a notice that Claude
+    Code delivers as a prompt is not, and not while a critic of it seems to run in the
+    background. So the dispatch joins only where nothing says that a new round begins,
+    and it starts one from an empty tally when
 
-    Nothing validates that block and the repository holds no populated
-    example, so this reads it tolerantly and returns ``None`` when it cannot.
-    It never substitutes the protocol directory: that is the F4 defect, which
-    made ``artifact`` meaningless on another gate by always answering the
-    same thing. Until journal map ticket 15 (2026-09-21) the unreadable case
-    wrote the string ``(component not recorded)`` -- a sentinel in a path
-    field is the same class of problem as a heredoc, and 04 ruled the field a
-    path or ``null``.
+    * the open tally names no dispatch, so nobody can say whose its votes are;
+    * three critics were dispatched in it, or one with this critic's number;
+    * it answers another dispatch row;
+    * a prompt came since the round began, or a vote is in, and nothing shows that this
+      critic goes on with it: its number does not follow those dispatched, or it or
+      one of them has none.
+
+    The limits. A critic whose number does follow joins, also when it is the first
+    of a new fan-out that is sent in another order than 1, 2, 3 or numbered on from
+    the old one: critic 3, over an abandoned round in which critics 1 and 2 voted,
+    closes that round. Critics without a number close a gate only when all three are
+    dispatched before one returns and before a prompt comes. And a round with a
+    dispatch but no vote is joined, so a fan-out sent over a critic that never
+    returned can leave the gate owed. The hooks of one message can also run in another
+    order than it was sent in: over a round of critics 1 and 2, the new critic 3 can
+    join that round before critic 1 opens the next, and the gate stays owed too.
 
     Args:
-        tool_input: The ``Agent`` call's tool input.
+        tally: The gate's open tally, or None.
+        call: The dispatch's ``tool_use_id``.
+        number: The critic's number in its description, or None.
+        answers: The ``event_id`` of the dispatch row it answers, or None.
 
     Returns:
-        The artifact as written, or ``None``.
+        False when the dispatch starts a new round.
     """
-    prompt = str(tool_input.get("prompt") or "")
-    for pattern in _ARTIFACT_PATTERNS:
-        match = pattern.search(prompt)
-        if match:
-            found = match.group(1).strip().strip("\"'").strip()
-            # The agent schema's own line reads name="artifact" required=...
-            if found and not found.startswith("required="):
-                return found
-    return None
+    dispatched = tally.get("dispatched") if isinstance(tally, dict) else None
+    if not dispatched:
+        return False
+    if call in dispatched:
+        # The same call again, as when two copies of the plugin are loaded.
+        return True
+    if is_complete(list(dispatched)):
+        return False
+    bound, _ = tally_dispatch(tally)
+    if bound and answers and answers != bound.get("event_id"):
+        return False
+    earlier = list(dispatched.values())
+    if number is not None and number in earlier:
+        return False
+    # The hooks of one message can run in any order, so a lower number still joins while
+    # no vote is in. A critic that returns before the hook of one with a lower number
+    # ran loses its round to it: the gate then stays owed.
+    untouched = not (tally.get("after_notice") or tally_entries(tally))
+    numbered = number is not None and None not in earlier
+    return untouched or (numbered and number > max(earlier))
+
+
+def _dropped_round(gate: str, previous: object) -> str:
+    """The clause that names the open round a new one replaced, or ``""``."""
+    if previous is None:
+        return ""
+    returned = len(tally_entries(previous))
+    return f"; the open {gate.upper()} round ({returned} of 3 returned) is dropped"
 
 
 def _journal_gate_dispatched(
-    gate: str, tool_input: dict, session_id: str | None = None
+    gate: str, session_id: str | None = None, dropped: str = ""
 ) -> None:
     """Append ``gate_dispatched`` for a gate no other hook records.
 
-    G0 decides whether an approved plan may execute; G7 and G8 gate a triage
-    diagnosis and the repair that follows it. None of the three reached the
-    journal, so a reader auditing "was this reviewed?" found nothing at all
-    for any of them.
+    G0 decides whether an approved plan may execute. Its dispatch did not reach
+    the journal, so a reader auditing "was this reviewed?" found nothing at all.
 
     Args:
         gate: Gate id, one of :data:`_JOURNALLED_GATES`.
-        tool_input: The ``Agent`` call's tool input, source of the artifact.
         session_id: The dispatching session. An ``Agent`` dispatch has no file
             artifact, so this is the only event-specific way to reach the right
             protocol; without it the resolution falls through to
@@ -259,40 +290,41 @@ def _journal_gate_dispatched(
             a protocol this session is not working in -- while the matching
             ``gate_verdict`` from ``record/return-shape.py`` lands somewhere
             else again, splitting one fan-out across two journals.
+        dropped: The clause of :func:`_dropped_round`, for the line.
 
     Best-effort throughout: a PreToolUse hook must not fail a dispatch to record
     telemetry about it.
     """
     ctx = WorkflowContext.current(session_id=session_id)
     if ctx is None:
+        if dropped:
+            why = "gate_dispatched not journalled (no active workflow)"
+            emit_noop("PreToolUse", f"{gate} {why}{dropped}")
         return
-    if gate == "g0":
-        plan_file = ""
-        try:
-            entries = load_entries(Path(journal_path(ctx.protocol_dir)))
-            for entry in reversed(entries):
-                if entry.get("type") == "plan_approved":
-                    plan_file = str((entry.get("payload") or {}).get("plan_file") or "")
-                    break
-        except JournalParserMissingError:
-            # A broken install, not a missing plan file: the crash guard names it.
-            raise
-        except Exception as exc:
-            # Any other failure keeps the row: the dispatch is still recorded,
-            # with no plan file. The warning is what tells a failed read apart
-            # from a plan that names none, which reads the same in the row.
-            push_warning(
-                "[ivy-dispatch] _journal_gate_dispatched: the last plan_approved row "
-                f"was not read ({type(exc).__name__}: {exc}); "
-                "gate_dispatched g0 written with no plan file"
-            )
-        trigger = "plan_approved with no paired G0 gate_verdict"
-        # The plan is what G0 judges; a `plan_approved` without a `plan_file`
-        # leaves the field None rather than a sentinel (journal map ticket 15).
-        artifact = plan_file or None
-    else:
-        trigger = f"{gate.upper()} critic dispatched with no paired gate_verdict"
-        artifact = _dispatched_artifact(tool_input)
+    plan_file = ""
+    try:
+        entries = readable_rows(load_entries(Path(journal_path(ctx.protocol_dir))))
+        for entry in reversed(entries):
+            # An empty payload names no plan, and hides no row before it.
+            if entry.get("type") == "plan_approved" and entry["payload"]:
+                plan_file = str(entry["payload"].get("plan_file") or "")
+                break
+    except JournalParserMissingError:
+        # A broken install, not a missing plan file: the crash guard names it.
+        raise
+    except Exception as exc:
+        # Any other failure keeps the row: the dispatch is still recorded,
+        # with no plan file. The warning is what tells a failed read apart
+        # from a plan that names none, which reads the same in the row.
+        push_warning(
+            "[ivy-dispatch] _journal_gate_dispatched: the last plan_approved row "
+            f"was not read ({type(exc).__name__}: {exc}); "
+            "gate_dispatched g0 written with no plan file"
+        )
+    trigger = "plan_approved with no paired G0 gate_verdict"
+    # The plan is what G0 judges; a `plan_approved` without a `plan_file`
+    # leaves the field None rather than a sentinel (journal map ticket 15).
+    artifact = plan_file or None
     appended = append_journal_event(
         ctx.protocol_dir,
         "gate_dispatched",
@@ -310,11 +342,11 @@ def _journal_gate_dispatched(
             "PreToolUse",
             system_message=(
                 f"[ivy-gate] gate_dispatched appended to journal at "
-                f"{journal_path(ctx.protocol_dir)}"
+                f"{journal_path(ctx.protocol_dir)}{dropped}"
             ),
         )
     else:
-        emit_noop("PreToolUse", f"{gate} gate_dispatched append rejected")
+        emit_noop("PreToolUse", f"{gate} gate_dispatched append rejected{dropped}")
 
 
 def _emit_binding(gate: str, opened, first: bool, session_id: str | None) -> None:
@@ -323,7 +355,7 @@ def _emit_binding(gate: str, opened, first: bool, session_id: str | None) -> Non
     Args:
         gate: The gate, such as ``"g4"``.
         opened: The ``Change`` the slot's update returned.
-        first: Whether this critic's dispatch opened the tally.
+        first: Whether this critic's dispatch opened the round.
         session_id: The payload's session id.
     """
     label = gate.upper()
@@ -350,6 +382,7 @@ def _emit_binding(gate: str, opened, first: bool, session_id: str | None) -> Non
             f"[ivy-gate] recorded 1 unbound {label} tally to side-state slot GATE_TALLY "
             f"(no dispatch row bound: {unbound}); its vote will write no record"
         )
+    line += _dropped_round(gate, opened.previous)
     emit_hook_output("PreToolUse", system_message=line)
 
 
@@ -377,12 +410,13 @@ def _record_specialist(
     session_id = payload_session_id(data)
     if not session_id:
         return "; specialist not recorded (the hook input names no session)", False
-    outcome = update_session_section_from_hook(
-        session_id, specialist_entry.SECTION, transform, skip_if=skip_if
+    outcome = Statusline(session_id).write(
+        {specialist_entry.SECTION: transform}, skip_if=skip_if
     )
-    before = specialist_entry.describe(outcome.previous)
+    prior = outcome.prior(specialist_entry.SECTION)
+    before = specialist_entry.describe(prior)
     if outcome.written:
-        now = specialist_entry.describe(transform(outcome.previous))
+        now = specialist_entry.describe(transform(prior))
         return (
             f"; specialist: {now} (was: {before}) recorded to {outcome.path}"
             f"{outcome.rebuild_clause}",
@@ -412,7 +446,7 @@ def _record_stop(data: dict) -> tuple[str, bool]:
     session_id = payload_session_id(data)
     if not agent_id or not session_id:
         return "", False
-    current = read_session_section_from_hook(session_id, specialist_entry.SECTION)
+    current = Statusline(session_id).read(specialist_entry.SECTION)
     if not specialist_entry.is_running(current, agent_id):
         return "", False
     # Quiet when another run removed the id between the read and the lock.
@@ -475,36 +509,37 @@ def _resolve_identity(data: dict, event: str) -> tuple[AgentIdentity, str]:
         record_dispatch(name, subagent_type, data)
         identity = classify_type(subagent_type)
         if identity.kind == "critic":
-            # The gate lives in `description` ("G0 critic"). Each return names
+            # The gate lives in `description` ("G0 critic 1"). Each return names
             # it again on PostToolUse:Agent, where `record/return-shape.py`
-            # counts it (ticket 27, R2) -- and counts only into a tally opened
-            # here, so a return with no open tally is never a verdict.
+            # counts it (ticket 27, R2), or keeps the launch of a critic in the
+            # background, whose stop it counts -- and counts only into a tally
+            # opened here, so a return with no open tally is never a verdict.
             #
-            # Why `[] if v is None else v` is still right (ticket 42, site 4):
-            # it keeps a live list, which the 2nd and 3rd critic of a fan-out
-            # must do -- a sequential dispatch finds the 1st critic's verdict
-            # already recorded. The stale-list hazard (ticket 27, fact 2: a
-            # re-fan completing a dead tally with old verdicts) cannot arise
-            # any more: the third return deletes the tally under its lock, and
-            # `prompt/style.py` discards every tally short of three at the next
-            # user prompt (R5), which fires only after every foreground critic
-            # has returned (measured, ticket 42 Step 0.2). So a non-empty list
-            # here is always this turn's own fan-out. A second fan-out on the
-            # same gate in the same turn is what `skills/ivy/SKILL.md` forbids.
-            # No open time is recorded: R5 needs no age guard.
+            # The 2nd and 3rd critic of a fan-out must keep the live tally
+            # (ticket 42, site 4): a sequential dispatch finds the 1st critic's
+            # verdict already recorded. The third return deletes the tally under
+            # its lock, and `prompt/style.py` discards one short of three at a
+            # prompt of the user (R5), but not at a delivered notice, nor while
+            # one of its critics seems to run in the background. So the
+            # tally found here can be a dead one, which a re-fan must not
+            # complete with old verdicts (ticket 27, fact 2): `_joins_round`
+            # tells the two apart. The tally keeps the `tool_use_id` of each
+            # dispatch, and a return is counted only when it carries one of them.
             #
             # A gate whose dispatch row exists before its fan-out opens binds
             # the tally to that row here, so every record of the vote files in
             # that row's home: the binding is computed before the locked update
-            # and only the critic that finds no tally writes it.
+            # and only the critic that opens the round writes it.
             description = str(tool_input.get("description") or "")
             gate = gate_from_description(description)
             if gate:
                 session_id = payload_session_id(data)
+                answers = None
                 if gate in BINDABLE_GATES:
-                    bound = bind_dispatch(
-                        gate, session_id, dispatch_id_from_description(description)
-                    )
+                    answers = dispatch_id_from_description(description)
+                    bound = bind_dispatch(gate, session_id, answers)
+                    if isinstance(bound, dict):
+                        answers = bound["event_id"]
                     opening = (
                         opened_tally(bound, None)
                         if isinstance(bound, dict)
@@ -512,12 +547,23 @@ def _resolve_identity(data: dict, event: str) -> tuple[AgentIdentity, str]:
                     )
                 else:
                     opening = opened_tally(None, None)
-                opened = side_state(data).update(
-                    GATE_TALLY, lambda v: opening if v is None else v, key=gate
+                call = str(data.get("tool_use_id") or "")
+                now = datetime.now(timezone.utc).isoformat()
+                number = critic_number_from_description(description)
+
+                def _record(previous):
+                    joins = _joins_round(previous, call, number, answers)
+                    tally = previous if joins else opening
+                    dispatched = {**tally.get("dispatched", {}), call: number}
+                    return {**tally, "dispatched": dispatched, "dispatched_at": now}
+
+                opened = side_state(data).update(GATE_TALLY, _record, key=gate)
+                first_of_fan_out = opened.applied and not _joins_round(
+                    opened.previous, call, number, answers
                 )
-                first_of_fan_out = opened.applied and opened.previous is None
                 if first_of_fan_out and gate in _JOURNALLED_GATES:
-                    _journal_gate_dispatched(gate, tool_input, session_id)
+                    dropped = _dropped_round(gate, opened.previous)
+                    _journal_gate_dispatched(gate, session_id, dropped)
                 elif gate in BINDABLE_GATES:
                     _emit_binding(gate, opened, first_of_fan_out, session_id)
         return identity, ""
@@ -528,6 +574,42 @@ def _resolve_identity(data: dict, event: str) -> tuple[AgentIdentity, str]:
     return identity, ""
 
 
+def _classification_refusal(data: dict) -> tuple[str, str] | None:
+    """Hold a plugin specialist's or critic's dispatch until this prose turn's row exists.
+
+    Workflow Navigation Landing 39 (37's R2): a prose turn writes its classification row before
+    any plugin agent dispatch, as before any other ivy-tools call, and
+    ``pretooluse/orchestrator-entry.py`` holds those. Read from the call alone, before every write
+    this hook makes, so a held fan-out opens no tally and registers no dispatch. A subagent's
+    dispatch, plan mode, a turn that owes no row and a payload naming no session pass.
+
+    Args:
+        data: The PreToolUse payload of an ``Agent`` call.
+
+    Returns:
+        ``(user line, deny reason)``, or None when the dispatch is not held.
+    """
+    tool_input = data.get("tool_input") or {}
+    identity = classify_type(called_agent_type(tool_input if isinstance(tool_input, dict) else {}))
+    if identity.kind not in ("specialist", "critic") or "agent_id" in data:
+        return None
+    if payload_session_id(data) is None:
+        return None
+    owed = side_state(data).read(CLASSIFICATION_OWED) is not None
+    if classification_pass("Agent", data, owed) is not None:
+        return None
+    return (
+        f"[ivy-dispatch] denied {identity.short}: this prose turn's classification row is not "
+        "written yet",
+        CLASSIFICATION_DENY_REASON,
+    )
+
+
+def _file_name(row: dict) -> str:
+    """The judged file's name for the user's line, or what the row says instead."""
+    return Path(row["artifact"]).name if row["artifact"] else "no named file"
+
+
 def _gate_refusal(ctx: WorkflowContext, agent: str) -> tuple[str, str] | None:
     """Why a gated specialist may not be dispatched on this workflow's protocol yet.
 
@@ -536,7 +618,8 @@ def _gate_refusal(ctx: WorkflowContext, agent: str) -> tuple[str, str] | None:
     gate's vote was not SOUND. This is the backstop for a turn that skipped
     either. It reads the journal of the workflow's home, the protocol the
     dispatch would work on, and only the gates of the session the workflow's
-    flag is stamped with: the payload's own, which is how ``ctx`` resolved.
+    flag is stamped with: the payload's own, which is how ``ctx`` resolved. G7
+    and G8 judge triage's own work and refuse nothing.
 
     Args:
         ctx: This session's active workflow.
@@ -555,8 +638,17 @@ def _gate_refusal(ctx: WorkflowContext, agent: str) -> tuple[str, str] | None:
             f"{agent} dispatch allowed"
         )
         return None
-    owed = owed_gates(entries, session_id=session_id)
+    owed = owed_gates(entries, session_id=session_id, gates=REFUSING_GATES)
     held = held_gates(entries, session_id=session_id)
+    if any(g["gate"] == "g5" for g in owed):
+        # A GAP ticket refuses G5's critics on every run, so an older run's review
+        # cannot come before the repair that ticket waits for.
+        try:
+            tickets = gap_blocked_gates(ctx.protocol_dir).by_gate.get("g5")
+        except OSError:
+            tickets = None
+        if tickets:
+            owed = [g for g in owed if g["gate"] != "g5"]
     if not owed and not held:
         return None
 
@@ -578,42 +670,64 @@ def _gate_refusal(ctx: WorkflowContext, agent: str) -> tuple[str, str] | None:
         "user's answer to a held gate as a gate_verdict with vote \"user\"."
     )
     summary = ", ".join(
-        [f"{g['gate']} owed" for g in owed]
-        + [f"{g['gate']} held (accept or fix)" for g in held]
+        [f"{g['gate']} owed on {_file_name(g)}" for g in owed]
+        + [f"{g['gate']} held on {_file_name(g)} (accept or fix)" for g in held]
     )
     return f"[ivy-dispatch] refused {agent} on {protocol}: {summary}", reason
 
 
 def _gap_refusal(data: dict) -> tuple[str, str] | None:
-    """Why a gate's critic may not run yet: GAP tickets of that gate still stand.
+    """Why a gate's critic may not run yet: GAP tickets of that gate on its file stand.
 
     A G1-G5 UNSOUND opens one GAP work ticket per finding. Until each is closed
-    or the user has deferred it, the gate's next fan-out is refused, so a re-run
-    cannot vote SOUND over a finding nobody settled. The home read is the one of
-    this session's workflow, found from the payload's own session id.
+    or the user has deferred it, the gate's next fan-out on the file that vote
+    judged is refused, so a re-run cannot vote SOUND over a finding nobody
+    settled. The file this critic would judge, and the home whose tickets are
+    read, are those of the dispatch row its tally binds to. With no such row, the
+    home is that of this session's workflow and every ticket of the gate counts.
 
     Args:
         data: The PreToolUse payload of an ``Agent`` call.
 
     Returns:
         ``(user_line, reason)`` when the dispatch is a critic of a gate whose GAP
-        tickets stand, else None. A ticket file it cannot read, or one naming no
-        gate, refuses nothing and is named in a warning.
+        tickets stand on its file, else None. A ticket file it cannot read, one
+        whose citations have the wrong shape, or one naming no gate, refuses
+        nothing and is named in a warning. A tickets folder it cannot list leaves
+        the home's tickets not read: nothing is refused, and a warning says so and
+        names the folder.
     """
     tool_input = data.get("tool_input") or {}
     subagent_type = called_agent_type(tool_input)
     if classify_type(subagent_type).kind != "critic":
         return None
-    gate = gate_from_description(str(tool_input.get("description") or ""))
+    description = str(tool_input.get("description") or "")
+    gate = gate_from_description(description)
     if gate not in GAP_GATES:
         return None
     session_id = payload_session_id(data)
     if session_id is None:
         return None
-    ctx = WorkflowContext.current(session_id=session_id)
-    if ctx is None:
+    bound = bind_dispatch(gate, session_id, dispatch_id_from_description(description))
+    if isinstance(bound, dict):
+        protocol_dir = journal_destination(protocol=bound["home"])
+        artifact, unknown = bound["artifact"], "its dispatch row names none"
+    else:
+        ctx = WorkflowContext.current(session_id=session_id)
+        protocol_dir = ctx.protocol_dir if ctx is not None else None
+        artifact, unknown = None, bound
+    if protocol_dir is None:
         return None
-    found = gap_blocked_gates(ctx.protocol_dir)
+    home = home_label(protocol_dir)
+    try:
+        found = gap_blocked_gates(protocol_dir)
+    except OSError as exc:
+        push_warning(
+            f"[ivy-dispatch] GAP tickets of {home} not read "
+            f"({type(exc).__name__}: {exc}); {gate} critic allowed, though a ticket may "
+            "still block it"
+        )
+        return None
     if found.unreadable:
         push_warning(
             f"[ivy-dispatch] {len(found.unreadable)} ticket file(s) unreadable, read as "
@@ -624,22 +738,30 @@ def _gap_refusal(data: dict) -> tuple[str, str] | None:
             f"[ivy-dispatch] {len(found.unattributed)} GAP ticket(s) name no gate, read as "
             f"blocking none: {', '.join(found.unattributed)}"
         )
-    ids = found.by_gate.get(gate)
+    ids = found.blocking(gate, artifact)
     if not ids:
         return None
 
-    home = home_label(ctx.protocol_dir)
     listed = ", ".join(ids)
     first = ids[0]
+    # The file is named only when every one of these tickets waits on it alone.
+    only_there = artifact and all(t in found.judged for t in ids)
+    on_file = f" on {found.judged[first]}" if only_there else ""
+    every = (
+        f"The file this critic would judge is not known ({unknown}), so every {gate} ticket "
+        "counts. "
+        if not artifact and any(t in found.judged for t in ids)
+        else ""
+    )
     user_line = (
         f"[ivy-dispatch] refused {gate} re-run on {home}: {len(ids)} open GAP ticket(s) "
-        f"({listed})"
+        f"({listed}){on_file}"
     )
     reason = "\n".join(
         [
             f"[ivy-dispatch] {gate} critic refused: {home} holds {len(ids)} GAP ticket(s) "
-            f"an UNSOUND {gate} vote opened, neither closed nor deferred: {listed}. The "
-            f"gate does not run again until each is cleared, in one of two ways.",
+            f"an UNSOUND {gate} vote{on_file} opened, neither closed nor deferred: {listed}. "
+            f"{every}The gate does not run again{on_file} until each is cleared, in one of two ways.",
             "If the repair fixed its finding, claim it and close it done:",
             f'  ivy_workflow_state(action="record", act="claim", protocol="{home}", '
             f'state={{"ticket_id": "{first}"}})',
@@ -696,6 +818,11 @@ def main() -> int:
     if args.event == "PreToolUse":
         # Before `_resolve_identity`, which opens a critic's tally: a refused
         # fan-out must leave no tally for its next run to inherit.
+        owed = _classification_refusal(data)
+        if owed is not None:
+            user_line, reason = owed
+            emit_hook_output(args.event, system_message=user_line, deny_reason=reason)
+            return 0
         gap = _gap_refusal(data)
         if gap is not None:
             user_line, reason = gap

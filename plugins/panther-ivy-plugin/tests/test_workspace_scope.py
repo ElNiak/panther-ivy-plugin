@@ -10,12 +10,13 @@ routes through ``lib.workspace_root.launcher_workspace_root()`` and warns
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from tests._hook_run import run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -61,20 +62,17 @@ def _seed_two_layer_workspace(cwd: Path) -> tuple[Path, Path]:
 
 
 def _run(cwd: Path, file_path: Path) -> subprocess.CompletedProcess:
-    env = os.environ.copy()
-    env.pop("IVY_WORKSPACE_ROOT", None)
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
     # The payload names no session, so the hook takes the starting workspace.
-    env["IVY_STARTING_WORKSPACE"] = "bgp"
+    env = {"CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT), "IVY_STARTING_WORKSPACE": "bgp"}
     payload = {"tool_input": {"file_path": str(file_path)}}
-    return subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(cwd),
+    return run_hook_script(
+        SCRIPT,
+        payload,
         env=env,
+        unset=["IVY_WORKSPACE_ROOT"],
+        cwd=cwd,
+        timeout=None,
+        raw=True,
     )
 
 

@@ -28,8 +28,9 @@
 #   live-fallback  the export failed; the live tree runs, a loud line says so,
 #                  and IVY_PLUGIN_SNAPSHOT_ERROR carries the reason.
 #
-# IVY_PLUGIN_PYTHON overrides the interpreter that runs the export helper
-# (default python3). Written for the bash 3.2 that macOS ships: no readlink -f.
+# IVY_PLUGIN_PYTHON overrides what runs the export helper (default
+# scripts/start-python.sh, which starts the hooks' own Python). Written for the
+# bash 3.2 that macOS ships: no readlink -f.
 
 set -u
 
@@ -49,21 +50,26 @@ if [ "${IVY_PLUGIN_LIVE:-}" = "1" ]; then
     exec env IVY_PLUGIN_MODE=live-optin claude --plugin-dir "$plugin_dir" "$@"
 fi
 
-python="${IVY_PLUGIN_PYTHON:-python3}"
+# `bash -p` reads no BASH_ENV file, which could print into the helper's answer.
+start_python=(bash -p "$plugin_dir/scripts/start-python.sh")
+[ -z "${IVY_PLUGIN_PYTHON:-}" ] || start_python=("$IVY_PLUGIN_PYTHON")
+# An inherited GIT_DIR or GIT_WORK_TREE can name another repository, so git runs
+# without them.
+plugin_git=(env -u GIT_DIR -u GIT_WORK_TREE git)
 reason=""
 snap=""
 rc=0
-if ! repo="$(git -C "$plugin_dir" rev-parse --show-toplevel 2>/dev/null)" || [ -z "$repo" ]; then
+if ! repo="$("${plugin_git[@]}" -C "$plugin_dir" rev-parse --show-toplevel 2>/dev/null)" || [ -z "$repo" ]; then
     reason="$plugin_dir is not inside a git repository"
 else
     errfile="$(mktemp "${TMPDIR:-/tmp}/ivy-claude.XXXXXX" 2>/dev/null)" || errfile=""
     if [ -n "$errfile" ]; then
-        snap="$("$python" "$plugin_dir/scripts/session-snapshot.py" --repo "$repo" 2>"$errfile")"
+        snap="$("${start_python[@]}" "$plugin_dir/scripts/session-snapshot.py" --repo "$repo" 2>"$errfile")"
         rc=$?
         reason="$(grep . "$errfile" | tail -n 1)"
         rm -f "$errfile"
     else
-        snap="$("$python" "$plugin_dir/scripts/session-snapshot.py" --repo "$repo" 2>/dev/null)"
+        snap="$("${start_python[@]}" "$plugin_dir/scripts/session-snapshot.py" --repo "$repo" 2>/dev/null)"
         rc=$?
     fi
     if [ "$rc" -ne 0 ] || [ -z "$snap" ] || [ ! -d "$snap" ]; then
@@ -74,7 +80,8 @@ else
 fi
 
 if [ -n "$snap" ]; then
-    if porcelain="$(GIT_OPTIONAL_LOCKS=0 git -C "$repo" status --porcelain -- plugins/panther-ivy-plugin 2>/dev/null)"; then
+    if porcelain="$(GIT_OPTIONAL_LOCKS=0 "${plugin_git[@]}" -C "$repo" \
+        status --porcelain -- plugins/panther-ivy-plugin 2>/dev/null)"; then
         if [ -z "$porcelain" ]; then
             count=0
         else

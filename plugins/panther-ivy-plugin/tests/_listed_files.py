@@ -3,8 +3,10 @@
 In a checkout git lists them: the files it tracks, plus the untracked ones that
 the repository's own ignore files do not cover. A script saved beside run
 outputs is therefore not read, while a new module that is not staged yet is.
-Where there is no checkout (an export, a copy) every file is read. A hidden
-folder is skipped either way.
+Where there is no checkout (an export, a copy) every file is read, those in
+hidden folders left out. An export inside a folder another repository ignores is
+read so too: git answers there, but lists nothing. :func:`python_files` leaves
+hidden folders out of git's list too; :func:`listed_by_git` alone does not.
 """
 
 from __future__ import annotations
@@ -33,8 +35,10 @@ def listed_by_git(root: Path, folders: tuple[str, ...]) -> list[Path] | None:
         folders: The folders to list, relative to ``root``.
 
     Returns:
-        The paths relative to ``root``, or ``None`` when git cannot answer:
-        it is not installed, or ``root`` is not inside a work tree.
+        The paths relative to ``root``, or ``None`` when git lists none: it is
+        not installed, ``root`` is not inside a work tree, or the work tree's
+        repository ignores the folders. An empty list would let a test that
+        looks for something wrong in each file pass without reading any.
     """
     command = ["git", "ls-files", "-z", "--cached", "--others"]
     command += ["--exclude-per-directory=.gitignore", "--", *folders]
@@ -46,7 +50,8 @@ def listed_by_git(root: Path, folders: tuple[str, ...]) -> list[Path] | None:
         return None
     if done.returncode != 0:
         return None
-    return [Path(os.fsdecode(name)) for name in done.stdout.split(b"\0") if name]
+    listed = [Path(os.fsdecode(name)) for name in done.stdout.split(b"\0") if name]
+    return listed or None
 
 
 def walked(root: Path, folders: tuple[str, ...]) -> list[Path]:
@@ -69,14 +74,19 @@ def python_files(root: Path, folders: tuple[str, ...]) -> list[Path]:
     Returns:
         The sorted paths, relative to ``root``, of every ``.py`` file the
         listing names that exists and has no hidden part.
+
+    Raises:
+        AssertionError: There is none, so the caller would check nothing.
     """
     listed = listed_by_git(root, folders)
     if listed is None:
         listed = walked(root, folders)
-    return sorted(
+    found = sorted(
         path
         for path in listed
         if path.suffix == ".py"
         and not any(part.startswith(".") for part in path.parts)
         and (root / path).is_file()
     )
+    assert found, f"no Python file to read under {', '.join(folders)} of {root}"
+    return found

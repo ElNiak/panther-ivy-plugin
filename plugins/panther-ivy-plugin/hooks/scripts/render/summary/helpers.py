@@ -24,19 +24,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from lib.hook_utils import push_warning, session_root, short_name
+from lib.hook_utils import called_agent_type, push_warning, session_root, short_name
 from lib.side_state import HOOK_EVENTS, side_state, sessions_root
 from lib.workflow_state import JournalParserMissingError, get_journal_entries
 # The readers' view of every home (each protocol directory, then the plugin
 # home); the same pair `find_active_flags()` is built on.
 from lib.workflow_state.context import _find_protocol_testing_root, _homes
 
-# The one string-or-comment stripper, owned by the PostToolUse lint that ticket
-# 30 fixed (plugin 4f08af1): a `#` inside a string literal is text, not a
-# comment. Imported rather than copied so the two structural checks cannot
-# drift apart again (hook-review ticket 44); it stays private there because
-# `lint/ivy.py` is its owner and this module is its only other reader.
-from posttooluse.lint.ivy import _STRING_OR_COMMENT
+# The one non-code pattern (native blocks, string literals and comments) and the
+# one header rule, both owned by the PostToolUse lint: a `#` inside a string
+# literal is text, not a comment. Imported rather than copied so the two
+# structural checks cannot drift apart again; the pattern stays private there
+# because `lint/ivy.py` is its owner and this module is its only other reader.
+from posttooluse.lint.ivy import _NON_CODE, has_lang_header
 
 # Each claim kind, named once: the marker that counts it and the label the summary's
 # claims line gives it. The line lists the kinds in this order.
@@ -87,8 +87,6 @@ def _resolve_session_start_mtime(hook_input: dict | None = None) -> float | None
                 ts = event.get("timestamp", "")
                 if not ts:
                     continue
-                if ts.endswith("Z"):
-                    ts = ts[:-1] + "+00:00"
                 try:
                     return datetime.fromisoformat(ts).timestamp()
                 except ValueError:
@@ -240,15 +238,23 @@ def find_modified_ivy_files(
 
 
 def check_lint(content: str) -> list[str]:
-    """Check .ivy file content for structural lint issues."""
+    """Check .ivy file content for structural lint issues.
+
+    The header rule and the non-code pattern are the PostToolUse lint's.
+
+    Args:
+        content: The ``.ivy`` file's text.
+
+    Returns:
+        One line per issue found, empty when the text is structurally sound.
+    """
     issues: list[str] = []
-    lines = content.splitlines()
-    if not lines or "#lang ivy1.7" not in lines[0]:
+    if not has_lang_header(content):
         issues.append("missing #lang header")
 
     # One left-to-right pass: stripping `#.*` first (as this did until
     # hook-review ticket 44) let a `#` inside a string eat its line's brace.
-    stripped = _STRING_OR_COMMENT.sub("", content)
+    stripped = _NON_CODE.sub("", content)
     opens = stripped.count("{")
     closes = stripped.count("}")
     if opens != closes:
@@ -333,10 +339,9 @@ def gather_tool_metrics(hook_input: dict | None = None) -> str:
     return f"Tool calls: {sum(tool_counts.values())} ({top}). Errors: {errors}"
 
 
-#: What a recorded ``Agent`` call is counted under when its row holds no type:
-#: the call sent one that the record did not keep, or the call sent none.
+#: What a recorded ``Agent`` call is counted under when the call sent the type's
+#: key and the row kept no value for it.
 _TYPE_NOT_RECORDED = "type not recorded"
-_NO_TYPE_GIVEN = "no type given"
 
 # Every row of an ``Agent`` call holds this text. A row without it is skipped
 # before it is parsed, so a long record costs a scan and not a parse per row.
@@ -361,13 +366,14 @@ def _event_log_generations(hook_input: dict | None) -> list[Path]:
 
 def _dispatch_bucket(summary: dict) -> str:
     """The name one recorded ``Agent`` call is counted under."""
-    agent_type = summary.get("subagent_type")
-    if isinstance(agent_type, str) and agent_type.strip():
-        return short_name(agent_type.strip())
     keys = summary.get("keys")
-    if agent_type is None and isinstance(keys, list) and "subagent_type" in keys:
+    if (
+        summary.get("subagent_type") is None
+        and isinstance(keys, list)
+        and "subagent_type" in keys
+    ):
         return _TYPE_NOT_RECORDED
-    return _NO_TYPE_GIVEN
+    return short_name(called_agent_type(summary))
 
 
 def dispatched_agents(hook_input: dict | None = None) -> str:
@@ -381,10 +387,12 @@ def dispatched_agents(hook_input: dict | None = None) -> str:
     double every dispatch.
 
     A plugin agent is counted under its short name, so its prefixed and its
-    bare spelling are one type. A row with no type says why it has none:
-    ``type not recorded`` when the call sent a type that the record did not
-    keep (the key is among the row's ``keys``), ``no type given`` when the call
-    sent none. A label the call passed is never shown.
+    bare spelling are one type. A call that named no type, or a blank one,
+    starts the default agent, so it is counted with the calls that named
+    ``general-purpose``; so is a row that holds neither a type nor its
+    ``keys``. ``type not recorded`` counts the rows whose ``keys`` say that the
+    call sent the type's key and that kept no value for it. A label the call
+    passed is never shown.
 
     Args:
         hook_input: The calling hook's parsed stdin payload, so the slot
@@ -459,7 +467,8 @@ def session_rows(session_id: str) -> list[tuple[str, dict]]:
     Args:
         session_id: The bare session id. A row counts only when its envelope
             ``session_id`` is exactly this; a peer's row, and an unstamped row
-            (read as "not mine", journaling-internals §4.3), never do.
+            (read as "not mine", journaling-internals §4.3), never do. Nor does
+            a row that is not a mapping, or whose payload is neither null nor one.
 
     Returns:
         ``(home label, row)`` pairs sorted by ``ts``. The label is the
@@ -492,6 +501,40 @@ def session_rows(session_id: str) -> list[tuple[str, dict]]:
         )
     rows.sort(key=lambda pair: str(pair[1].get("ts") or ""))
     return rows
+
+
+def votes_closed_once(rows: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """Fold a ``gate_verdict`` that supersedes another into the row it supersedes.
+
+    A critic's late reply closes its gate again with a second row for the same
+    vote. The first row keeps its place and takes the later one's payload, so the
+    run that asked for the vote shows its outcome once. The later row is gone from
+    its own run, so it does not move the time that run ended.
+
+    Args:
+        rows: One session's rows, as :func:`session_rows` gives them.
+
+    Returns:
+        The rows without the folded ones. A verdict that names no earlier row
+        among them is kept as it is.
+    """
+    kept: list[tuple[str, dict]] = []
+    places: dict[str, int] = {}
+    for home, row in rows:
+        place = len(kept)
+        if row.get("type") == "gate_verdict":
+            payload = row.get("payload") or {}
+            earlier = payload.get("supersedes")
+            if isinstance(earlier, str):
+                place = places.get(earlier, place)
+            if isinstance(row.get("event_id"), str):
+                places[row["event_id"]] = place
+            if place < len(kept):
+                first_home, first = kept[place]
+                kept[place] = (first_home, {**first, "payload": payload})
+                continue
+        kept.append((home, row))
+    return kept
 
 
 def session_runs(rows: list[tuple[str, dict]]) -> list[tuple[str, str, list[dict]]]:
@@ -571,7 +614,7 @@ def run_fields(home: str, workflow: str, rows: list[dict]) -> dict[str, str]:
     def payloads(event_type: str) -> list[dict]:
         return [r.get("payload") or {} for r in rows if r.get("type") == event_type]
 
-    ended = payloads("workflow_ended")
+    ended = [p for p in payloads("workflow_ended") if p]  # an empty one hides no outcome
     verify = payloads("verify_result")
     return {
         "workflow": workflow,

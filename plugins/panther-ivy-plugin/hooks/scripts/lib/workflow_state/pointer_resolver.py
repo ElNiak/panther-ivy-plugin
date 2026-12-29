@@ -27,6 +27,7 @@ looks beside its own.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -132,7 +133,7 @@ def resolve(home: str, kind: str, pointer: Any, budget: Budget) -> bytes | Unres
     except (OSError, subprocess.SubprocessError, ValueError, JournalParserMissingError) as exc:
         if budget.remaining() <= 0:
             return Unresolvable(OUT_OF_TIME)
-        return Unresolvable(f"{kind} unreadable: {str(exc).splitlines()[0]}")
+        return Unresolvable(f"{kind} unreadable: {_unread(exc)}")
     return Unresolvable(f"a {kind} citation names nothing a pointer can be read from")
 
 
@@ -154,7 +155,7 @@ def journal_payload(pointer: Any, budget: Budget) -> Any:
     except _OutOfTime:
         return Unresolvable(OUT_OF_TIME)
     except (OSError, ValueError, JournalParserMissingError) as exc:
-        return Unresolvable(f"journal_row unreadable: {str(exc).splitlines()[0]}")
+        return Unresolvable(f"journal_row unreadable: {_unread(exc)}")
 
 
 def row_in(files: Sequence[Path], row_id: str) -> dict[str, Any] | None:
@@ -180,6 +181,29 @@ def row_in(files: Sequence[Path], row_id: str) -> dict[str, Any] | None:
             if isinstance(row, dict) and row.get("id") == row_id:
                 return row
     return None
+
+
+def _unread(exc: Exception) -> str:
+    """Why the target was not read; a closed one is named with what to open."""
+    return what_to_open(exc) or str(exc).splitlines()[0]
+
+
+def what_to_open(exc: Exception) -> str | None:
+    """The closed folder or file behind an error, and the remedy.
+
+    Args:
+        exc: What the read or the listing raised, or an error raised from it.
+
+    Returns:
+        Two sentences, or None for an error of another kind.
+    """
+    cause = exc.__cause__ or exc
+    if not (isinstance(cause, PermissionError) and cause.errno == errno.EACCES and cause.filename):
+        return None
+    real = os.path.realpath(cause.filename)
+    # The first folder on the way that may not be entered, else the path itself.
+    shut = next((f for f in reversed(Path(real).parents) if not os.access(f, os.X_OK)), real)
+    return f"{shut} cannot be read or entered. Change its permissions."
 
 
 def _check_time(budget: Budget) -> None:
@@ -211,14 +235,15 @@ def _journal_payload(pointer: dict[str, Any]) -> Any:
         try:
             entries = load_entries(path)
         except JournalUnreadableError as exc:
-            problems.append(str(exc))
+            problems.append(what_to_open(exc) or str(exc))
             continue
         for entry in entries:
             if isinstance(entry, dict) and entry.get("event_id") == event_id:
                 return entry.get("payload")
     reason = f"no event {event_id} in the {pointer['home']} journal or its archive"
     if problems:
-        reason += f" ({'; '.join(problems)})"
+        # One closed folder keeps every file in it from being read: it is named once.
+        reason += f" ({'; '.join(dict.fromkeys(problems))})"
     return Unresolvable(reason)
 
 

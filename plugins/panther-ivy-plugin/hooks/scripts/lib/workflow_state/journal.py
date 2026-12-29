@@ -13,9 +13,13 @@ left 52 of 200 entries on disk.
 the cross-process half of that race is actually closed.
 """
 
+import re
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable
-
 
 from lib.hook_utils import push_warning
 from lib.workflow_state.context import (
@@ -36,7 +40,25 @@ from lib.workflow_state.schema import (
     build_entry,
     dump_entries,
     load_entries,
+    readable_rows,
 )
+
+
+#: The name of a day's archive; a copy kept beside one under another name is none.
+_ARCHIVE_NAME = re.compile(r"\d{4}-\d{2}-\d{2}\.yaml")
+
+
+@contextmanager
+def _warned(what: str) -> Iterator[None]:
+    """End the block at an ``OSError`` with one warning, *what* and the reason, and go on after it.
+
+    Its callers are hooks: a state folder that cannot be written costs them the journal
+    write, never the rest of their run.
+    """
+    try:
+        yield
+    except OSError as exc:
+        push_warning(f"[ivy-journal] {what}: {type(exc).__name__}: {exc}")
 
 
 def append_journal_event(
@@ -70,7 +92,7 @@ def append_journal_event(
             recorded?" check and its append must be ONE critical section:
             ``journal_lock`` is not reentrant, so a caller cannot wrap this
             function in it, and a check made before the call races a parallel
-            run of the same writer (``record/g1-blueprint-done.py``, hook-review
+            run of the same writer (``record/phase-gates.py``, hook-review
             ticket 44). Keep it pure and quick; it runs under the lock.
         event_id: The row's id, for a writer that cites the row it is writing
             (the gate tally writer cites its ``gate_verdict``): minted by the
@@ -78,8 +100,15 @@ def append_journal_event(
             only whether a row was written. None mints one here.
 
     Returns:
-        True if the event was appended, False if the event type is invalid,
-        None if ``skip_if`` declined it (nothing written).
+        True if the event was appended, False if the event type is invalid or
+        the journal cannot be written (a closed folder, a full disk), each with
+        a warning, None if ``skip_if`` declined it (nothing written). A journal that
+        cannot be read, or that nests too deep to be written back, is moved
+        aside with a warning, and the event starts a fresh one.
+
+    Raises:
+        RecursionError: The event itself nests too deep to be written; a journal
+            that can be read is left as it is.
     """
     if event_type not in _VALID_EVENT_TYPES:
         push_warning(
@@ -190,52 +219,81 @@ def append_journal_event(
             payload[field] = None
 
     state_path = _state_dir(protocol_dir)
-    state_path.mkdir(parents=True, exist_ok=True)
-
     journal_path = state_path / _JOURNAL_FILE
-    with journal_lock(journal_path):
+    with _warned(f"{event_type} not written to {journal_path}"), journal_lock(journal_path):
         try:
             entries = load_entries(journal_path)
         except JournalUnreadableError as exc:
-            # Preserve the bytes rather than appending onto an assumed-empty
-            # list: that path silently replaced 826 live entries with one.
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-            quarantine = journal_path.with_name(f"{journal_path.name}.corrupt-{stamp}")
-            try:
-                journal_path.rename(quarantine)
-            except FileNotFoundError:
-                # An unlocked writer (the ivy-lsp MCP server, until it mirrors
-                # journal_lock) quarantined it first and started a fresh
-                # journal; re-read rather than assuming empty, or this append
-                # would discard the entry that writer just made.
-                entries = load_entries(journal_path)
-            else:
-                push_warning(
-                    f"[ivy-journal] {exc}; moved to {quarantine.name} and "
-                    f"started a fresh journal -- recover it by hand"
-                )
-                entries = []
+            entries = _quarantine(journal_path, str(exc))
         # A quarantined journal reaches here as [], so the precondition sees an
         # empty journal and the append goes ahead -- the fresh file holds nothing.
         if skip_if is not None and skip_if(entries):
             return None
-        entries.append(
-            build_entry(event_type, payload, workflow, phase, session_id, event_id=event_id)
-        )
-        dump_entries(journal_path, entries)
+        entry = build_entry(event_type, payload, workflow, phase, session_id, event_id=event_id)
+        try:
+            dump_entries(journal_path, [*entries, entry])
+        except RecursionError as exc:
+            # The C parser reads nesting that the dumper cannot write back. The write
+            # is tried again beside the journal, the old rows first and then the new
+            # one: an error of the new row alone says nothing against the journal.
+            # Both tries are made from this frame, as the real write is: with less of
+            # the stack in use, a try would pass rows that the real write refuses.
+            with tempfile.TemporaryDirectory(dir=state_path, suffix=".tmp") as scratch:
+                trial = Path(scratch) / _JOURNAL_FILE
+                try:
+                    dump_entries(trial, entries)
+                except RecursionError:
+                    dump_entries(trial, [entry])
+                else:
+                    raise
+            why = f"journal at {journal_path} nests too deep to be written back: {exc}"
+            dump_entries(journal_path, [*_quarantine(journal_path, why), entry])
+        return True
 
-    return True
+    return False
+
+
+def _quarantine(journal_path: Path, why: str) -> list[dict]:
+    """Move a journal no writer can use aside, and return the rows to append to.
+
+    Called with the journal lock held. It preserves the bytes rather than letting
+    the append go onto an assumed-empty list: that path silently replaced 826 live
+    entries with one.
+
+    Args:
+        journal_path: The journal file.
+        why: What is wrong with it, for the warning.
+
+    Returns:
+        ``[]``, or the rows of the journal another writer has started since.
+    """
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    aside = journal_path.with_name(f"{journal_path.name}.corrupt-{stamp}")
+    try:
+        journal_path.rename(aside)
+    except FileNotFoundError:
+        # An unlocked writer (the ivy-lsp MCP server, until it mirrors
+        # journal_lock) quarantined it first and started a fresh
+        # journal; re-read rather than assuming empty, or this append
+        # would discard the entry that writer just made.
+        return load_entries(journal_path)
+    push_warning(
+        f"[ivy-journal] {why}; moved to {aside.name}, and the next event "
+        f"starts a fresh journal -- recover it by hand"
+    )
+    return []
 
 
 def get_journal_entries(protocol_dir: str, last_n: int = 20) -> list[dict]:
-    """Read the last N entries from the workflow journal.
+    """Read the entries a reader can use among the last N of the workflow journal.
 
     Args:
         protocol_dir: Path to the protocol directory.
-        last_n: Number of recent entries to return.
+        last_n: Number of recent entries to look at.
 
     Returns:
-        List of journal entry dicts, newest last.
+        Those of them that can be read, newest last, each with a mapping as its payload
+        (``schema.readable_rows``).
     """
     journal_path = _state_dir(protocol_dir) / _JOURNAL_FILE
     try:
@@ -246,13 +304,70 @@ def get_journal_entries(protocol_dir: str, last_n: int = 20) -> list[dict]:
         # so a session would cold-start and never learn why.
         push_warning(f"[ivy-journal] journal unreadable, treating as empty: {exc}")
         return []
-    return entries[-last_n:] if last_n < len(entries) else entries
+    return readable_rows(entries[-last_n:] if last_n < len(entries) else entries)
+
+
+def _not_held(archive: list[dict], rows: list[dict]) -> list[dict]:
+    """The *rows* that *archive* does not hold yet, in their order.
+
+    A row is known by its ``event_id``, and one without an id, or with an empty one, is compared
+    whole. The rows are compared with the archive only, never with each other: one with the id
+    of an archived row, or with no id and equal to one, is taken for that row. A row can be any
+    value: a journal that was edited by hand can hold one that is not a mapping.
+    """
+
+    def row_id(row: object) -> str | None:
+        event_id = row.get("event_id") if isinstance(row, dict) else None
+        return event_id if event_id and isinstance(event_id, str) else None
+
+    held = {row_id(row) for row in archive}
+    return [
+        row
+        for row in rows
+        if (row not in archive if row_id(row) is None else row_id(row) not in held)
+    ]
+
+
+def _newest_earlier_archive(archive_path: Path) -> list[dict]:
+    """The rows of the newest archive of a day before the one *archive_path* is for.
+
+    One that cannot be read is passed over with a warning: it stays so on every later
+    day, and a rotation that waited for it would let the journal grow without end.
+
+    Args:
+        archive_path: The archive that the rotation writes; it need not exist yet.
+
+    Returns:
+        The rows, or ``[]`` when there is no earlier archive or it cannot be read.
+    """
+    name = "archives"
+    try:
+        names = (path.name for path in archive_path.parent.iterdir())
+        earlier = [n for n in names if _ARCHIVE_NAME.fullmatch(n) and n < archive_path.name]
+        if not earlier:
+            return []
+        name = f"archive {max(earlier)}"
+        return load_entries(archive_path.with_name(max(earlier)))
+    except FileNotFoundError:
+        return []
+    except (OSError, JournalUnreadableError) as exc:
+        push_warning(f"[ivy-journal] earlier {name} not compared: {exc}")
+        return []
 
 
 def rotate_journal(protocol_dir: str, max_entries: int = 200) -> None:
     """Archive oldest entries when journal exceeds max_entries.
 
-    Moves the oldest half to ``journal-archive/YYYY-MM-DD.yaml``.
+    Moves the oldest half to ``journal-archive/YYYY-MM-DD.yaml``. When the
+    journal or that archive cannot be read, or nests too deep to be written back,
+    the rotation is skipped with a warning and both files stay as they are. A
+    folder that cannot be written ends it with a warning too; the archive may then
+    already hold the older half, which stays in the journal as well. The next rotation,
+    on that day or a later one, adds only the rows that neither its own archive nor the
+    newest earlier one holds, and writes no archive when there are none. Older archives
+    are not read: a row can be archived twice when rotations fail this way on two days and
+    the second day's archive took newer rows, or when the newest earlier archive cannot
+    be read, which gives a warning.
 
     Args:
         protocol_dir: Path to the protocol directory.
@@ -261,7 +376,7 @@ def rotate_journal(protocol_dir: str, max_entries: int = 200) -> None:
     journal_path = _state_dir(protocol_dir) / _JOURNAL_FILE
     # The whole split is one critical section: an append landing between the
     # read and the truncate would be archived and dropped in the same breath.
-    with journal_lock(journal_path):
+    with _warned(f"{journal_path} not rotated"), journal_lock(journal_path):
         try:
             entries = load_entries(journal_path)
         except JournalUnreadableError as exc:
@@ -278,7 +393,6 @@ def rotate_journal(protocol_dir: str, max_entries: int = 200) -> None:
         keep_entries = entries[split_at:]
 
         archive_dir = _state_dir(protocol_dir) / _JOURNAL_ARCHIVE_DIR
-        archive_dir.mkdir(parents=True, exist_ok=True)
         archive_name = datetime.now(timezone.utc).strftime("%Y-%m-%d") + ".yaml"
         archive_path = archive_dir / archive_name
 
@@ -290,7 +404,23 @@ def rotate_journal(protocol_dir: str, max_entries: int = 200) -> None:
 
         # Archive first, truncate second, both through the atomic writer. A
         # crash between the two leaves the archived half present in both
-        # files -- visible and recoverable by hand rather than lost. Nothing
-        # detects or de-duplicates that; a length check cannot see it.
-        dump_entries(archive_path, existing_archive + archive_entries)
-        dump_entries(journal_path, keep_entries)
+        # files -- visible and recoverable by hand rather than lost. The next
+        # rotation leaves out the rows that archive holds; a length
+        # check cannot see them. A kept half that cannot be written would leave
+        # the same double, so it is tried beside the journal before the archive
+        # is written.
+        try:
+            with tempfile.TemporaryDirectory(dir=journal_path.parent, suffix=".tmp") as scratch:
+                dump_entries(Path(scratch) / _JOURNAL_FILE, keep_entries)
+            earlier = _newest_earlier_archive(archive_path)
+            fresh = _not_held(earlier + existing_archive, archive_entries)
+            # An archive with no row would be the newest one, and hide the rows from
+            # the next day's rotation.
+            if fresh:
+                dump_entries(archive_path, existing_archive + fresh)
+            dump_entries(journal_path, keep_entries)
+        except RecursionError as exc:
+            push_warning(
+                f"[ivy-journal] skipping rotation: the journal at {journal_path} or its "
+                f"archive {archive_name} nests too deep to be written back: {exc}"
+            )

@@ -24,6 +24,7 @@ unless ``IVY_LSP_ABSENT=1`` states the absence (``tests/_parity.py``).
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -202,6 +203,12 @@ def test_compile_success(parser, server):
 
 
 def test_compile_fail(parser, server):
+    """The summary reaches the hook as the header's Detail, not as a body section.
+
+    The body's ``### Error Summary`` would repeat the header's ``**Detail**``,
+    so the engine prints it only when no other field states the summary. Here the outcome's detail does, so ``error`` carries it
+    and ``error_summary`` is None.
+    """
     result = parser(
         server(
             "ivy_compile",
@@ -216,7 +223,30 @@ def test_compile_fail(parser, server):
 
     assert result.tool == "ivy_compile"
     assert result.status == "FAIL"
-    assert result.error_summary == "error: undefined symbol `foo`"
+    assert result.error == "error: undefined symbol `foo`"
+    assert result.error_summary is None, "the body must not repeat the header's Detail"
+
+
+# --------------------------------------------------------------- ivy_iut_test
+
+
+def test_an_untested_iut_run_reads_incomplete_aborted_with_its_cause(parser, server):
+    """``record/workflow-error.py`` tells this row from a time-out by its reason."""
+    from ivy_lsp.mcp.tools.iut_testing import _verdict_outcome
+
+    cause = "The tester was still running when graded"
+    data = {
+        "verdict": "incomplete",
+        "test_name": "t",
+        "iut_name": "picoquic",
+        "protocol": "quic",
+        "output_dir": "/o",
+        "error": cause,
+    }
+    result = parser(server("ivy_iut_test", {**data, "outcome": _verdict_outcome(data)}))
+
+    assert (result.status, result.reason) == ("INCOMPLETE", "aborted")
+    assert result.error == cause
 
 
 # ------------------------------------------------- error / timeout / truncation
@@ -259,12 +289,16 @@ def test_both_ivy_lsp_timeout_paths_render_the_note_line(parser, message):
     assert result.reason == "timeout"
 
 
-def test_a_truncated_reply_keeps_its_header_whole(parser, server, monkeypatch):
-    """Drive the server's REAL truncation rather than hand-writing the trailer.
+def test_a_truncated_reply_keeps_its_header_whole(
+    parser, server, monkeypatch, posttooluse_seeds
+):
+    """Drive the server's REAL cut rather than hand-writing its closing line.
 
     ``_format_result`` cuts the body only and puts the header on after the
     cut, so a reply far over ``max_result_chars`` still states every value a
-    hook reads, an ``ivy_iut_test`` result's fields among them.
+    hook reads, an ``ivy_iut_test`` result's fields among them. No session
+    resolves here, so the closing line is the one ``PostToolUseSeeds.truncate``
+    builds: this pins that copy against ``_cut_and_close``.
     """
     from ivy_lsp.infra.config import reset_config
 
@@ -294,6 +328,15 @@ def test_a_truncated_reply_keeps_its_header_whole(parser, server, monkeypatch):
     assert result.header["output_dir"] == "/o"
     assert result.kv["Test"] == "t"
     assert result.kv["IUT"] == "picoquic"
+
+    # The seed builder's closing line, for a body as long as the server's.
+    closing = re.search(r"\n\n---\n\*Cut at 60 of (\d+) characters\. ", text)
+    assert closing is not None, text[-300:]
+    header = text.split("\n\n", 1)[0]
+    rebuilt = posttooluse_seeds.truncate(
+        header + "\n\n" + "x" * int(closing.group(1)), at=60
+    )
+    assert text[closing.start() :] == rebuilt[len(header) + 2 + 60 :]
 
 
 # ------------------------------------------------------------------- banner
@@ -378,19 +421,23 @@ def test_a_failing_run_reaches_the_hook_as_its_own_formatter(
     2. ivy-lsp ``0e0d5d2`` put ``error_summary`` in that chain, so the one field
        surviving the short-circuit finally said something.
     3. The short-circuit itself was the deeper defect. ``success: False``
-       conflated an error envelope ("Docker setup failed") with a domain failure
+       conflated an error envelope ("File not found: x.ivy") with a domain failure
        (a verification that ran and found errors), and routing both to
        ``format_error`` made ``_format_ivy_verify``'s whole failure path dead
        code.
     4. The reply header states the FAIL the handler derived, so a consumer
        keying off ``status == "FAIL"`` reads it from the header, whatever the
        body's heading says.
+    5. The body's ``### Error Summary`` repeated the header's ``**Detail**``,
+       so the engine prints it only when no other field states the summary. The summary reaches the hook as ``error``
+       (the Detail), and ``error_summary`` is None.
     """
     result = parser(server(tool_name, data))
 
     assert result.tool == tool_name
     assert result.status == "FAIL"
-    assert result.error_summary == "bad", "the summary must reach the hook"
+    assert result.error == "bad", "the summary must reach the hook"
+    assert result.error_summary is None, "the body must not repeat the header's Detail"
 
 
 def test_a_timed_out_run_is_incomplete_and_neither_pass_nor_fail(parser, server):
@@ -400,7 +447,10 @@ def test_a_timed_out_run_is_incomplete_and_neither_pass_nor_fail(parser, server)
     are 900 s timeouts, and until ivy-lsp ``bb5d549`` they rendered
     `## Verification: FAIL` -- asserting a failure the run never produced, while
     the same payload carried "nothing verified (timed out)". The reply header
-    states INCOMPLETE ``timeout``.
+    states INCOMPLETE ``timeout``, and its ``**Detail**`` is the only place
+    the summary is stated: the body's
+    ``### Error Summary`` repeated it, so the engine prints that section only
+    when no other field states the summary.
     """
     result = parser(
         server(
@@ -417,18 +467,19 @@ def test_a_timed_out_run_is_incomplete_and_neither_pass_nor_fail(parser, server)
     assert result.tool == "ivy_verify"
     assert result.status == "INCOMPLETE"
     assert result.outcome() == "incomplete", "a timeout is not a failure"
-    assert result.error_summary == "Timed out after 900.0s"
+    assert result.error == "Timed out after 900.0s"
+    assert result.error_summary is None, "the body must not repeat the header's Detail"
 
 
 @pytest.mark.parametrize("tool_name", ["ivy_verify", "ivy_compile"])
 def test_an_error_envelope_reaches_the_hook_as_error(parser, server, tool_name):
     """An envelope has no per-tool shape, so `format_error` stays right for it.
 
-    The discriminator is the payload, not the tool: `core/verification.py`
+    The discriminator is the payload, not the tool: `mcp/tools/verification.py`
     builds a real result with no `message`, while the error paths set one.
     The header says ERROR: the tool broke, it refuted nothing.
     """
-    data = {"success": False, "message": "Docker setup failed (exit 1)"}
+    data = {"success": False, "message": "File not found: x.ivy"}
     tools = _parity.import_engine("ivy_lsp.mcp.tools")
     result = parser(
         tools._format_result(
@@ -438,7 +489,7 @@ def test_an_error_envelope_reaches_the_hook_as_error(parser, server, tool_name):
 
     assert result.tool is None
     assert result.status == "ERROR"
-    assert result.error == "Docker setup failed (exit 1)"
+    assert result.error == "File not found: x.ivy"
 
 
 # ----------------------------------------------------------------- fixtures
@@ -469,3 +520,58 @@ def test_captured_posttooluse_fixtures_parse(
 
     assert result.tool == expected_tool
     assert result.status == expected_status
+
+
+# ------------------------------------------- the first-run case's coverage strings
+
+#: The recorded replies ``tests/test_first_run_case.py`` feeds the reviewer, and which of the
+#: first-run case's turn-4 strings each holds: every one on a tagged minip; only the manifest's
+#: when the tag's one witness is ``require true``; none on an untagged scope, or in the gaps
+#: reply, which names no manifest.
+FIRST_RUN_REPLIES = [
+    ("ivy_coverage_stats_minip_covered", "all"),
+    ("ivy_coverage_stats_minip_trivial_tag", "manifest"),
+    ("ivy_coverage_stats_minip_untagged", "none"),
+    ("ivy_coverage_gaps_minip_covered", "none"),
+]
+
+
+def _turn_four_strings() -> list[str]:
+    """The strings the first-run case's turn-4 "reviewed" ending wants in one ``ivy_coverage`` result."""
+    case_file = PLUGIN_ROOT / "scripts" / "probe" / "cases" / "first-run.json"
+    case = json.loads(case_file.read_text(encoding="utf-8"))
+    for turn in case["expect"]["turns"]:
+        for branch in turn.get("any_of", []):
+            if turn["message"] == 4 and branch["name"] == "reviewed":
+                return next(
+                    entry["contains"]
+                    for entry in branch["tool_results"]
+                    if entry["tool"] == "ivy_coverage"
+                )
+    raise AssertionError("first-run.json has no turn-4 'reviewed' ending reading ivy_coverage")
+
+
+@pytest.mark.parametrize(
+    ("name", "holds"), FIRST_RUN_REPLIES, ids=[name for name, _ in FIRST_RUN_REPLIES]
+)
+def test_the_first_run_cases_coverage_strings_read_todays_reply(server, name, holds):
+    """The case's turn-4 strings are in the stats reply today's engine renders, and only there.
+
+    Engine Landing 154 moved this reply to markdown, and the case kept JSON fragments no reply
+    could hold (Workflow Navigation Landing 38). Each recorded ``_result`` is rendered again with
+    today's engine, so a formatter change that drops the bar line or the Manifests bullet fails
+    here, offline, and not at the go/no-go's paid run; the recorded text the first-run test reads
+    must agree with that render.
+    """
+    payload = json.loads((FIXTURE_DIR / f"{name}.transcript.json").read_text(encoding="utf-8"))
+    strings = _turn_four_strings()
+    wanted = {
+        "all": set(strings),
+        "manifest": {s for s in strings if "minip1_requirements.yaml" in s},
+        "none": set(),
+    }[holds]
+    rendered = server("ivy_coverage", payload["_result"])
+    recorded = "\n".join(block["text"] for block in payload["tool_response"])
+
+    assert {s for s in strings if s in rendered} == wanted, rendered
+    assert {s for s in strings if s in recorded} == wanted, recorded

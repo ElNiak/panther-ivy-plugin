@@ -8,7 +8,8 @@ server evidence supports is ``server_evidence.mcp_section``'s; what reads the ca
 module's.
 
 Statusline Repair ticket 62, landing ticket 45's rulings R1 and R5. After this session's MCP server
-dies, Claude Code starts a new one for the next ivy-tools call (a *relaunch*; ``CONTEXT.md``).
+dies, Claude Code starts a new one for the next ivy-tools call in a headless session (a
+*relaunch*; ``CONTEXT.md``); an interactive one waits for the user's ``/mcp``.
 PreToolUse ``mcp/health.py`` runs before that reconnect, so it meets only the dead PID file,
 unlinks it and records ``down``. The call then succeeds on the new server, and nothing wrote ``mcp``
 again: the bar read ``mcp:?``, a live process beside a cached ``down``
@@ -51,9 +52,8 @@ from typing import NamedTuple
 from lib import server_evidence
 from lib.statusline_cache import (
     PROVISIONAL,
+    Statusline,
     WriteOutcome,
-    read_session_section_from_hook,
-    update_session_section_from_hook,
 )
 
 #: The cached statuses a heal may replace (45's R5). ``starting`` is deliberately absent: the
@@ -90,7 +90,7 @@ class McpHeal(NamedTuple):
 def _recorded_at(section: dict[str, object]) -> float | None:
     """The section's ``last_checked_at`` as a POSIX timestamp, or ``None`` with no readable one.
 
-    Every writer stamps in UTC with an offset (``statusline_cache.shared._now_iso``). A stamp
+    The statusline library stamps every write of ``mcp`` in UTC with an offset. A stamp
     without one would be read as local time, so it counts as unreadable.
     """
     stamp = section.get("last_checked_at")
@@ -118,7 +118,8 @@ def heal_mcp_section(session_id: str) -> McpHeal:
         The :class:`McpHeal`: the status met, and either the check that declined or the write's
         unread outcome.
     """
-    current = read_session_section_from_hook(session_id, "mcp")
+    statusline = Statusline(session_id)
+    current = statusline.read("mcp")
     if current is None:
         return McpHeal(None, "no cached mcp of this session's", None)
     status = current.get("status")
@@ -160,7 +161,7 @@ def heal_mcp_section(session_id: str) -> McpHeal:
     return McpHeal(
         status,
         None,
-        update_session_section_from_hook(session_id, "mcp", {"status": "up"}, skip_if=changed),
+        statusline.write({"mcp": {"status": "up"}}, skip_if=changed),
     )
 
 

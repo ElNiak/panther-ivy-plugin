@@ -38,7 +38,7 @@ states it; the hooks' `lib.hook_utils.resolve_log_dir` mirrors it, pinned by
 
 | Spawn path | What it writes | How it finds the directory |
 |---|---|---|
-| `.mcp.json` → `scripts/start-ivy-server.sh --mode mcp` | the launcher's own lines and the main log `ivy-mcp-<ts>-<pid>.log`, the debug trace `debug-trace.log` (both handed to the engine as `IVY_LSP_LOG_FILE` / `IVY_LSP_DEBUG_LOG_PATH`), then the engine's `events.jsonl` | `workspace-common.sh::resolve_session_log_dir` — one `python3 -c` call into the hooks' resolver; when that call fails, the old bash expression is its stand-in, and the log says so with the call's error output (`Session folder lookup (lib.hook_utils.resolve_log_dir) FAILED; its stand-in is the folder <dir>: <reason>`) |
+| `.mcp.json` → `scripts/start-ivy-server.sh --mode mcp` | the launcher's own lines and the main log `ivy-mcp-<ts>-<pid>.log`, the debug trace `debug-trace.log` (both handed to the engine as `IVY_LSP_LOG_FILE` / `IVY_LSP_DEBUG_LOG_PATH`), then the engine's `events.jsonl` | `workspace-common.sh::resolve_session_log_dir` — one Python call into the hooks' resolver; when that call fails, the old bash expression is its stand-in, and the log says so with the call's error output (`Session folder lookup (lib.hook_utils.resolve_log_dir) FAILED; its stand-in is the folder <dir>: <reason>`) |
 | `.lsp.json` → the same launcher `--mode lsp` | the same, named `ivy-lsp-<ts>-<pid>.log` | the same |
 | Serena's `IvyLanguageServer` (`panther-serena`), which spawns `ivy_lsp` from `PATH` with no launcher and no `IVY_LSP_*` environment | the engine's `events.jsonl` (observability is on by default in the engine since 18) and a main log the engine names itself, `ivy-<mode>-<ts>-<pid>.log` (it was `ivy-lsp.log` until 18) | the engine's own `resolve_session_log_dir` |
 
@@ -169,7 +169,7 @@ docstring, and every resolver is a mirror or a caller of it:
 Step 5 is what gives the LSP `.lsp.json` launches its own session's id:
 Claude Code sets no session variable for an `lspServers` child, which used to
 fall to step 6 and take whichever session started last. The launcher passes
-its own `$PPID`, because the `python3` the resolver runs in is its child.
+its own `$PPID`, because the Python the resolver runs in is its child.
 
 The engine's `get_session_id` (`ivy_lsp/infra/observability/session.py`)
 mirrors lines 2–7 and **pins** the answer once at startup; the launchers

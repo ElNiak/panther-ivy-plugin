@@ -42,6 +42,7 @@ from render.summary.helpers import (
     session_rows,
     session_runs,
     session_used_ivy_tools,
+    votes_closed_once,
 )
 
 
@@ -105,7 +106,7 @@ def build_summary(
     plugin_root = resolve_plugin_root()
     sections: list[str] = []
     left_out: set[tuple[str, str]] = set()
-    for home, workflow, rows in session_runs(session_rows(session_id)):
+    for home, workflow, rows in session_runs(votes_closed_once(session_rows(session_id))):
         relative = f"summaries/{workflow}.md"
         template = load_style_file(plugin_root, relative)
         if not template:

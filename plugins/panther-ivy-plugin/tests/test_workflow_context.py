@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tests._active_workflow import seed_active_workflow
+from tests._module_table import drop_modules
 
 pytestmark = pytest.mark.unit
 
@@ -20,13 +21,10 @@ def _patch_sys_path():
     sys.path.remove(_HOOK_SCRIPTS_DIR)
     # Drop the package AND every loaded submodule so the next test gets a
     # fresh module-level state for things like _WARNED_UNKNOWN_FIELDS.
-    # Without this, any test (including collection-time imports from peer
-    # test files) that loads lib.workflow_state.context leaves a populated
-    # warned-fields set behind, and the subsequent unknown-keys assertion
-    # finds zero new warnings.
-    for mod_name in list(sys.modules):
-        if mod_name == "lib.workflow_state" or mod_name.startswith("lib.workflow_state."):
-            del sys.modules[mod_name]
+    # Without this, a test that reads a flag with unknown fields leaves
+    # them in that set, and a later test that does not empty it gets no
+    # warning for the same fields.
+    drop_modules("lib.workflow_state")
 
 
 def _import_module():
@@ -107,10 +105,8 @@ class TestWorkflowContextCurrent:
         monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         mod = _import_module()
-        # Reset cross-test residue: the autouse fixture deletes the package
-        # entry from sys.modules but the loaded submodule keeps its module-
-        # level state, so the once-per-key warning suppression set bleeds
-        # between tests.
+        # A test file that ran earlier may have left this module loaded with
+        # its warned fields, so empty the set.
         from lib.workflow_state.context import _WARNED_UNKNOWN_FIELDS
         _WARNED_UNKNOWN_FIELDS.clear()
         from lib.hook_utils import drain_warnings

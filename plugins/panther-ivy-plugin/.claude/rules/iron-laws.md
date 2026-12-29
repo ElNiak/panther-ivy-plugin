@@ -56,8 +56,8 @@ plan is approved and the workflow re-activates at Phase 1.5.
   diff offered to the user) for a verification failure, ground it in the
   relevant verification check from the current turn: `ivy_verify` for
   end-of-phase verdicts, or `ivy_compile` + IUT during the dev iteration
-  loop (per `feedback_ivy_verify_slow.md` — formal verification is deferred
-  to end-of-phase + background; compile + IUT carries iteration). Cite which
+  loop (formal verification is slow, so it is deferred to end-of-phase +
+  background; compile + IUT carries iteration). Cite which
   check ran when proposing the fix.
   </instructions>
 
@@ -65,7 +65,8 @@ plan is approved and the workflow re-activates at Phase 1.5.
   These are upstream activities that produce the fix proposal, not the
   proposal itself:
 
-  - The `ivy-debugging-methodology` pre-fix research workflow.
+  - The pre-fix research in
+    `skills/verification-failures/references/debugging-methodology.md`.
   - Hypothesis generation, root-cause analysis, naming candidate edit sites.
   - Reading code, running `ivy_diagnostics`, looking up symbols via LSP.
   - Comment-only edits and RFC-tag annotations that don't change
@@ -77,8 +78,9 @@ plan is approved and the workflow re-activates at Phase 1.5.
 <iron-law name="NO_LAYER_WITHOUT_SCAFFOLD" workflow="build" enforcement="ivy_diagnostics(mode=structural) precondition in build Phase 3">
 
   <instructions>
-  Before writing a *net-new* layer file (e.g., creating `quic_8.ivy` when
-  `quic_7.ivy` is the latest layer in `{prot}_stack/`), ground the decision
+  Before writing a *net-new* layer file (e.g., creating
+  `quic_transport_parameters.ivy` when `quic_connection.ivy` is the latest
+  layer in `{prot}_stack/`), ground the decision
   in `ivy_diagnostics(mode="structural")` returning no
   <severity class="finding" value="ERROR"/>-severity diagnostics for the
   prior layer. Reason: stacking a new layer on top of a structurally broken
@@ -161,8 +163,7 @@ plan is approved and the workflow re-activates at Phase 1.5.
   Operational citations — where each owning workflow applies the staleness
   check:
 
-  - **verify**: Phase 2 runs `ivy_diagnostics` on recently modified files
-    before `ivy_verify`; Phase 4 re-runs `ivy_verify` if any file in the
+  - **refine**: Phase 4 runs `ivy_verify`, and re-runs it if any file in the
     target's include closure changed since the prior PASS.
   - **build**: Phase 3 re-runs `ivy_diagnostics(mode="structural")` on a
     predecessor layer if the closure includes a file edited since the
@@ -203,11 +204,11 @@ Direct CLI alternative `ivy_check quic_server_test_handshake.ivy` is warned by `
 ### NO_LAYER_WITHOUT_SCAFFOLD in flight
 
 ```text
-Author wants: Write quic_8.ivy (a new layer on top of quic_7.ivy).
-Iron law:     Run ivy_diagnostics(mode=structural) on quic_7.ivy first.
-              → SOUND. Write quic_8.ivy is licensed.
-              → ERROR diagnostics. Fix quic_7.ivy, or ask the user to defer
-                each finding (only the user defers), before authoring quic_8.ivy.
+Author wants: Write quic_transport_parameters.ivy (a new layer on top of quic_connection.ivy).
+Iron law:     Run ivy_diagnostics(mode=structural) on quic_connection.ivy first.
+              → SOUND. Write quic_transport_parameters.ivy is licensed.
+              → ERROR diagnostics. Fix quic_connection.ivy, or ask the user to defer
+                each finding (only the user defers), before authoring quic_transport_parameters.ivy.
 ```
 
 Patches to existing layer files (bug fixes, refactors) are out of scope — the rule binds new-layer authoring only.

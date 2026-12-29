@@ -1,6 +1,8 @@
 """Tests for workflow state utilities."""
 
 import importlib
+import os
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -9,6 +11,7 @@ import pytest
 import yaml
 
 from tests._active_workflow import seed_active_workflow
+from tests._module_table import drop_modules
 
 pytestmark = pytest.mark.unit
 
@@ -22,9 +25,7 @@ def _patch_sys_path():
     sys.path.remove(_HOOK_SCRIPTS_DIR)
     # The package goes with every submodule: a submodule left loaded without
     # its parent package cannot be reloaded by the next test that tries.
-    for name in list(sys.modules):
-        if name == "lib.workflow_state" or name.startswith("lib.workflow_state."):
-            del sys.modules[name]
+    drop_modules("lib.workflow_state")
 
 
 def _import_module():
@@ -85,6 +86,57 @@ class TestIsWorkflowStale:
     def test_no_workflow_is_not_stale(self, tmp_path):
         mod = _import_module()
         assert mod.is_workflow_stale(str(tmp_path)) is False
+
+
+class TestOpsSkills:
+    """The ops skills are the ``skills/*-ops`` directories of a plugin root."""
+
+    SKILLS = Path(__file__).resolve().parent.parent / "skills"
+    SHIPPED = {path.name for path in SKILLS.glob("*-ops") if path.is_dir()}
+
+    @staticmethod
+    def _ops_skills(root):
+        return importlib.import_module("lib.workflow_state.context").ops_skills(root)
+
+    def test_an_added_ops_directory_is_found(self, tmp_path):
+        for name in self.SHIPPED | {"extra-ops", "methodology", "devops"}:
+            (tmp_path / "skills" / name).mkdir(parents=True)
+        (tmp_path / "skills" / "notes-ops").write_text("a file, not a skill")
+
+        assert self._ops_skills(tmp_path) == self.SHIPPED | {"extra-ops"}
+
+    def test_a_missing_skills_folder_yields_none(self, tmp_path):
+        assert self._ops_skills(tmp_path) == frozenset()
+
+    def test_an_unreadable_skills_folder_yields_none(self, tmp_path):
+        skills = tmp_path / "skills"
+        skills.mkdir(mode=0o000)
+        try:
+            assert self._ops_skills(tmp_path) == frozenset()
+        finally:
+            skills.chmod(0o755)
+
+    @pytest.mark.parametrize("plugin_root", [None, "elsewhere"])
+    def test_the_import_reads_its_own_plugin(self, tmp_path, plugin_root):
+        """No plugin environment, or one naming another root, changes nothing."""
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_ROOT"}
+        if plugin_root:
+            (tmp_path / plugin_root / "skills" / "other-ops").mkdir(parents=True)
+            env["CLAUDE_PLUGIN_ROOT"] = str(tmp_path / plugin_root)
+        code = (
+            f"import sys; sys.path.insert(0, {_HOOK_SCRIPTS_DIR!r}); "
+            "from lib.workflow_state import OPS_SKILLS; print(*OPS_SKILLS)"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert self.SHIPPED, f"no ops skill under {self.SKILLS}"
+        assert set(done.stdout.split()) == self.SHIPPED
 
 
 class TestMissingDirReturnsNone:
@@ -159,6 +211,8 @@ class TestGetScaffoldStateSafeWarning:
     """
 
     def test_warns_once_via_push_warning(self, tmp_path, monkeypatch, capsys):
+        # A process that has not warned yet: the note that it did lives in the module.
+        drop_modules("lib.workflow_state")
         mod = _import_module()
         # Force get_scaffold_state to raise by writing malformed YAML.
         state_dir = tmp_path / ".panther-ivy"
@@ -167,14 +221,9 @@ class TestGetScaffoldStateSafeWarning:
             "phase: compile\n  : bad-yaml\nlayers: [unclosed\n"
         )
 
-        # Capture push_warning calls and reset the once-per-process flag so the
-        # test is independent of any prior import that may have tripped it.
         calls: list[str] = []
         scaffold_mod = sys.modules["lib.workflow_state.scaffold"]
         monkeypatch.setattr(scaffold_mod, "push_warning", lambda msg: calls.append(msg))
-        monkeypatch.setattr(
-            scaffold_mod, "_SCAFFOLD_STATE_WARNED", False, raising=False
-        )
 
         # Both calls swallow the parse error and return None.
         assert mod.get_scaffold_state_safe(str(tmp_path)) is None
@@ -457,3 +506,97 @@ class TestRotateJournal:
 
         archive_dir = tmp_path / ".panther-ivy" / "journal-archive"
         assert not archive_dir.exists()
+
+
+class TestAWorkflowFileThatCannotBeRead:
+    """A flag the hooks cannot read is no active workflow, whatever is wrong with it."""
+
+    @pytest.fixture(params=[b"workflow: caf\xe9\n", b"started: 2026-99-99\n"], ids=["not_utf8", "no_such_date"])
+    def flag(self, tmp_path, request):
+        path = tmp_path / ".panther-ivy" / "active-workflow"
+        path.parent.mkdir()
+        path.write_bytes(request.param)
+        return path
+
+    def test_a_damaged_file_is_no_active_workflow_and_its_card_says_why(self, tmp_path, flag):
+        mod = _import_module()
+        assert mod.get_active_workflow(str(tmp_path)) is None
+        assert mod.stamp_workflow_session(str(tmp_path), "s-1") is False
+        ok, reason = mod.validate_active_workflow(str(tmp_path))
+        assert ok is False
+        assert reason.startswith("could not read active-workflow file: ")
+
+    def test_a_clear_removes_a_damaged_file_and_records_no_end(self, tmp_path, flag):
+        assert _import_module().clear_active_workflow(str(tmp_path), "completed") is False
+        assert list(flag.parent.iterdir()) == []
+
+    def test_a_folder_that_may_not_be_searched_raises_in_no_reader(self, tmp_path):
+        mod = _import_module()
+        from lib.hook_utils.io import drain_warnings
+
+        seed_active_workflow(str(tmp_path), "refine", "init")
+        folder = tmp_path / ".panther-ivy"
+        folder.chmod(0)
+        try:
+            read = mod.get_active_workflow(str(tmp_path))
+            stamped = mod.stamp_workflow_session(str(tmp_path), "s-1")
+            ok, reason = mod.validate_active_workflow(str(tmp_path))
+            cleared = mod.clear_active_workflow(str(tmp_path), "completed")
+        finally:
+            folder.chmod(0o755)
+        assert (read, stamped, ok, cleared) == (None, False, False, False)
+        assert reason.startswith("could not read active-workflow file: ")
+        # The flag is still there, so a clear that could not remove it says so.
+        assert (folder / "active-workflow").exists()
+        (warning,) = drain_warnings()
+        assert "active-workflow flag not removed" in warning and "PermissionError" in warning
+
+    def test_a_plain_file_in_place_of_the_state_folder_is_still_no_flag(self, tmp_path):
+        (tmp_path / ".panther-ivy").write_text("")
+        assert _import_module().validate_active_workflow(str(tmp_path)) == (True, None)
+
+
+class TestAStateFolderOrATimeTheReadersDidNotExpect:
+    """A start time YAML builds itself, and a folder that may be read but not written."""
+
+    @pytest.mark.parametrize("hours, stale", [(5, True), (1, False)])
+    def test_a_start_time_without_an_offset_is_read_as_utc(self, tmp_path, hours, stale):
+        started = datetime.now(timezone.utc) - timedelta(hours=hours)
+        flag = tmp_path / ".panther-ivy" / "active-workflow"
+        flag.parent.mkdir()
+        flag.write_text(f"workflow: refine\nphase: init\nstarted: {started:%Y-%m-%d %H:%M:%S}\n")
+        mod = _import_module()
+        assert isinstance(mod.get_active_workflow(str(tmp_path))["started"], datetime)
+        assert mod.is_workflow_stale(str(tmp_path)) is stale
+
+    def test_a_clear_in_a_folder_it_may_not_write_warns_and_raises_nothing(self, tmp_path):
+        mod = _import_module()
+        from lib.hook_utils.io import drain_warnings
+
+        seed_active_workflow(str(tmp_path), "refine", "init")
+        folder = tmp_path / ".panther-ivy"
+        drain_warnings()
+        folder.chmod(0o555)
+        try:
+            cleared = mod.clear_active_workflow(str(tmp_path), "completed")
+        finally:
+            folder.chmod(0o755)
+        assert cleared is False
+        assert [p.name for p in folder.iterdir()] == ["active-workflow"]
+        not_recorded, not_removed = drain_warnings()
+        journal = folder / "workflow-journal.yaml"
+        assert f"workflow_ended not written to {journal}: PermissionError: " in not_recorded
+        assert "active-workflow flag not removed (PermissionError: " in not_removed
+
+    def test_a_clear_warns_whatever_error_the_journal_gives(self, tmp_path):
+        """A folder in the lock file's place is no permission error."""
+        mod = _import_module()
+        from lib.hook_utils.io import drain_warnings
+
+        seed_active_workflow(str(tmp_path), "refine", "init")
+        (tmp_path / ".panther-ivy" / "workflow-journal.yaml.lock").mkdir()
+        drain_warnings()
+        assert mod.clear_active_workflow(str(tmp_path), "completed") is False
+        assert mod.get_active_workflow(str(tmp_path)) is None
+        (warning,) = drain_warnings()
+        assert "workflow_ended not written to " in warning and ": IsADirectoryError: " in warning

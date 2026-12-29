@@ -10,24 +10,27 @@ ends. The clear itself is never refused for it. What is pinned here:
   engine said, and no other action is;
 * a held claim is a ticket file under any home's ``.panther-ivy/tickets/``
   (each protocol home and the plugin home, with a workflow flag or without)
-  whose ``claim.session_id`` is the payload's and which has no ``close``;
+  whose ``claim.session_id`` is the payload's and whose ``close`` is no mapping;
 * a claim whose holder is still null is not this session's, and is counted on
   the line so that an empty answer is not read as "none held";
 * a peer's claim, a closed ticket, an unclaimed one, a temporary file and an
   unreadable file are never named, the last counted;
+* a home whose tickets folder cannot be listed is named on the line, with its remedy;
 * every exit path emits a line.
 """
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests._hook_run import plugin_python, run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -101,21 +104,12 @@ def _payload(
 
 
 def _run(tmp_path: Path, payload: dict) -> dict:
-    env = os.environ.copy()
-    env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    env["IVY_OBSERVABILITY_DIR"] = str(tmp_path / "obs")
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        env=env,
-        cwd=str(tmp_path),
-    )
-    assert proc.returncode == 0, proc.stderr
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+    env = {
+        "IVY_WORKSPACE_ROOT": str(tmp_path),
+        "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
+        "IVY_OBSERVABILITY_DIR": str(tmp_path / "obs"),
+    }
+    return run_hook_script(SCRIPT, payload, env=env, cwd=tmp_path, timeout=30)
 
 
 def _context(out: dict) -> str:
@@ -218,6 +212,16 @@ def test_a_peer_claim_a_closed_ticket_and_an_unclaimed_one_are_not_named(tmp_pat
         assert tid not in _context(out)
 
 
+@pytest.mark.parametrize("close", [None, "settled by hand"])
+def test_a_claimed_ticket_whose_close_is_no_mapping_is_still_held(tmp_path, close):
+    path = _ticket(_home(tmp_path, "bgp"), "t-0123456789ab")
+    path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), "close": close}))
+
+    message = _run(tmp_path, _payload())["systemMessage"]
+
+    assert "still holds 1 ticket claim(s): tk:bgp/t-0123456789ab" in message, message
+
+
 def test_a_claim_with_no_recorded_holder_is_counted_not_named(tmp_path):
     tickets = _home(tmp_path, "bgp")
     _ticket(tickets, "t-444444444444", holder=None)
@@ -247,6 +251,7 @@ def test_an_unreadable_ticket_is_counted_and_a_temporary_file_is_skipped(tmp_pat
     tickets = _home(tmp_path, "bgp")
     _ticket(tickets, "t-0123456789ab")
     (tickets / "t-666666666666.yaml").write_text("claim: [unclosed\n")
+    (tickets / "t-888888888888.yaml").write_bytes(b"text: caf\xe9\n")
     # An interrupted write's temporary: not an id-shaped name, never read.
     (tickets / "t-777777777777.yaml.tmp").write_text(
         yaml.safe_dump({"id": "t-777777777777", "claim": {"session_id": SID, "at": "x"}})
@@ -256,8 +261,93 @@ def test_an_unreadable_ticket_is_counted_and_a_temporary_file_is_skipped(tmp_pat
 
     message = out["systemMessage"]
     assert "holds 1 ticket claim" in message
-    assert "1 ticket file(s) unreadable" in message
+    assert "2 ticket file(s) unreadable" in message
     assert "t-777777777777" not in message
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "NotADirectoryError",
+        "FileNotFoundError",
+        pytest.param(
+            "PermissionError",
+            marks=pytest.mark.skipif(os.geteuid() == 0, reason="root lists a mode-000 folder"),
+        ),
+    ],
+)
+def test_a_tickets_folder_that_cannot_be_listed_qualifies_the_answer(tmp_path, error):
+    held = _ticket(_home(tmp_path, "quic"), "t-0123456789ab")
+    folder = _home(tmp_path, "bgp")
+    folder.rmdir()
+    if error == "PermissionError":
+        folder.mkdir(mode=0)
+    elif error == "FileNotFoundError":
+        folder.symlink_to(tmp_path / "gone")
+    else:
+        folder.write_text("a file, where the folder should be")
+
+    try:
+        beside_a_claim = _run(tmp_path, _payload())["systemMessage"]
+        held.unlink()
+        alone = _run(tmp_path, _payload())["systemMessage"]
+    finally:
+        if error == "PermissionError":
+            folder.chmod(0o755)
+
+    clause = f"; tickets folder of bgp not listed ({error}: "
+    remedy = {
+        "NotADirectoryError": "Move or remove the file in its place",
+        "FileNotFoundError": "Repair or remove the link",
+        "PermissionError": f"{folder} cannot be read or entered. Change its permissions",
+    }[error]
+    assert beside_a_claim.startswith("[ivy-claims] this session still holds 1 ticket claim(s): ")
+    assert "tk:quic/t-0123456789ab" in beside_a_claim and clause in beside_a_claim
+    assert alone.startswith(f"[ivy-noop] this session holds no ticket claim{clause}")
+    assert alone.endswith(f"), no claim there was judged. {remedy}")
+
+
+def test_each_folder_that_cannot_be_listed_is_named_beside_the_unreadable_count(tmp_path):
+    _ticket(_home(tmp_path, "quic"), "t-0123456789ab").write_text("{ not: [yaml")
+    for name in ("bgp", "minip"):
+        folder = _home(tmp_path, name)
+        folder.rmdir()
+        folder.write_text("a file, where the folder should be")
+
+    message = _run(tmp_path, _payload())["systemMessage"]
+
+    said = " was judged. Move or remove the file in its place; "
+    assert "; tickets folder of bgp not listed (" in message
+    assert "; tickets folder of minip not listed (" in message
+    assert message.count(said) == 1 and message.endswith(said.removesuffix("; "))
+    assert "; 1 ticket file(s) unreadable" in message
+
+
+def test_a_hand_edited_ticket_is_read_under_an_ascii_locale(tmp_path, monkeypatch):
+    ticket = _ticket(_home(tmp_path, "bgp"), "t-0123456789ab", text="Land the caf\u00e9")
+    ticket.write_text(
+        yaml.safe_dump(yaml.safe_load(ticket.read_text()), allow_unicode=True), encoding="utf-8"
+    )
+    for name, value in {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}.items():
+        monkeypatch.setenv(name, value)
+    probe = [plugin_python(), "-c", "import locale; print(locale.getpreferredencoding(False))"]
+    default = subprocess.run(
+        probe, capture_output=True, text=True, check=True, timeout=30, env=dict(os.environ)
+    ).stdout.strip()
+    assert codecs.lookup(default).name == "ascii", "a read by the locale would not fail"
+
+    out = _run(tmp_path, _payload())
+
+    assert "unreadable" not in out["systemMessage"]
+    assert "Land the caf\u00e9" in _context(out)
+
+
+def test_a_home_with_no_tickets_folder_is_not_mentioned(tmp_path):
+    _home(tmp_path, "bgp").rmdir()
+
+    message = _run(tmp_path, _payload())["systemMessage"]
+
+    assert message == "[ivy-noop] this session holds no ticket claim"
 
 
 # --- the quiet exits ----------------------------------------------------------

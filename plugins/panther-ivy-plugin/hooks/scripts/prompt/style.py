@@ -33,8 +33,8 @@ violations to the model.** `record/return-shape.py` reads a subagent's reply
 back against contract §6 and, on a violation, writes
 `error{pattern: "return_shape_violation"}` and emits an `[ivy-return]` line. That
 is durable and user-visible, and it reaches the orchestrator *nowhere*:
-SubagentStop rejects `hookSpecificOutput`, so its `additionalContext` is dropped,
-and its `systemMessage` was measured not to reach the model either. The
+`additionalContext` at SubagentStop goes to the subagent that stops, never to the
+orchestrator, and `systemMessage` was measured not to reach the model either. The
 orchestrator -- the only party who could act on a malformed return -- never
 learned, and the failure surfaced later as a dispatch that did not chain, with
 nothing pointing at the cause.
@@ -62,17 +62,36 @@ warning naming it.
 discard abandoned gate fan-outs.** A gate fan-out is the three critics
 dispatched for one gate in one turn; ``record/return-shape.py`` counts each
 return into the side-state slot ``GATE_TALLY`` and deletes the tally on the
-third. A tally still short of three when the next prompt arrives belongs to a
-fan-out that was abandoned (an interrupt, a harness that stopped), and left in
-place it was completed by the next re-fan with stale verdicts. Every such tally
-is discarded here with no ``gate_verdict`` -- the gate stays owed and the drain
-re-fans it from empty -- and the user and the model are told which gate and how
-many of the three had returned. It runs before every other path of this hook,
-needs no workflow (the tally is session state, not journal state), and rides
-this hook's one envelope. No age guard: a prompt queued while critics run fires
-UserPromptSubmit only after all of them returned (measured, ticket 42 Step 0.2).
+third. A tally still short of three at a prompt of the user, with no critic of it
+running in the background, belongs to a fan-out that was abandoned (an interrupt, a
+harness that stopped), and left in place it was completed by the next re-fan with
+stale verdicts. Every such tally is discarded here with no ``gate_verdict`` -- the
+gate stays owed and the drain re-fans it from empty -- and the user and the model are
+told which gate and how many of the three had returned. It runs before every other
+path of this hook, needs no workflow (the tally is session state, not journal state),
+and rides this hook's one envelope.
+
+A round whose critics run in the background is kept: the turn ends while they run, so
+the user is free to type, and what is typed says nothing of the round. It is kept
+while one of its critics, launched or resumed with a message, has not been seen to stop
+(``running_critics``), and both the user and the model are told, because the gate
+reads as owed until the third vote. The round still ends at a prompt that finds no
+dispatch, resumption or vote of it in the last ten minutes (``ROUND_KEPT_FOR``),
+because not every critic's end reaches this session. Critics in the foreground need no
+such time: a prompt queued while they run fires UserPromptSubmit only after all of
+them returned.
+
+A notice that Claude Code delivers as a prompt (``is_delivered_notice``) discards
+nothing: nobody typed it, and it does not say that the fan-out was abandoned. It
+can come from an unrelated background task, or arrive between two critics that
+are dispatched one after another. So a dead tally outlives a notice, until a
+prompt of the user or the gate's next fan-out. A tally that a notice or a kept round's
+prompt leaves is marked ``after_notice``: the next dispatch joins it only when the
+critic's number shows that it goes on, and starts a new round otherwise
+(``record/agent-dispatch.py``).
 """
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -84,6 +103,7 @@ from lib.hook_utils import (  # noqa: E402
     run_hook_main,
 )
 from lib.hook_utils.session import payload_session_id  # noqa: E402
+from lib.orchestrator_entry import is_delivered_notice  # noqa: E402
 from lib.style_utils import compose_style, resolve_plugin_root  # noqa: E402
 from lib.workflow_state import (  # noqa: E402
     JournalParserMissingError,
@@ -125,36 +145,77 @@ def _save_reported(session_id: str, ids: set[str]) -> None:
     )
 
 
-def _discard_abandoned_fan_outs(session_id: str) -> str:
-    """Discard every gate tally short of three returns (ticket 27, R5).
+def _settle_open_fan_outs(session_id: str) -> str:
+    """Discard every gate tally short of three returns that no running critic keeps.
 
     Args:
         session_id: The calling session; the tally is keyed by it.
 
     Returns:
-        One ``[ivy-gate] ... fan-out abandoned`` line per discarded gate,
-        newline-joined, or "" when nothing was open.
+        One ``[ivy-gate] ... fan-out abandoned`` or ``... fan-out kept`` line per open
+        gate, newline-joined, or "" when nothing was open.
     """
     store = _reported_store(session_id)
-    from lib.gate_tally import is_complete, tally_entries
+    from lib.gate_tally import (
+        ROUND_KEPT_FOR,
+        is_complete,
+        running_critics,
+        tally_entries,
+    )
     from lib.side_state import DELETE, GATE_TALLY
+
+    now = datetime.now(timezone.utc)
+
+    def settle(tally):
+        # Judged under the slot's lock: a return can have come since the read below.
+        if tally is None:
+            return DELETE
+        if is_complete(tally_entries(tally)):
+            return tally
+        return {**tally, "after_notice": True} if running_critics(tally, now) else DELETE
 
     lines = []
     for gate in sorted(store.read(GATE_TALLY) or {}):
-        # Re-checked under the slot's lock: only a short tally is discarded.
-        change = store.update(
-            GATE_TALLY,
-            lambda v: v if v is not None and is_complete(tally_entries(v)) else DELETE,
-            key=gate,
-        )
-        if not change.applied or change.previous is None or change.current is not None:
+        change = store.update(GATE_TALLY, settle, key=gate)
+        if not change.applied or change.previous is None:
             continue
-        returned = len(tally_entries(change.previous))
-        lines.append(
-            f"[ivy-gate] {gate.upper()} fan-out abandoned "
-            f"({returned} of 3 returned); tally discarded, gate still owed"
-        )
+        returned = f"({len(tally_entries(change.previous))} of 3 returned)"
+        running = running_critics(change.current, now)
+        if change.current is None:
+            lines.append(
+                f"[ivy-gate] {gate.upper()} fan-out abandoned {returned}; "
+                "tally discarded, gate still owed; a reply of its critics that comes "
+                "later is not counted: dispatch three new ones"
+            )
+        elif running:
+            seen, run = ("has", "it runs") if running == 1 else ("have", "they run")
+            lines.append(
+                f"[ivy-gate] {gate.upper()} fan-out kept {returned}: {running} of its "
+                f"critics {seen} not been seen to stop; do not fan the gate out again "
+                f"while {run}. A prompt later than {ROUND_KEPT_FOR // timedelta(minutes=1)} minutes "
+                "after the round's last dispatch, resumption or vote discards it"
+            )
     return "\n".join(lines)
+
+
+def _mark_notice(session_id: str) -> None:
+    """Mark every open gate tally: a delivered notice came since its round began.
+
+    Args:
+        session_id: The calling session; the tally is keyed by it.
+    """
+    store = _reported_store(session_id)
+    from lib.side_state import DELETE, GATE_TALLY
+
+    def mark(tally):
+        # The last return can have closed the tally since the read below.
+        if tally is None:
+            return DELETE
+        # A list, an older shape, is dropped by the next dispatch as it is.
+        return {**tally, "after_notice": True} if isinstance(tally, dict) else tally
+
+    for gate in store.read(GATE_TALLY) or {}:
+        store.update(GATE_TALLY, mark, key=gate)
 
 
 def _unreported_violations(ctx: "WorkflowContext | None", session_id: str) -> str:
@@ -190,7 +251,7 @@ def _unreported_violations(ctx: "WorkflowContext | None", session_id: str) -> st
     for entry in entries:
         if entry.get("type") != "error":
             continue
-        payload = entry.get("payload") or {}
+        payload = entry["payload"]
         if payload.get("pattern") != "return_shape_violation":
             continue
         event_id = str(entry.get("event_id") or "")
@@ -268,7 +329,7 @@ def _active_agent(ctx: "WorkflowContext", session_id: str) -> str | None:
     for entry in reversed(entries):
         if entry.get("type") != "progress":
             continue
-        payload = entry.get("payload") or {}
+        payload = entry["payload"]
         if payload.get("kind") != "agent_dispatch_start":
             continue
         if str(entry.get("session_id") or "") != session_id:
@@ -289,9 +350,9 @@ def _emit(
     *,
     noop: bool = False,
 ) -> None:
-    """Emit this hook's one envelope, carrying the R5 discard lines if any.
+    """Emit this hook's one envelope, carrying the lines of the open fan-outs if any.
 
-    The discard lines lead both channels: the user's line and the model's
+    Those lines lead both channels: the user's line and the model's
     context. Without them a ``noop`` stays a filterable ``[ivy-noop]`` line;
     with them it is not a no-action any more, so it loses the marker.
     """
@@ -338,8 +399,13 @@ def main() -> int:
     plugin_root = resolve_plugin_root()
     # R5, first: it concerns this session's side state, not its workflow, so
     # it must survive every early exit below (including another session's
-    # workflow suppressing the overlay).
-    gate_notice = _discard_abandoned_fan_outs(session_id)
+    # workflow suppressing the overlay). A delivered notice does not say that a
+    # fan-out was abandoned, so it discards none.
+    gate_notice = ""
+    if is_delivered_notice(payload.get("prompt")):
+        _mark_notice(session_id)
+    else:
+        gate_notice = _settle_open_fan_outs(session_id)
     # Ask for THIS session's workflow, rather than resolving bare and then
     # rejecting what comes back. Bare resolution defeats the check below: it
     # falls through to workspace-global `active_group`, so the moment a peer

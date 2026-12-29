@@ -30,13 +30,14 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
+from tests._hook_run import plugin_python
 from tests._selection import write_selection
+from tests._statusline_files import workspace_digest
 
 pytestmark = pytest.mark.unit
 
@@ -215,8 +216,8 @@ class TestNoOpWhenCacheMatches:
         assert "already mirrors active-workflow (build)" in out["systemMessage"]
         # Strongest check: the cache file was NOT rewritten.
         assert before_mtime == after_mtime, (
-            "cache file mtime changed despite no-op match; update_section "
-            "should be skipped when payload equals existing cache_workflow"
+            "cache file mtime changed despite no-op match; the write "
+            "should be skipped when the payload equals the cached workflow section"
         )
 
 
@@ -373,7 +374,7 @@ class TestRaisingGetcwd:
         env.pop("IVY_WORKSPACE_ROOT", None)
         env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
         proc = subprocess.run(
-            [sys.executable, "-c", wrapper],
+            [plugin_python(), "-c", wrapper],
             input=json.dumps(
                 {"session_id": SESSION_ID, "hook_event_name": "SessionStart"}
             ),
@@ -442,10 +443,7 @@ class TestNoLegacyMigration:
     def test_a_legacy_cache_file_is_left_in_place(self, tmp_path: Path, run_hook):
         ws_root, _ = _setup_workspace(tmp_path)
         cache_root = tmp_path / "cache_root"
-        sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
-        from lib.statusline_cache import _workspace_digest
-
-        legacy = cache_root / _workspace_digest(str(ws_root)) / "statusline.json"
+        legacy = cache_root / workspace_digest(ws_root) / "statusline.json"
         legacy.parent.mkdir(parents=True, exist_ok=True)
         legacy.write_text(json.dumps({"version": 1, "legacy": "probe-39-legacy"}))
 

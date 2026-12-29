@@ -25,6 +25,8 @@ from types import ModuleType
 
 import pytest
 
+from tests._module_table import drop_modules
+
 pytestmark = pytest.mark.unit
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "hooks" / "scripts"
@@ -32,11 +34,6 @@ sys.path.insert(0, str(SCRIPTS))
 
 _PACKAGE = "lib.hook_utils"
 _ABSENT = object()
-
-
-def _package_modules() -> list[str]:
-    """Every ``sys.modules`` key of the package, the package itself included."""
-    return [name for name in sys.modules if name == _PACKAGE or name.startswith(_PACKAGE + ".")]
 
 
 @pytest.fixture(scope="module")
@@ -54,7 +51,7 @@ def left_in_a_reimported_module() -> Iterator[ModuleType]:
     Teardown puts back every saved entry and the parent package's attribute, so no later test in
     this worker meets a changed import state.
     """
-    saved = {name: sys.modules.pop(name) for name in _package_modules()}
+    saved = drop_modules(_PACKAGE)
     parent = importlib.import_module("lib")
     attribute = getattr(parent, "hook_utils", _ABSENT)
 
@@ -62,8 +59,7 @@ def left_in_a_reimported_module() -> Iterator[ModuleType]:
     io.push_warning("left behind after a re-import")
     yield io
 
-    for name in _package_modules():
-        del sys.modules[name]
+    drop_modules(_PACKAGE)
     sys.modules.update(saved)
     if attribute is _ABSENT:
         if hasattr(parent, "hook_utils"):

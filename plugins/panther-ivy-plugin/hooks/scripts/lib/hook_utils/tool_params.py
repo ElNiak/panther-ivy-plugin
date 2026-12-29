@@ -1,16 +1,12 @@
 """The parameter names every ivy-tools MCP tool declares, for the pre-call guard.
 
 The engine's tool handlers take keyword parameters, and FastMCP builds each
-tool's ``inputSchema`` from that signature. But the argument model it builds
-ignores unknown keys, and Claude Code sends whatever the model wrote without
-checking it against the schema: measured on the wire 2026-09-10 (wire probe
-``unknown-key-20260910-124020``), an ``ivy_workspace`` call whose input was
-``{"action": "get", "protocol": "minip"}`` reached the server with the
-undeclared key intact, the server dropped it silently, and the tool answered
-PASS on the workspace it already had. A stale
-``target=`` on ``ivy_workspace`` or a mistyped ``isolate=`` on ``ivy_verify``
-therefore runs the tool with defaults -- for ``ivy_verify`` that is a 900 s
-un-narrowed run -- and nothing tells the model.
+tool's ``inputSchema`` from that signature. Claude Code sends whatever the model
+wrote without checking it against the schema (wire probe
+``unknown-key-20260910-124020``). The server refuses a call that names another
+parameter; an engine from before the refusal drops the key, and the tool runs
+with its defaults. ``hooks/scripts/mcp/unknown-params.py`` names such a key
+before the call reaches either.
 
 This table is the hook side's copy of those signatures. Hooks are stdlib
 only and cannot import the engine, so the copy is pinned by
@@ -19,7 +15,7 @@ only and cannot import the engine, so the copy is pinned by
 fails when a tool gains, loses or renames a parameter without this file
 following. Regenerate the table with::
 
-    python3 scripts/probe/extract_tool_params.py <ivy-lsp>/ivy_lsp/mcp/tools
+    scripts/start-python.sh scripts/probe/extract_tool_params.py <ivy-lsp>/ivy_lsp/mcp/tools
 """
 
 from __future__ import annotations
@@ -28,7 +24,8 @@ import difflib
 from typing import Mapping
 
 #: ``tool base name -> declared parameter names`` for every ivy-tools tool,
-#: in signature order. Read from ``ivy_lsp/mcp/tools/*.py`` on 2026-10-24.
+#: in signature order, as ``ivy_lsp/mcp/tools/*.py`` declares them
+#: (``tests/test_parity_guard.py`` checks that the two agree).
 TOOL_PARAMS: Mapping[str, tuple[str, ...]] = {
     "ivy_analysis": ("mode", "relative_path", "detail", "limit"),
     "ivy_assumptions": ("relative_path", "mode"),
@@ -50,7 +47,7 @@ TOOL_PARAMS: Mapping[str, tuple[str, ...]] = {
         "rfc_source",
         "sections",
     ),
-    "ivy_index": ("protocol", "fast", "status", "force"),
+    "ivy_index": ("protocol", "action", "fast", "force"),
     "ivy_iut_test": (
         "protocol",
         "test_name",
@@ -91,10 +88,22 @@ TOOL_PARAMS: Mapping[str, tuple[str, ...]] = {
         "model",
         "req_ids",
         "protocol",
+        "witness_hash",
+        "answer",
     ),
-    "ivy_rfc": ("mode", "number", "query", "format", "section", "analyze", "limit"),
+    "ivy_rfc": (
+        "mode",
+        "number",
+        "query",
+        "format",
+        "section",
+        "analyze",
+        "limit",
+        "max_items",
+        "protocol",
+    ),
     "ivy_search": ("q", "protocol", "limit"),
-    "ivy_status": ("mode",),
+    "ivy_status": ("mode", "call_id"),
     "ivy_verify": (
         "relative_path",
         "isolate",

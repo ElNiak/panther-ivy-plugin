@@ -211,6 +211,34 @@ class TestValidatorMatchesTheRule:
         assert documented == _literal("_GATE_STATUS")
 
 
+class TestTheCriticTemplateUsesTheRubricsLabel:
+    """The reader keeps the text under the label the rubrics print.
+
+    A template that shows another label makes a critic write a reason that no
+    record can keep.
+    """
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            CONTRACT_MD,
+            AGENTS_DIR / "g-plan-critic.md",
+            AGENTS_DIR / "g-fidelity-critic.md",
+        ],
+        ids=lambda path: path.stem,
+    )
+    def test_the_label_under_the_verdict(self, path):
+        lines = path.read_text().splitlines()
+        (start,) = [
+            n for n, line in enumerate(lines) if line.startswith("VERDICT_<value>(")
+        ]
+        label = next(line for line in lines[start + 1 :] if line.strip())
+        assert label == "JUSTIFICATION:"
+        rubrics = (PLUGIN_ROOT / "skills/ivy/references/critic_prompts").glob("g*.md")
+        for rubric in rubrics:
+            assert label in rubric.read_text(), rubric.name
+
+
 # --- The §6.3 widening: the auditor is NOT one of these --------------------
 
 
@@ -240,6 +268,16 @@ class TestAuditorIsOutsideTheSpecialistShape:
             "VERDICT: UNSOUND",
             "VERDICT:SOUND",
             "VERDICT: ABSTAIN",
+            # An emphasis underscore is a word character, so these hid the token.
+            '_VERDICT_SOUND(#01, "x", "f.ivy:1")_',
+            "_VERDICT: UNSOUND_",
+            "**VERDICT:** SOUND",
+            # Quoting a verdict is no excuse: an auditor has none to quote.
+            '"VERDICT_SOUND"',
+            "\n> VERDICT_SOUND",
+            "\n| Verdict | VERDICT_SOUND |",
+            # Whatever counts as a critic's vote is forbidden here.
+            "\n**Final verdict:** Sound.",
         ],
     )
     def test_a_verdict_in_an_auditor_reply_is_caught_in_either_form(self, reply):
@@ -264,6 +302,18 @@ class TestAuditorIsOutsideTheSpecialistShape:
             f"{reply!r} passed validate_auditor_return; §6.3 forbids a verdict "
             f"token in a read-back reply"
         )
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            "The verdict: sound only while the peer is established.",
+            "It leaves the relation MY_VERDICT_SOUND unread.",
+            "The count VERDICT_SOUND_TOTAL never falls.",
+        ],
+    )
+    def test_prose_about_a_verdict_is_still_a_rendering(self, reply):
+        """The ordinary-letters form is a verdict only when it is the whole line."""
+        assert _load_return_shape().validate_auditor_return(reply) == []
 
     def test_the_auditor_is_not_named_in_section_61(self):
         text = CONTRACT_MD.read_text()
@@ -321,11 +371,16 @@ class TestAuditorIsOutsideTheSpecialistShape:
             and node.func.attr == "search"
             and isinstance(node.func.value, ast.Name)
         }
-        # `VERDICT_RE` is public because `record/return-shape.py` imports it
-        # rather than keeping a second copy; the duplicate is what let the
+        # `VERDICT_RE` is public because `lib/gate_tally.py` builds its parser on
+        # it rather than keeping a second copy; the duplicate is what let the
         # producer and consumer halves of the verdict contract drift apart
-        # (wave 3, row 13). The other two stay module-private.
-        assert searched == {"VERDICT_RE", "_CONFIDENCE_RE", "_GATE_STATUS_RE"}, (
+        # (wave 3, row 13). The others stay module-private.
+        assert searched == {
+            "VERDICT_RE",
+            "_PLAIN_VERDICT_RE",
+            "_CONFIDENCE_RE",
+            "_GATE_STATUS_RE",
+        }, (
             f"validate_auditor_return searches {sorted(searched)}; §6.3 forbids "
             f"a verdict token, a confidence score and gate_status"
         )

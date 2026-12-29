@@ -12,6 +12,7 @@ JSON-on-stdin → JSON-on-stdout contract, not just the helper internals.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -202,7 +203,7 @@ class TestNoActiveWorkflow:
             cwd=cwd,
         )
 
-        log_file = temp / "ivy-observability" / "sessions" / SESSION / "questions.jsonl"
+        log_file = temp / f"ivy-observability-{os.getuid()}" / "sessions" / SESSION / "questions.jsonl"
         assert len(_rows(log_file)) == 1
         assert "[ivy-question] recorded 1 question(s), 1 answer(s) to " in out["systemMessage"]
         assert "questions.jsonl (id=" in out["systemMessage"]

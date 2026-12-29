@@ -124,13 +124,17 @@ def _session() -> ModuleType:
 #             ``[INDEX-MODEL-DEADLINE]``  a model build passed its reporting deadline and runs on;
 #             READY (after ``[INDEX-MODEL-LATE]``) or FAILED follows it. Read only for the bar's
 #             ``model:building !`` (Statusline Repair ticket 52), never as readiness.
-#             ``[INDEX-MODEL-SKIPPED]``  the model stage was not requested: logged once, at the
-#             thread's start, so the model reads ``off`` at once and no wait waits for it. It is
-#             never evidence that a model exists. ``[INDEX-GRAPH-SKIPPED]`` is its graph twin,
-#             held here for the parity pin alone: the bar has no graph segment, so nothing reads it.
-#   thread    ``[MCP-PREWARM-SKIPPED]`` / ``-DONE]`` / ``-FAILED]``  exactly one per run: nothing was
-#             requested / every REQUESTED stage produced a value / one did not. DONE is logged with
-#             no model at all when model pre-warm is switched off, so it is never model evidence.
+#             ``[INDEX-MODEL-SKIPPED]``  the model stage was not requested: logged
+#             once, at the thread's start or by a start that defers the stored-index
+#             load and starts no thread, so the model reads ``off`` at once and no
+#             wait waits for it. It is never evidence that a model exists.
+#             ``[INDEX-GRAPH-SKIPPED]`` is its graph twin, held here for the parity
+#             pin alone: the bar has no graph segment, so nothing reads it.
+#   thread    ``[MCP-PREWARM-SKIPPED]`` / ``-DONE]`` / ``-FAILED]``  exactly one per
+#             start: nothing was requested and the stored-index load waits for the
+#             first call that needs it / every REQUESTED stage produced a value / one
+#             did not. DONE is logged with no model at all when model pre-warm is
+#             switched off, so it is never model evidence.
 #   start     ``[INDEX-PREWARM]``  a stage, or the thread, is starting -- never an outcome.
 #   progress  ``[INDEX-PROGRESS] <phase> k/N``  the LSP's Phase 1 has taken k of N files through
 #             ``scan`` (read and lexed) or ``merge`` (in the symbol table) -- written to the *LSP*

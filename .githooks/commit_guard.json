@@ -1,0 +1,97 @@
+{
+  "checkout": "panther-ivy-plugin",
+  "engine": "../ivy-lsp",
+  "environments": {
+    "tools": {
+      "folder": ".venv-guard",
+      "pins": ["group:dev"],
+      "create": "test ! -e .venv-guard && uv venv --python 3.11 --no-python-downloads .venv-guard",
+      "install": "uv pip install --python .venv-guard/bin/python --group dev"
+    }
+  },
+  "needs": [
+    {
+      "try": "command -v timeout || command -v gtimeout",
+      "otherwise": "neither timeout nor gtimeout (GNU coreutils) is on your PATH: the test of the status line will fail."
+    }
+  ],
+  "format": [
+    {
+      "name": "py_compile",
+      "files": ["."],
+      "command": ["{tools}", "-m", "py_compile"]
+    }
+  ],
+  "pytest": {
+    "folder": "plugins/panther-ivy-plugin",
+    "python": "{tools}",
+    "arguments": ["-q", "-p", "no:cacheprovider", "-n", "4"]
+  },
+  "suite": ["tests"],
+  "rule_tests": [
+    "tests/test_build_blueprint_is_tickets.py::test_no_prose_keeps_a_build_blueprint_in_the_layers_block",
+    "tests/test_build_state_filename_parity.py",
+    "tests/test_builder_records_its_last_phases.py::test_no_shipped_prose_names_a_builders_phase_4_line",
+    "tests/test_commit_guard.py",
+    "tests/test_decision_is_a_pointer_only.py",
+    "tests/test_deferred_locator_form.py",
+    "tests/test_documentation.py",
+    "tests/test_documented_tool_params.py",
+    "tests/test_drift_surfaces.py::test_every_resolve_ivy_path_call_names_its_event",
+    "tests/test_event_types_parity.py",
+    "tests/test_experimenter_and_triage_record_their_last_phases.py::test_no_shipped_prose_keeps_the_old_triage_line",
+    "tests/test_experimenter_and_triage_record_their_last_phases.py::test_the_tool_is_the_one_path_for_a_run",
+    "tests/test_formatting_card_parity.py",
+    "tests/test_g5_vocabulary.py::test_no_text_sends_a_reader_to_a_result_file_no_run_writes",
+    "tests/test_health_check_commands_run.py::test_no_shipped_text_makes_a_temporary_file_by_prefix",
+    "tests/test_helpers_fail_aloud.py",
+    "tests/test_hook_bootstrap_discipline.py",
+    "tests/test_hook_output_discipline.py",
+    "tests/test_hooks_index_is_current.py",
+    "tests/test_hooks_json_contract.py",
+    "tests/test_iron_law_card_parity.py",
+    "tests/test_ivy_structure_parity.py",
+    "tests/test_journal_integrity.py::test_no_bare_append_journal_event_calls",
+    "tests/test_journal_integrity.py::test_no_subprocess_spawn_without_explicit_env",
+    "tests/test_log_dir_parity.py",
+    "tests/test_mcp_indexing.py::TestReadinessTokensMatchTheEngine",
+    "tests/test_name_parity.py",
+    "tests/test_no_engine_import_in_hooks.py",
+    "tests/test_no_hook_replaces_a_tool_result.py",
+    "tests/test_observability_write_discipline.py",
+    "tests/test_ops_skill_terminal_state.py",
+    "tests/test_outcome_contract_parity.py",
+    "tests/test_parity_guard.py",
+    "tests/test_plan_mode_parity.py",
+    "tests/test_plugin_options.py::test_no_hook_reads_an_options_twin_directly",
+    "tests/test_plugin_options.py::test_only_the_session_start_hook_names_the_folder_caps_variable",
+    "tests/test_pointer_resolver_parity.py",
+    "tests/test_posttooluse_response_unwrap.py",
+    "tests/test_project_md_state.py::test_each_shipped_line_that_lists_the_iut_verdicts_lists_them_all",
+    "tests/test_protocol_dir_concurrency.py::test_every_journal_writer_hands_the_resolver_an_input",
+    "tests/test_python_starts.py",
+    "tests/test_readme_counts.py",
+    "tests/test_record_schema_parity.py",
+    "tests/test_refine_ops_no_manual_verify_result.py::test_no_skill_instructs_a_manual_verify_result_append",
+    "tests/test_retired_names.py",
+    "tests/test_return_shape_parity.py",
+    "tests/test_session_file_parity.py",
+    "tests/test_session_id_order_parity.py",
+    "tests/test_session_selection.py",
+    "tests/test_shared_helper_discipline.py",
+    "tests/test_side_state_seam.py",
+    "tests/test_skip_discipline.py",
+    "tests/test_specialists_hand_work_back.py",
+    "tests/test_statusline_session_folder_parity.py",
+    "tests/test_test_name_discipline.py",
+    "tests/test_tree_check.py::test_the_live_tree_is_clean",
+    "tests/test_turn_block.py",
+    "tests/test_workspace_file_parity.py",
+    "tests/test_workspace_root_discipline.py"
+  ],
+  "pass": ["PATH", "HOME", "LANG", "LC_ALL", "UV_CACHE_DIR"],
+  "variables": {
+    "IVY_LSP_DEV_ROOT": "{engine}",
+    "PYTHONPATH": "{engine}"
+  }
+}

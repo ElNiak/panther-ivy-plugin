@@ -234,7 +234,8 @@ def test_the_proposal_line_is_a_typed_form_of_the_entry_grammar():
     """A proposal the user can type back must be a form the entry section accepts."""
     proposal = re.search(r"`(→ /ivy [^`]+)`", _section(RETURN))
     assert proposal, "the return section shows no proposal line"
-    twin = re.search(r"`(→ /ivy [^`]+)`", _section(ENTRY))
+    # The twin is the hook's line since Workflow Navigation Landing 39, shown under its prefix.
+    twin = re.search(r"`\[ivy-twin\] (→ /ivy [^`]+)`", _section(ENTRY))
     assert twin, "the entry section shows no typed twin"
     form = re.compile(r"→ /ivy <intent> <protocol>(?=\s)")
     assert form.match(proposal.group(1)), proposal.group(1)

@@ -1,9 +1,10 @@
 """Cache path resolution for the panther-ivy-plugin statusline cache.
 
 Computes the per-workspace group partition paths and the two per-session files
-in the session's Session folder. Which group a session has selected is not this
+in the session's Session folder, for the homes the catalogue names; a hook asks
+for a section, never for a path. Which group a session has selected is not this
 package's to resolve: a hook reads it with ``lib.hook_utils.session_selection``
-and hands it in.
+and hands it to the handle.
 
 **One key: the Workspace root** (Statusline Repair map, ticket 18, landing
 ticket 09's rulings). Every path here is keyed on :func:`workspace_root_for`
@@ -65,10 +66,10 @@ _MAX_LEVELS = 10
 class NoWorkspaceRoot(LookupError):
     """No directory at or above the handed root holds ``protocol-testing/``.
 
-    Raised by :func:`cache_path_for`, :func:`session_path_for` and
-    :func:`current_test_path_for`, which have no path to return. The writers check :func:`workspace_root_for` first and
-    report the case as ``reason="no workspace root"``; the readers read
-    nothing.
+    Raised by :func:`_cache_path_for`, :func:`_session_path_for` and
+    :func:`_current_test_path_for`, which have no path to return. The handle
+    checks :func:`workspace_root_for` first and reports the case as
+    ``reason="no workspace root"``; its read gives nothing.
     """
 
 
@@ -162,7 +163,7 @@ def _normalize_active_group(active_group: str | None) -> str:
     return active_group
 
 
-def cache_path_for(workspace_root: str, active_group: str | None = None) -> Path:
+def _cache_path_for(workspace_root: str, active_group: str | None = None) -> Path:
     """Return the cache file path for a workspace root + active-group bucket.
 
     Args:
@@ -230,7 +231,7 @@ def _session_folder(workspace_root: str, session_id: str) -> Path:
     return Path(folder)
 
 
-def current_test_path_for(workspace_root: str, session_id: str) -> Path:
+def _current_test_path_for(workspace_root: str, session_id: str) -> Path:
     """Return this session's current-test file, in its Session folder.
 
     The file holds the session's **Current test file** for each group it has
@@ -240,8 +241,8 @@ def current_test_path_for(workspace_root: str, session_id: str) -> Path:
     Args:
         workspace_root: The root a caller holds, the launcher's
             (``launcher_workspace_root()``).
-        session_id: The payload's session id. Not validated here: the writers
-            and readers refuse an unsafe one before they ask for a path.
+        session_id: The payload's session id. Not validated here: the handle
+            refuses an unsafe one before it asks for a path.
 
     Returns:
         ``<Session folder>/statusline-current-test.json``.
@@ -252,7 +253,7 @@ def current_test_path_for(workspace_root: str, session_id: str) -> Path:
     return _session_folder(workspace_root, session_id) / CURRENT_TEST_FILE
 
 
-def session_path_for(workspace_root: str, session_id: str) -> Path:
+def _session_path_for(workspace_root: str, session_id: str) -> Path:
     """Return this session's file, which holds its **Session sections**.
 
     ``mcp`` and ``lsp`` describe this session's own servers, ``model`` its MCP
@@ -263,8 +264,8 @@ def session_path_for(workspace_root: str, session_id: str) -> Path:
     Args:
         workspace_root: The root a caller holds, the launcher's
             (``launcher_workspace_root()``).
-        session_id: The payload's session id. Not validated here: the writers
-            and the clears refuse an unsafe one before they ask for a path.
+        session_id: The payload's session id. Not validated here: the handle
+            refuses an unsafe one before it asks for a path.
 
     Returns:
         ``<Session folder>/statusline-session.json``.

@@ -5,17 +5,17 @@ The hook tracks the most-recently-edited ``.ivy`` file as a statusline
 caused two Claude Code windows in the same workspace to overwrite each other's
 segment. The write goes to the session's current-test file,
 ``statusline-current-test.json`` in its Session folder, under the session's
-group, when ``session_id`` is present on the hook's stdin payload, and falls
-back to the shared-cache write when it is not (offline smoke tests, the
-historical CLI invocation pattern).
+group, when ``session_id`` is present on the hook's stdin payload. When it is not
+(offline smoke tests, the historical CLI invocation pattern) nothing is written:
+the section has no other home.
 
 Three scenarios:
 
 1. Hook payload includes ``session_id`` and the session has selected
    ``bgp`` → ``test_file`` lands in the session's ``bgp`` entry; the shared
    cache stays free of it.
-2. Hook payload omits ``session_id`` → ``test_file`` falls back to the
-   shared-cache write at the starting workspace's partition.
+2. Hook payload omits ``session_id``, or gives an absent value such as
+   ``"unknown"`` → no file is written, and the line says so.
 3. Two distinct ``session_id`` values produce two independent files for the
    same workspace+protocol — the per-session-isolation property the user
    actually asked for.
@@ -25,13 +25,13 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
+from tests._hook_run import run_hook_script
 from tests._selection import write_selection
+from tests._statusline_files import workspace_digest
 
 pytestmark = pytest.mark.unit
 
@@ -80,29 +80,14 @@ def _run_hook(
     The observability root is the one the suite's autouse fixture redirects
     under ``tmp_path``, so the session's files land there.
     """
-    env = os.environ.copy()
-    env.update(
-        {
-            "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
-            "IVY_WORKSPACE_ROOT": str(workspace_root),
-            "PANTHER_IVY_STATUSLINE_CACHE_ROOT": str(cache_root),
-        }
-    )
+    env = {
+        "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
+        "IVY_WORKSPACE_ROOT": str(workspace_root),
+        "PANTHER_IVY_STATUSLINE_CACHE_ROOT": str(cache_root),
+    }
     # Override prevents the override-path short-circuit from masking partition tests.
-    env.pop("PANTHER_IVY_STATUSLINE_CACHE_PATH", None)
-
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=20,
-        env=env,
-    )
-    assert (
-        proc.returncode == 0
-    ), f"hook exited {proc.returncode}: stderr={proc.stderr!r}"
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+    unset = ["PANTHER_IVY_STATUSLINE_CACHE_PATH"]
+    return run_hook_script(SCRIPT, payload, env=env, unset=unset)
 
 
 def _current_test_path(session_id: str) -> Path:
@@ -112,18 +97,8 @@ def _current_test_path(session_id: str) -> Path:
 
 
 def _shared_path(cache_root: Path, ws_root: Path, active_group: str) -> Path:
-    """Compute the shared-cache path the hook falls back to."""
-    sys.path.insert(0, str(HOOK_SCRIPTS_DIR))
-    try:
-        sys.modules.pop("lib.statusline_cache", None)
-        os.environ["PANTHER_IVY_STATUSLINE_CACHE_ROOT"] = str(cache_root)
-        import lib.statusline_cache as sc
-
-        return sc.cache_path_for(str(ws_root), active_group)
-    finally:
-        if str(HOOK_SCRIPTS_DIR) in sys.path:
-            sys.path.remove(str(HOOK_SCRIPTS_DIR))
-        sys.modules.pop("lib.statusline_cache", None)
+    """Compute the path of the group's shared cache, which must not get the section."""
+    return cache_root / workspace_digest(ws_root) / active_group / "statusline.json"
 
 
 def _read_entry(session_id: str, active_group: str) -> dict | None:
@@ -172,8 +147,9 @@ class TestSessionRouting:
             shared is None or "test_file" not in shared
         ), "shared cache must not receive test_file when session_id is present"
 
-    def test_missing_session_id_falls_back_to_shared(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("named", [{}, {"session_id": "unknown"}])
+    def test_a_payload_naming_no_session_records_nothing_and_says_so(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: dict
     ):
         # A payload naming no session takes the starting workspace.
         monkeypatch.setenv("IVY_STARTING_WORKSPACE", "bgp")
@@ -182,25 +158,29 @@ class TestSessionRouting:
         ivy_file = ws / "protocol-testing" / "bgp_route.ivy"
         ivy_file.write_text("# minimal\n")
 
-        _run_hook(
+        out = _run_hook(
             {
                 "hook_event_name": "PostToolUse",
                 "tool_name": "Edit",
                 "tool_input": {"file_path": str(ivy_file)},
+                **named,
             },
             workspace_root=ws,
             cache_root=cache_root,
         )
 
-        entry = _read_entry(SESSION_A, "bgp")
-        assert (
-            entry is None
-        ), "no per-session file should be written without a session_id"
-
-        shared = _read_shared(cache_root, ws, "bgp")
-        assert shared is not None
-        assert shared["test_file"]["basename"] == "bgp_route.ivy"
-        assert shared["test_file"]["source"] == "last-edited"
+        obs = Path(os.environ["IVY_OBSERVABILITY_DIR"])
+        assert list(obs.rglob("statusline-current-test.json")) == []
+        assert _read_shared(cache_root, ws, "bgp") is None
+        assert _read_shared(cache_root, ws, "default") is None
+        # The outcome record writes no row for this run either, and says so
+        # ahead of the hook's own line.
+        warn, _, line = out.get("systemMessage", "").partition(" | ")
+        assert warn.startswith("WARN: [ivy-hook] outcome record not written"), warn
+        assert line.startswith(
+            "[ivy-state] test_file bgp_route.ivy not recorded "
+            "(the hook input names no session)"
+        ), f"got: {line!r}"
 
     def test_two_sessions_produce_independent_files(self, tmp_path: Path):
         ws = _make_panther_ivy_workspace(tmp_path, active_group="bgp")
@@ -302,37 +282,6 @@ class TestSessionRouting:
         assert out.get("systemMessage", "") == (
             f"[ivy-state] recorded test_file bgp_inflow.ivy to {written}"
         )
-
-    def test_shared_fallback_line_names_the_shared_cache(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ):
-        """Without a session_id the write goes to the shared cache -- say so."""
-        # A payload naming no session takes the starting workspace.
-        monkeypatch.setenv("IVY_STARTING_WORKSPACE", "bgp")
-        ws = _make_panther_ivy_workspace(tmp_path, active_group="bgp")
-        cache_root = tmp_path / "_cache"
-        ivy_file = ws / "protocol-testing" / "bgp_shared.ivy"
-        ivy_file.write_text("# minimal\n")
-
-        out = _run_hook(
-            {
-                "hook_event_name": "PostToolUse",
-                "tool_name": "Edit",
-                "tool_input": {"file_path": str(ivy_file)},
-            },
-            workspace_root=ws,
-            cache_root=cache_root,
-        )
-
-        written = _shared_path(cache_root, ws, "bgp")
-        assert written.exists(), "the shared cache must actually have been written"
-        # No session_id: the outcome record writes no row for this run and
-        # says so ahead of the hook's own line (hook-review ticket 44).
-        warn, _, line = out.get("systemMessage", "").partition(" | ")
-        assert warn.startswith("WARN: [ivy-hook] outcome record not written"), warn
-        assert line.startswith(
-            f"[ivy-state] recorded test_file bgp_shared.ivy to {written}"
-        ), f"got: {line!r}"
 
     def test_no_active_group_routes_to_default_partition(self, tmp_path: Path):
         """Sessions without ``ivy_workspace(set)`` write under default/."""

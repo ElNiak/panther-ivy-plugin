@@ -9,7 +9,7 @@
 # threshold itself (ticket 05 Q1/Q2): nothing in the bar is "stale" any more.
 #
 # Two is the ceiling, and it is a budget rather than an implementation detail:
-# the per-protocol sections live in the selected group's partition (hook-review
+# the per-protocol section lives in the selected group's partition (hook-review
 # ticket 39) and this session's own `mcp` / `lsp` in its session file, in its
 # Session folder, so a render reads at most those two files. The caller no longer pre-validates either file with a separate
 # `jq -e .` pass — an invalid body (or a wrong `version`) is detected by that
@@ -49,7 +49,7 @@ _statusline_digest_for() {
 #   3. ~/.claude/panther-ivy-plugin/cache/<hash>/<active_group>/statusline.json (default)
 #
 # The active_group component matches the Python writer side
-# (statusline_cache.cache_path_for): when the second argument is empty or
+# (lib/statusline_cache/paths.py::_cache_path_for): when the second argument is empty or
 # missing, the path falls through to the "default" partition, mirroring
 # Python's `_normalize_active_group(None) -> "default"`.
 statusline_cache_path() {
@@ -75,28 +75,29 @@ STATUSLINE_SESSION_FILE_NAME="statusline-session.json"
 STATUSLINE_CURRENT_TEST_FILE_NAME="statusline-current-test.json"
 
 # Read every scalar the segments need out of ONE cache file, into the global
-# array _STC_FIELDS (19 entries, one per line, in the fixed order below).
+# array _STC_FIELDS (17 entries, one per line, in the fixed order below).
 #
 # A while-read loop is portable across bash 3.2 (macOS system bash) and 4+
 # (Linux); mapfile/readarray is 4+ only. Reading line-by-line preserves empty
 # fields that an `IFS=$'\t' read` would otherwise collapse.
 #
-# Returns 3 when the file is **unreadable**: fewer than 19 fields (a corrupt
+# Returns 3 when the file is **unreadable**: fewer than 17 fields (a corrupt
 # or non-object JSON body), or a `version` other than 1 — absent included,
 # since every writer stamps it and the writers' `_read_cache` treats a
 # mismatch the same way (statusline-renderer map, ticket 06 Q5).
 #
 # `workspace.protocol` was field 0 until statusline-renderer ticket 17: the
 # protocol segment fell back to it, and ticket 08 Q7 dropped that fallback, so
-# nothing reads it here. `test_file.path` took its place (08 Q4/Q5). The two
+# nothing reads it here. A `test_file` that an earlier version left in a group
+# file is not read either: the session's current-test file is its one home. The two
 # `last_checked_at` fields went with ticket 22: the writers still stamp them
 # (hook-review ticket 39, R5), and the bar no longer reads an age.
 # `lsp.indexing.phase` (field 5) came with ticket 21: `scan` or `merge`, the
 # stage of the LSP's Phase 1 its `done`/`total` count. `model.status` and
-# `model.late` (fields 11 and 12) came with ticket 52, after `version` so no
-# earlier index moved; `late` is `1` for a build past its reporting deadline.
+# `model.late` (fields 9 and 10) come after `version`; `late` is `1` for a build
+# past its reporting deadline.
 #
-# The three `claim` fields (13 to 15) are the first held ticket's map, its
+# The three `claim` fields (11 to 13) are the first held ticket's map, its
 # number, and how many more tickets the section lists (empty for none). Each
 # is empty unless the section has the shape its writer gives it -- an object
 # whose `tickets` is a list of objects with a string `where` and a string `id`
@@ -104,7 +105,7 @@ STATUSLINE_CURRENT_TEST_FILE_NAME="statusline-current-test.json"
 # unreadable. The number is never converted, so `04` stays `04`. They come
 # last, where a stray newline in one could garble only the token itself.
 #
-# The three `specialist` fields (16 to 18) are the specialist
+# The three `specialist` fields (14 to 16) are the specialist
 # dispatched last, `1` while an entry of `running` names it, and how many other
 # entries `running` holds (empty for none). Guarded like the claim's: a name
 # that is not a string hides the token, a `running` that is not a list, or an
@@ -125,8 +126,6 @@ _statusline_read_cache_fields() {
         (.lsp.indexing.phase // ""),
         (.mcp.status // ""),
         (if (.mcp.latency_ms // null) == null then "" else (.mcp.latency_ms|tostring) end),
-        (.test_file.basename // ""),
-        (.test_file.path // ""),
         (.version // "" | tostring),
         (.model.status // ""),
         (if (.model.late // false) == true then "1" else "" end),
@@ -145,8 +144,8 @@ _statusline_read_cache_fields() {
             | length - (if any(.[]; .agent == $a) then 1 else 0 end)
             | if . > 0 then tostring else "" end) // "")
     ' "$cache_file" 2>/dev/null)
-    [ "${#_STC_FIELDS[@]}" -ge 19 ] || return 3
-    [ "${_STC_FIELDS[10]}" = "1" ] || return 3
+    [ "${#_STC_FIELDS[@]}" -ge 17 ] || return 3
+    [ "${_STC_FIELDS[8]}" = "1" ] || return 3
     return 0
 }
 
@@ -157,7 +156,6 @@ _statusline_read_cache_fields() {
 #   STC_MODEL_STATUS, STC_MODEL_LATE
 #   STC_CLAIM_WHERE, STC_CLAIM_ID, STC_CLAIM_MORE
 #   STC_SPECIALIST_AGENT, STC_SPECIALIST_RUNNING, STC_SPECIALIST_MORE
-#   STC_TESTFILE, STC_TESTFILE_PATH
 #
 # The three STC_CLAIM_* come from the session file's `claim` and from nowhere
 # else: the tickets a session holds are its own, so a `claim` in a group file
@@ -169,10 +167,9 @@ _statusline_read_cache_fields() {
 # (statusline-renderer map, ticket 19, from ticket 10 Q1, Q5 and Q9); an empty
 # path — no session id on stdin, or no Session folder found — leaves their
 # segments empty, which renders `?`. The **group** file
-# carries the per-protocol sections, `workflow` and `test_file` (hook-review
-# ticket 39, R2). Until 19 the first argument was the `default` partition,
-# where `mcp` and `lsp` were filed as workspace-wide; it still holds
-# `workspace`, which no segment renders, so it is not read.
+# carries the per-protocol section, `workflow`. Until 19 the first argument was
+# the `default` partition, where `mcp` and `lsp` were filed as workspace-wide;
+# that partition is now only the group file of a session with no group selected.
 #
 # Cost: one jq pass per EXISTING distinct file, so two at most and one when the
 # two paths are the same file (only when a test points the group file's
@@ -197,7 +194,6 @@ statusline_cache_load() {
     STC_MODEL_STATUS=""; STC_MODEL_LATE=""
     STC_CLAIM_WHERE=""; STC_CLAIM_ID=""; STC_CLAIM_MORE=""
     STC_SPECIALIST_AGENT=""; STC_SPECIALIST_RUNNING=""; STC_SPECIALIST_MORE=""
-    STC_TESTFILE=""; STC_TESTFILE_PATH=""
     STC_SESSION_ERROR=0; STC_GROUP_ERROR=0
 
     command -v jq >/dev/null 2>&1 || return 2
@@ -216,19 +212,17 @@ statusline_cache_load() {
         STC_LSP_IDX_PHASE="${_STC_FIELDS[5]}"
         STC_MCP_STATUS="${_STC_FIELDS[6]}"
         STC_MCP_LATENCY="${_STC_FIELDS[7]}"
-        STC_MODEL_STATUS="${_STC_FIELDS[11]}"
-        STC_MODEL_LATE="${_STC_FIELDS[12]}"
-        STC_CLAIM_WHERE="${_STC_FIELDS[13]}"
-        STC_CLAIM_ID="${_STC_FIELDS[14]}"
-        STC_CLAIM_MORE="${_STC_FIELDS[15]}"
-        STC_SPECIALIST_AGENT="${_STC_FIELDS[16]}"
-        STC_SPECIALIST_RUNNING="${_STC_FIELDS[17]}"
-        STC_SPECIALIST_MORE="${_STC_FIELDS[18]}"
+        STC_MODEL_STATUS="${_STC_FIELDS[9]}"
+        STC_MODEL_LATE="${_STC_FIELDS[10]}"
+        STC_CLAIM_WHERE="${_STC_FIELDS[11]}"
+        STC_CLAIM_ID="${_STC_FIELDS[12]}"
+        STC_CLAIM_MORE="${_STC_FIELDS[13]}"
+        STC_SPECIALIST_AGENT="${_STC_FIELDS[14]}"
+        STC_SPECIALIST_RUNNING="${_STC_FIELDS[15]}"
+        STC_SPECIALIST_MORE="${_STC_FIELDS[16]}"
         if [ "$same" = "1" ]; then
             STC_WF_NAME="${_STC_FIELDS[0]}"
             STC_WF_PHASE="${_STC_FIELDS[1]}"
-            STC_TESTFILE="${_STC_FIELDS[8]}"
-            STC_TESTFILE_PATH="${_STC_FIELDS[9]}"
         fi
     fi
 
@@ -236,8 +230,6 @@ statusline_cache_load() {
         if _statusline_read_cache_fields "$group_file"; then
             STC_WF_NAME="${_STC_FIELDS[0]}"
             STC_WF_PHASE="${_STC_FIELDS[1]}"
-            STC_TESTFILE="${_STC_FIELDS[8]}"
-            STC_TESTFILE_PATH="${_STC_FIELDS[9]}"
         else
             STC_GROUP_ERROR=1
         fi
@@ -248,7 +240,7 @@ statusline_cache_load() {
         STC_MCP_STATUS STC_MCP_LATENCY STC_MODEL_STATUS STC_MODEL_LATE \
         STC_CLAIM_WHERE STC_CLAIM_ID STC_CLAIM_MORE \
         STC_SPECIALIST_AGENT STC_SPECIALIST_RUNNING STC_SPECIALIST_MORE \
-        STC_TESTFILE STC_TESTFILE_PATH STC_SESSION_ERROR STC_GROUP_ERROR
+        STC_SESSION_ERROR STC_GROUP_ERROR
     return 0
 }
 
@@ -265,9 +257,8 @@ statusline_cache_load() {
 #
 # Best-effort: a missing file, missing jq, a corrupt body, no entry for the
 # group, or a `version` other than 1 (absent included) leaves both empty,
-# silently, so the segment renderers fall through to the group file's values
-# from statusline_cache_load -- no `[ivy: cache error]` token
-# (statusline-renderer map, ticket 06 Q6). `read_current_test` drops a
+# silently, so the segment is hidden -- no `[ivy: cache error]` token
+# (statusline-renderer map, ticket 06 Q6). The hooks' own read drops a
 # mismatched version the same way.
 statusline_current_test_load() {
     local current_test_file="$1"

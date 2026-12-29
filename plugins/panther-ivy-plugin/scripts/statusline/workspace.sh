@@ -183,7 +183,7 @@ statusline_session_folder() {
 #   - the group is `sessions`, the name the session files' directory takes
 #     beside the partitions
 #
-# This mirrors `statusline_cache._normalize_active_group` so the bash
+# This mirrors `lib/statusline_cache/paths.py::_normalize_active_group` so the bash
 # renderer and the Python writers agree on the partition key.
 resolve_active_group() {
     local session_file="${1:-}"

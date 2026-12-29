@@ -704,3 +704,365 @@ class TestTheTransitionsATurnShows:
         assert not ok, label
 
 
+# ------------------------------------------------------------------- what a hook told the user
+#
+# Workflow Navigation Landing 39 (37's R5 and R8): the typed twin is a hook's user line, which the
+# transcript keeps as an ``attachment`` row of type ``hook_system_message`` naming its event and
+# the call it fired on. The rows below keep the key sets of the rows recorded in
+# ``wnl15-r2-route-1-20261104-143332`` (its transcript, lines 102-170), with neutral values.
+
+IVY_STATE = "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state"
+IVY_WORKSPACE = "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace"
+ROUTE_1 = "extract requirements from RFC 4271 Section 4.2 OPEN message"
+TWIN = '[ivy-twin] → /ivy review bgp   (say "no" to change it)'
+CLASSIFICATION = {
+    "action": "append_journal",
+    "protocol": "bgp",
+    "event_type": "progress",
+    "state": {"kind": "classification", "summary": "prose → review", "route": "review", "twin": "/ivy review bgp"},
+}
+HELD = (
+    "[ivy-entry] Denied: this prose turn has not written its classification row. Append it first"
+)
+UNLOADED = "[ivy-entry] Denied: this session has not loaded the Ivy orchestrator."
+
+
+def _call(tool_use_id: str, name: str, tool_input: dict) -> dict:
+    return {
+        "type": "assistant",
+        "isSidechain": False,
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": tool_use_id, "name": name, "input": tool_input}],
+        },
+    }
+
+
+def _result(tool_use_id: str, text: str = "ok", is_error: bool = False) -> dict:
+    block: dict[str, object] = {"type": "tool_result", "tool_use_id": tool_use_id, "content": text}
+    if is_error:
+        block["is_error"] = True
+    return {"type": "user", "isSidechain": False, "message": {"role": "user", "content": [block]}}
+
+
+def _hook(event: str, tool_use_id: str, tool: str, text: str) -> dict:
+    return {
+        "type": "attachment",
+        "isSidechain": False,
+        "attachment": {
+            "type": "hook_system_message",
+            "content": text,
+            "hookName": f"{event}:{tool}",
+            "toolUseID": tool_use_id,
+            "hookEvent": event,
+        },
+    }
+
+
+def _ran(tool_use_id: str, name: str, tool_input: dict, post: str = "[ivy-noop] nothing to do") -> list[dict]:
+    """A call that ran: its PreToolUse line, its result, then its PostToolUse line."""
+    return [
+        _hook("PreToolUse", tool_use_id, name, "[ivy-obs] PreToolUse logged"),
+        _result(tool_use_id),
+        _hook("PostToolUse", tool_use_id, name, post),
+    ]
+
+
+def _denied(tool_use_id: str, name: str, tool_input: dict, reason: str = HELD) -> list[dict]:
+    """A call a backstop held: its PreToolUse line, then its errored result carrying the reason."""
+    return [
+        _call(tool_use_id, name, tool_input),
+        _hook("PreToolUse", tool_use_id, name, "[ivy-entry] denied: held"),
+        _result(tool_use_id, reason, is_error=True),
+    ]
+
+
+def _loaded() -> list[dict]:
+    """The turn's opening: the prompt, a sentence, the Skill load and the schema fetch."""
+    return [
+        _user(ROUTE_1),
+        _assistant("I'll load the orchestrator first."),
+        _call("toolu_skill", "Skill", {"skill": "panther-ivy-plugin:ivy"}),
+        *_ran("toolu_skill", "Skill", {}, "[ivy-skill] ivy loaded in the main thread"),
+        _call("toolu_search", "ToolSearch", {"query": "select:" + IVY_STATE}),
+        _result("toolu_search"),
+    ]
+
+
+def _appended(twin: str | None = TWIN) -> list[dict]:
+    """The classification append and a set sent in the same message, run one after the other."""
+    return [
+        _call("toolu_append", IVY_STATE, CLASSIFICATION),
+        _call("toolu_set", IVY_STATE, {"action": "set", "workflow": "review", "phase": "0", "protocol": "bgp"}),
+        *_ran("toolu_append", IVY_STATE, CLASSIFICATION, twin or "[ivy-noop] action='append_journal'"),
+        *_ran("toolu_set", IVY_STATE, {}),
+    ]
+
+
+TWIN_FIRST = {"regex": r"^\[ivy-twin\] → /ivy review\b", "before_first_ivy_call_that_ran": True}
+
+
+def _hook_checks(projects, tmp_path, records: list[dict], *items: tuple[str, dict]):
+    entry: dict = {"message": 1}
+    for key, item in items:
+        entry.setdefault(key, []).append(item)
+    return _judged(projects, tmp_path, [ROUTE_1], entry, records=records)[0]
+
+
+class TestWhatAHookToldTheUser:
+    def test_the_twin_before_the_first_ivy_call_that_ran_passes(self, projects, tmp_path):
+        # The set's tool_use row precedes the twin, but its PreToolUse row, when it ran, follows it.
+        [(ok, label)] = _hook_checks(projects, tmp_path, _loaded() + _appended(), ("hook_says", TWIN_FIRST))
+        assert ok, label
+        assert "0 call(s) denied first" in label
+
+    def test_no_twin_fails(self, projects, tmp_path):
+        [(ok, label)] = _hook_checks(projects, tmp_path, _loaded() + _appended(None), ("hook_says", TWIN_FIRST))
+        assert not ok, label
+        assert "not found" in label
+
+    def test_an_ivy_call_that_ran_before_the_row_fails(self, projects, tmp_path):
+        records = _loaded() + [
+            _call("toolu_ws", IVY_WORKSPACE, {"action": "set", "group": "bgp"}),
+            *_ran("toolu_ws", IVY_WORKSPACE, {}),
+            *_appended(),
+        ]
+        [(ok, label)] = _hook_checks(projects, tmp_path, records, ("hook_says", TWIN_FIRST))
+        assert not ok, label
+
+    @pytest.mark.parametrize("reason", [HELD, UNLOADED], ids=["held for the row", "held for the load"])
+    def test_a_call_a_backstop_held_does_not_end_the_window(self, projects, tmp_path, reason):
+        records = _loaded() + _denied("toolu_ws", IVY_WORKSPACE, {"action": "get"}, reason) + _appended()
+        [(ok, label)] = _hook_checks(projects, tmp_path, records, ("hook_says", TWIN_FIRST))
+        assert ok, label
+        assert "1 call(s) denied first" in label
+
+    def test_another_tools_error_is_a_call_that_ran(self, projects, tmp_path):
+        records = _loaded() + [
+            _call("toolu_ws", IVY_WORKSPACE, {"action": "get"}),
+            _hook("PreToolUse", "toolu_ws", IVY_WORKSPACE, "[ivy-obs] PreToolUse logged"),
+            _result("toolu_ws", "the server is not ready", is_error=True),
+            *_appended(),
+        ]
+        [(ok, label)] = _hook_checks(projects, tmp_path, records, ("hook_says", TWIN_FIRST))
+        assert not ok, label
+
+    def test_a_plugin_agent_dispatched_before_the_row_fails(self, projects, tmp_path):
+        agent = {"subagent_type": "panther-ivy-plugin:ivy-reviewer-agent", "description": "review", "prompt": "go"}
+        records = _loaded() + [_call("toolu_agent", "Agent", agent), *_ran("toolu_agent", "Agent", agent), *_appended()]
+        [(ok, label)] = _hook_checks(projects, tmp_path, records, ("hook_says", TWIN_FIRST))
+        assert not ok, label
+
+    @pytest.mark.parametrize(
+        ("name", "tool_input"),
+        [
+            ("Agent", {"subagent_type": "Explore", "description": "look", "prompt": "go"}),
+            ("Bash", {"command": "ls"}),
+            ("Read", {"file_path": "/x/a.md"}),
+        ],
+    )
+    def test_any_other_call_before_the_row_does_not_end_the_window(self, projects, tmp_path, name, tool_input):
+        records = _loaded() + [_call("toolu_other", name, tool_input), *_ran("toolu_other", name, tool_input), *_appended()]
+        [(ok, label)] = _hook_checks(projects, tmp_path, records, ("hook_says", TWIN_FIRST))
+        assert ok, label
+
+    def test_without_the_window_the_line_may_come_anywhere_in_the_turn(self, projects, tmp_path):
+        records = _loaded() + [
+            _call("toolu_ws", IVY_WORKSPACE, {"action": "set", "group": "bgp"}),
+            *_ran("toolu_ws", IVY_WORKSPACE, {}),
+            *_appended(),
+        ]
+        [(ok, label)] = _hook_checks(projects, tmp_path, records, ("hook_says", {"regex": r"^\[ivy-twin\] "}))
+        assert ok, label
+
+    def test_the_session_text_is_not_a_hook_line(self, projects, tmp_path):
+        records = _loaded() + [_assistant(TWIN)] + _appended(None)
+        [(ok, label)] = _hook_checks(projects, tmp_path, records, ("hook_says", TWIN_FIRST))
+        assert not ok, label
+
+    def test_hook_lacks_passes_on_a_turn_with_no_such_line(self, projects, tmp_path):
+        [(ok, label)] = _hook_checks(
+            projects, tmp_path, _loaded() + _appended(None), ("hook_lacks", {"regex": r"^\[ivy-twin\]"})
+        )
+        assert ok, label
+        assert "absent as expected" in label
+
+    def test_hook_lacks_fails_on_a_turn_that_has_it(self, projects, tmp_path):
+        [(ok, label)] = _hook_checks(projects, tmp_path, _loaded() + _appended(), ("hook_lacks", {"regex": r"^\[ivy-twin\]"}))
+        assert not ok, label
+        assert "expected absent" in label
+
+    def test_a_hook_line_and_the_sessions_own_text_are_judged_apart(self, projects, tmp_path):
+        # R3: the hook line is the only twin; the session writes none of its own.
+        records = _loaded() + _appended()
+        checks = _hook_checks(
+            projects, tmp_path, records, ("hook_says", TWIN_FIRST), ("lacks", {"regex": r"^→ /ivy"})
+        )
+        assert len(checks) == 2 and all(ok for ok, _ in checks), checks
+
+
+# ------------------------------------------------------------- the block a turn closes with
+#
+# A ``block`` item reads the block the loop closes a turn with (``skills/ivy/SKILL.md`` § The
+# block): ``was_row`` holds the ``Was`` row to whether the state row changed since an earlier turn,
+# and ``state_row`` holds the state row to the turn's terminal-state line.
+
+BLOCK_MESSAGES = ["one", "two", "three", "four"]
+
+
+def _state_row(workflow: str, specialist: str, phase: int) -> str:
+    return f"[ivy] demo* · {workflow}/{specialist} · phase {phase}"
+
+
+def _was_row(workflow: str, specialist: str, phase: int) -> str:
+    return f"Was   {workflow} · {specialist} · phase {phase}"
+
+
+def _block_check(projects, tmp_path: Path, turns: list, check: str, message: int | None = None) -> tuple[bool, str]:
+    """Judge one ``block`` item on a run whose turns said ``turns``, one entry per sent message.
+
+    An entry is the turn's text, a list of texts (one assistant block each), or ``None`` for a turn
+    that said nothing. The item is read on the last turn unless ``message`` names another.
+    """
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    records: list[dict] = []
+    for sent, said in zip(BLOCK_MESSAGES, turns):
+        records.append(_user(sent))
+        for text in [] if said is None else [said] if isinstance(said, str) else said:
+            records.append(_assistant(text))
+    entry = {"message": message or len(turns), "block": [{"check": check}]}
+    checks, _ = _judged(projects, tmp_path, BLOCK_MESSAGES[: len(turns)], entry, records=records)
+    assert len(checks) == 1, checks
+    return checks[0]
+
+
+BUILT = _state_row("build", "builder", 3)
+VERIFIED = _state_row("refine", "refiner", 6)
+
+
+class TestTheWasRowAppearsExactlyWhenTheStateRowChanged:
+    def test_a_first_state_row_with_no_was_row_passes(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, [BUILT], "was_row")
+        assert ok, label
+        assert label.startswith("turn 1 block was_row")
+
+    def test_a_was_row_with_no_earlier_state_row_fails(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, [f"{BUILT}\n{_was_row('build', 'builder', 0)}"], "was_row")
+        assert not ok, label
+        assert "no earlier turn showed a state row" in label
+        assert f"{SID}.jsonl:" in label
+
+    def test_an_unchanged_state_row_with_no_was_row_passes(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, [BUILT, BUILT], "was_row")
+        assert ok, label
+
+    def test_an_unchanged_state_row_with_a_was_row_fails(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, [BUILT, f"{BUILT}\n{_was_row('build', 'builder', 3)}"], "was_row")
+        assert not ok, label
+        assert "unchanged" in label
+
+    def test_a_phase_only_change_needs_a_was_row(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, [_state_row("build", "builder", 0), BUILT], "was_row")
+        assert not ok, label
+        assert "no Was row" in label
+        assert "build · builder · phase 0" in label and "build · builder · phase 3" in label
+
+    def test_a_phase_only_change_with_the_earlier_state_passes(self, projects, tmp_path):
+        turns = [_state_row("build", "builder", 0), f"{BUILT}\n{_was_row('build', 'builder', 0)}"]
+        ok, label = _block_check(projects, tmp_path, turns, "was_row")
+        assert ok, label
+
+    def test_a_workflow_change_needs_a_was_row(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, [BUILT, VERIFIED], "was_row")
+        assert not ok, label
+
+    def test_a_specialist_only_change_needs_a_was_row(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, [BUILT, _state_row("build", "reviewer", 3)], "was_row")
+        assert not ok, label
+
+    def test_a_was_row_naming_another_state_fails(self, projects, tmp_path):
+        turns = [BUILT, f"{VERIFIED}\n{_was_row('build', 'builder', 0)}"]
+        ok, label = _block_check(projects, tmp_path, turns, "was_row")
+        assert not ok, label
+        assert "names build · builder · phase 0" in label
+        assert "build · builder · phase 3" in label
+
+    def test_a_was_row_naming_the_earlier_state_passes(self, projects, tmp_path):
+        turns = [BUILT, f"{VERIFIED}\n{_was_row('build', 'builder', 3)}\nNext: read the refiner's diagnosis."]
+        ok, label = _block_check(projects, tmp_path, turns, "was_row")
+        assert ok, label
+
+    def test_a_turn_with_no_block_passes_the_earlier_state_row_through(self, projects, tmp_path):
+        unchanged = _block_check(projects, tmp_path / "unchanged", [BUILT, "Nothing to report.", BUILT], "was_row")
+        changed = _block_check(
+            projects, tmp_path / "changed", [BUILT, None, f"{VERIFIED}\n{_was_row('build', 'builder', 3)}"], "was_row"
+        )
+        assert unchanged[0], unchanged[1]
+        assert changed[0], changed[1]
+
+    def test_the_turns_last_state_row_is_the_one_compared(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, [BUILT, [VERIFIED, "Back to the builder.", BUILT]], "was_row")
+        assert ok, label
+
+    def test_a_turn_with_no_state_row_passes_only_without_a_was_row(self, projects, tmp_path):
+        quiet = _block_check(projects, tmp_path / "quiet", [BUILT, "Nothing to report."], "was_row")
+        stray = _block_check(projects, tmp_path / "stray", [BUILT, _was_row("build", "builder", 3)], "was_row")
+        assert quiet[0], quiet[1]
+        assert not stray[0], stray[1]
+
+    def test_the_cold_form_is_no_earlier_state(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, ["[ivy] demo* · idle\nNext: say what you want to do.", BUILT], "was_row")
+        assert ok, label
+
+    def test_a_later_turn_is_never_the_earlier_state(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, [BUILT, VERIFIED], "was_row", message=1)
+        assert ok, label
+
+
+class TestTheStateRowAgreesWithTheTerminalStateLine:
+    def test_a_state_row_naming_the_terminal_lines_workflow_and_phase_passes(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, [f"{BUILT}\nNext: verify it.\n[ivy-build] Phase 3 PASS."], "state_row")
+        assert ok, label
+        assert label.startswith("turn 1 block state_row")
+
+    def test_another_phase_fails(self, projects, tmp_path):
+        text = f"{_state_row('build', 'builder', 0)}\n[ivy-build] Phase 4 PASS."
+        ok, label = _block_check(projects, tmp_path, [text], "state_row")
+        assert not ok, label
+        assert "build · builder · phase 0" in label and "Phase 4" in label
+        assert f"{SID}.jsonl:" in label
+
+    def test_another_workflow_fails(self, projects, tmp_path):
+        text = f"{_state_row('refine', 'refiner', 3)}\n[ivy-build] Phase 3 PASS."
+        ok, label = _block_check(projects, tmp_path, [text], "state_row")
+        assert not ok, label
+
+    @pytest.mark.parametrize(
+        "said",
+        [
+            ["[ivy-refine] Phase 6 FAIL (two findings).", f"{BUILT}\n[ivy-build] Phase 3 PASS."],
+            [f"[ivy-build] Phase 3 PASS.\n{VERIFIED}\n[ivy-refine] Phase 6 FAIL (two findings)."],
+        ],
+        ids=["in two blocks", "in one block"],
+    )
+    def test_the_turns_last_terminal_line_is_the_one_read(self, projects, tmp_path, said):
+        ok, label = _block_check(projects, tmp_path, [said], "state_row")
+        assert ok, label
+
+    def test_a_turn_with_no_terminal_line_passes_and_says_so(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, [f"{BUILT}\nNext: verify it."], "state_row")
+        assert ok, label
+        assert "no terminal-state line" in label
+
+    def test_a_terminal_line_with_no_state_row_fails(self, projects, tmp_path):
+        ok, label = _block_check(projects, tmp_path, ["[ivy-build] Phase 3 PASS."], "state_row")
+        assert not ok, label
+        assert "no state row" in label
+
+    def test_a_turn_that_never_ran_fails_it(self, projects, tmp_path):
+        records = [_user("one"), _assistant(BUILT)]
+        entry = {"message": 2, "block": [{"check": "state_row"}]}
+        [(ok, label)] = _judged(projects, tmp_path, ["one", "two"], entry, records=records)[0]
+        assert not ok, label
+
+

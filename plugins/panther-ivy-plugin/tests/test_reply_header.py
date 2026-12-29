@@ -85,6 +85,9 @@ def _every_value() -> dict:
         "question_ticket_id": "t-ba9876543210",
         "journal_event_ids": ["ev1", "ev2"],
         "superseded_ids": ["d-0123456789ab"],
+        "recovered_from": "c-0123456789ab",
+        "completed_at": "2026-11-09T12:00:00+00:00",
+        "recoverable": True,
         "preserved_output": dict(_POINTER),
     }
 
@@ -160,3 +163,56 @@ def test_a_reply_with_no_header_reads_unknown(text):
     assert result.status is None
     assert result.header is None
     assert result.outcome() == "unknown"
+
+
+def test_a_recovered_reply_reads_as_the_runs_verdict_with_its_run_named():
+    """A recovered answer reads as the earlier run's verdict, with its run named.
+
+    Its verdict is read as any other reply's, and the two rows naming the run
+    stay in the header, outside the verdict line's key/value digest.
+    """
+    text = reply_text(
+        {
+            "outcome": oc.make(
+                "ivy_verify",
+                oc.PASS,
+                evidence_=oc.evidence(
+                    "checks", evaluated=1, discharged=1, subjects=["iso"]
+                ),
+            ),
+            "success": True,
+            "recovered_from": "c-0123456789ab",
+            "completed_at": "2026-11-09T12:00:00+00:00",
+        },
+        "## Verification: PASS\n",
+    )
+
+    result = parse_rendered_result(text, tool="ivy_verify")
+
+    assert result.status == "PASS"
+    assert result.header["recovered_from"] == "c-0123456789ab"
+    assert result.header["completed_at"] == "2026-11-09T12:00:00+00:00"
+    assert result.kv == {"Isolate": "iso"}
+
+
+@pytest.mark.parametrize("recoverable", [True, False])
+def test_a_lost_reply_reads_incomplete_and_keeps_whether_a_retry_recovers(
+    recoverable,
+):
+    text = reply_text(
+        {
+            "outcome": oc.make(
+                "ivy_coverage", oc.INCOMPLETE, reason="still_computing"
+            ),
+            "success": False,
+            "message": "Connection to the Ivy engine was lost 30 s into ivy_coverage",
+            "recoverable": recoverable,
+        },
+        tool="ivy_coverage",
+    )
+
+    result = parse_rendered_result(text, tool="ivy_coverage")
+
+    assert (result.status, result.reason) == ("INCOMPLETE", "still_computing")
+    assert result.header["recoverable"] is recoverable
+    assert result.kv == {}

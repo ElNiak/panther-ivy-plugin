@@ -47,7 +47,7 @@ from lib.hook_utils import (  # noqa: E402
 )
 from lib.hook_utils.session import payload_session_id  # noqa: E402
 from lib.hook_utils.workspace import STARTING_WORKSPACE  # noqa: E402
-import lib.statusline_cache as statusline_cache  # noqa: E402
+from lib.statusline_cache import UNCHANGED, Statusline  # noqa: E402
 
 #: What a session with no ``selection`` section recorded has selected: no
 #: group, never chosen. A first ``get`` in such a session changes nothing.
@@ -60,13 +60,11 @@ def main() -> None:
     new_group = selection.group
     new_value = {"group": new_group, "set_by": selection.set_by}
 
-    outcome = statusline_cache.update_session_section_from_hook(
-        payload_session_id(hook_input) or "",
-        "selection",
-        new_value,
+    outcome = Statusline(payload_session_id(hook_input) or "").write(
+        {"selection": new_value},
         skip_if=lambda current: (current or _NOTHING_RECORDED) == new_value,
     )
-    if outcome.reason == statusline_cache.UNCHANGED:
+    if outcome.reason == UNCHANGED:
         emit_noop("PostToolUse", "workspace unchanged")
         return
 
@@ -81,7 +79,7 @@ def main() -> None:
         )
         return
 
-    prev_label = _cached_group(outcome.previous) or "(none)"
+    prev_label = _cached_group(outcome.prior("selection")) or "(none)"
     emit_hook_output(
         "PostToolUse",
         system_message=(

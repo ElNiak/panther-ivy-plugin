@@ -40,6 +40,10 @@ The loop decides; this table informs.
 | PASS, the user wants the implementation tested | ivy-experimenter-agent | the model now holds; test it against a real implementation |
 | PASS, the user wants coverage or quality reviewed | ivy-reviewer-agent | coverage verdicts need their own tools |
 | PASS, nothing more asked | nobody | the arc is complete |
+| VACUOUS, nothing proved | nobody | it is no pass; G4 is owed, and asks why nothing was proved |
+| Phase 3 or 4 stopped on a tool failure of the server's interpreter (a `triage:` hint: Ivy not importable, or an install mismatch) | ivy-triage-agent | the interpreter needs repair; nothing in the model was judged |
+| Phase 3 stopped on a compile folder that could not be prepared twice (an `ask the user:` hint) | nobody until the user answers | the index needs a rebuild; nothing in the model was judged |
+| Phase 3 or 4 stopped on a run that did not finish, a refused call, a crash of Ivy or the server's own fault, with no hint | nobody | the user raises the budget (`compile_timeout` for a compile), corrects the argument or reads the quoted error; there is no verdict on the model, though a cut verify may already list a failed check |
 
 ## Specialist sections
 

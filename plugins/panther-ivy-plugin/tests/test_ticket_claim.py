@@ -12,16 +12,22 @@ The reader runs behind a default-off plugin option, so most cases pass the envir
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
 import pytest
+
+from tests._statusline_files import door, session_file
 
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 
+# ``tc`` keeps calling the ``lib.statusline_cache`` it was imported with. If another test
+# file dropped that package for good, an import inside a test would get a new copy that
+# ``tc`` never calls. So that package is imported here, beside ``tc``.
 import lib.statusline_cache as sc  # noqa: E402
 import lib.ticket_claim as tc  # noqa: E402
 
@@ -76,11 +82,11 @@ def _ticket(
 
 
 def _mine(note: str = "") -> str:
-    return f"ElNiak (session some-name [9af495], full id `{SID}`{note})"
+    return f"ElNiak (session some-name [0a1b2c], full id `{SID}`{note})"
 
 
 def _claim(ws: Path, sid: str = SID) -> dict | None:
-    path = sc.session_path_for(str(ws), sid)
+    path = session_file(ws, sid)
     if not path.exists():
         return None
     return json.loads(path.read_text()).get("claim")
@@ -219,8 +225,8 @@ class TestTheJoin:
         [
             "—",
             "",
-            f"some-name [9af495] (session {SID[:8]})",
-            "some-name [9af495]",
+            f"some-name [0a1b2c] (session {SID[:8]})",
+            "some-name [0a1b2c]",
             "some-name",
             f"ElNiak (full id `{PEER}`)",
         ],
@@ -344,12 +350,12 @@ class TestRefresh:
         refresh = tc.refresh_claim(SID, str(tracker), OFF)
 
         assert refresh == tc.ClaimRefresh(OFF_CLAUSE, False)
-        assert not sc.session_path_for(str(ws), SID).exists()
+        assert not session_file(ws, SID).exists()
 
     def test_off_removes_a_value_left_from_when_it_was_on(self, ws: Path, tracker: Path):
         _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=_mine())
         assert tc.refresh_claim(SID, str(tracker), ON).spoke
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
 
         refresh = tc.refresh_claim(SID, str(tracker), OFF)
 
@@ -395,13 +401,12 @@ class TestRefresh:
         self, ws: Path, tracker: Path, monkeypatch: pytest.MonkeyPatch
     ):
         _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=_mine())
-        ticks = iter([0.0, 50.0])
-        monkeypatch.setattr(tc, "_now", lambda: next(ticks))
+        monkeypatch.setattr(tc, "SCAN_BUDGET_S", -1.0)
 
         refresh = tc.refresh_claim(SID, str(tracker), ON)
 
         assert refresh == tc.ClaimRefresh(
-            "claim not read (the scan of 0 ticket headers passed 2 s); nothing recorded", False
+            "claim not read (the scan of 0 ticket headers passed -1 s); nothing recorded", False
         )
         assert _claim(ws) is None
 
@@ -409,7 +414,7 @@ class TestRefresh:
         self, ws: Path, tracker: Path
     ):
         _ticket(tracker, "bar-map", "12-land-x.md", status="claimed", claimed=_mine())
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
 
         refresh = tc.refresh_claim(SID, str(tracker / "panther"), ON)
 
@@ -421,7 +426,7 @@ class TestRefresh:
     def test_an_unchanged_value_is_not_written_again(self, ws: Path, tracker: Path):
         _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=_mine())
         assert tc.refresh_claim(SID, str(tracker), ON).spoke
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         before = path.read_bytes()
 
         refresh = tc.refresh_claim(SID, str(tracker), ON)
@@ -437,7 +442,7 @@ class TestRefresh:
         _ticket(tracker, "a-map", "04-x.md", status="claimed", claimed=_mine())
         _ticket(tracker, "b-map", "02-x.md", status="open", claimed=_mine())
         _ticket(tracker, "b-map", "11-x.md", status="claimed", claimed=_mine())
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
 
         refresh = tc.refresh_claim(SID, str(tracker), ON)
 
@@ -451,7 +456,7 @@ class TestRefresh:
         _ticket(tracker, "b-map", "02-x.md", status="claimed", claimed=_mine())
         assert tc.refresh_claim(SID, str(tracker), ON).spoke
         _ticket(tracker, "a-map", "04-x.md", status="resolved", claimed=_mine())
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
 
         refresh = tc.refresh_claim(SID, str(tracker), ON)
 
@@ -464,7 +469,7 @@ class TestRefresh:
         _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=_mine())
         assert tc.refresh_claim(SID, str(tracker), ON).spoke
         _ticket(tracker, "a-map", "01-x.md", status="resolved", claimed=_mine())
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
 
         refresh = tc.refresh_claim(SID, str(tracker), ON)
 
@@ -480,11 +485,11 @@ class TestRefresh:
         refresh = tc.refresh_claim(SID, str(tracker), ON)
 
         assert refresh == tc.ClaimRefresh("claim unchanged (<none>)", False)
-        assert not sc.session_path_for(str(ws), SID).exists()
+        assert not session_file(ws, SID).exists()
 
     def test_an_entry_of_another_source_is_left_where_it_is(self, ws: Path, tracker: Path):
         theirs = _entry("bgp", "t-12", source="record")
-        assert sc.update_session_section(str(ws), SID, "claim", {"tickets": [theirs]}).written
+        assert door(ws, SID).write({"claim": {"tickets": [theirs]}}).written
         _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=_mine())
 
         held = tc.refresh_claim(SID, str(tracker), ON)
@@ -514,12 +519,11 @@ class TestRefresh:
         self, ws: Path, tracker: Path, monkeypatch: pytest.MonkeyPatch
     ):
         _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=_mine())
-        import lib.statusline_cache.shared as shared_mod
 
-        def _refuse(path, data):
+        def _refuse(src, dst):
             raise OSError("disk full")
 
-        monkeypatch.setattr(shared_mod, "_atomic_write", _refuse)
+        monkeypatch.setattr(os, "replace", _refuse)
 
         refresh = tc.refresh_claim(SID, str(tracker), ON)
 
@@ -532,12 +536,11 @@ class TestRefresh:
     ):
         _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=_mine())
         assert tc.refresh_claim(SID, str(tracker), ON).spoke
-        import lib.statusline_cache.session as session_mod
 
-        def _refuse(path, data):
+        def _refuse(src, dst):
             raise OSError("disk full")
 
-        monkeypatch.setattr(session_mod, "_atomic_write", _refuse)
+        monkeypatch.setattr(os, "replace", _refuse)
 
         refresh = tc.refresh_claim(SID, str(tracker), OFF)
 
@@ -562,6 +565,8 @@ class TestRefresh:
     @pytest.mark.parametrize("environ", [ON, OFF], ids=["on", "off"])
     def test_every_write_result_is_read(self, ws: Path, tracker: Path, environ: dict):
         """The line is composed from the library's outcome, so no result is left unread."""
+        # ``conftest.py`` clears the copy in ``sys.modules``, which need not be this.
+        sc.forget_write_results()
         path = _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=_mine())
 
         tc.refresh_claim(SID, str(tracker), ON)
@@ -600,8 +605,8 @@ class TestTheNotice:
     """The notice fires when the edit itself wrote a claim line that lacks the session's id."""
 
     def test_a_patch_that_adds_a_claim_line_without_the_id_draws_it(self, tracker: Path):
-        path = _ticket(tracker, "a-map", "07-x.md", status="claimed", claimed="some-name [9af495]")
-        payload = _payload(path, added=["-Claimed: —", "+Claimed: some-name [9af495]"])
+        path = _ticket(tracker, "a-map", "07-x.md", status="claimed", claimed="some-name [0a1b2c]")
+        payload = _payload(path, added=["-Claimed: —", "+Claimed: some-name [0a1b2c]"])
 
         notice = tc.claim_line_notice(payload, path, tracker, SID)
 
@@ -708,7 +713,7 @@ class TestRecordTickets:
     def test_a_claim_adds_the_ticket(self, ws: Path):
         refresh = tc.record_claim_change(SID, "bgp", self.TID, held=True)
 
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         assert refresh == tc.ClaimRefresh(
             f"claim: bgp/{self.TID} (was: <none>) recorded to {path}", True
         )

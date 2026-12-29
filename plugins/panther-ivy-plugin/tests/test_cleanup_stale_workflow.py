@@ -20,6 +20,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._hook_run import plugin_python, run_hook_script
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -48,10 +50,6 @@ def _run_hook(
     # no flag any case writes, so it owns nothing.
     session_id: str | None = "stale-workflow-test",
 ) -> dict:
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-
     if workflow:
         proto_dir = tmp_path / "protocol-testing" / "bgp"
         panther_dir = proto_dir / ".panther-ivy"
@@ -74,17 +72,8 @@ def _run_hook(
     if session_id:
         payload["session_id"] = session_id
 
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=10,
-        env=env,
-        cwd=str(tmp_path),
-    )
-    assert proc.returncode == 0, f"Hook exited {proc.returncode}: {proc.stderr}"
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+    env = {"CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT), "IVY_WORKSPACE_ROOT": str(tmp_path)}
+    return run_hook_script(SCRIPT, payload, env=env, cwd=tmp_path, timeout=10)
 
 
 class TestIdlePath:
@@ -410,7 +399,9 @@ class TestOwnershipEndToEnd:
             flag_session_id=self._MINE, session_id=self._MINE,
         )
         assert self._flag(tmp_path).exists()
-        assert "deferring to orchestrator" in out.get("systemMessage", "")
+        message = out.get("systemMessage", "")
+        assert "active workflow refine (phase compile) in bgp; deferring to orchestrator" in message
+        assert "2h" not in message, message
 
 
 class TestEveryHome:
@@ -459,7 +450,7 @@ class TestEveryHome:
         env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
         env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT)],
+            [plugin_python(), str(SCRIPT)],
             input=json.dumps({"source": "resume", "session_id": self._MINE}),
             capture_output=True,
             text=True,
@@ -490,3 +481,135 @@ class TestEveryHome:
         assert home_rows[0]["workflow"] == "meta"
         assert home_rows[0]["session_id"] == self._MINE
         assert not (root / "PROJECT.md").exists()
+
+
+class TestAFlagThatCannotBeRemoved:
+    """The sweep says a workflow expired only when its flag is gone."""
+
+    _STALE = "2026-01-01T10:00:00+00:00"
+    _STANDS = (
+        "workflow 'refine' (phase: compile) in bgp not expired: its flag could not be removed "
+        "(see warning)"
+    )
+    _CONTEXT = (
+        "Workflow 'refine' (phase: compile) in bgp is silent for more than 2h and not this "
+        "session's own, but its flag could not be removed, so it still reads as active."
+    )
+
+    def test_a_folder_it_may_not_write_keeps_the_flag_and_takes_no_end(self, tmp_path):
+        folder = tmp_path / "protocol-testing" / "bgp" / ".panther-ivy"
+        folder.mkdir(parents=True)
+        flag = {"workflow": "refine", "phase": "compile", "started": self._STALE}
+        (folder / "active-workflow").write_text(yaml.safe_dump(flag))
+        folder.chmod(0o555)
+        try:
+            out = _run_hook(tmp_path, source="startup")
+        finally:
+            folder.chmod(0o755)
+
+        assert [p.name for p in folder.iterdir()] == ["active-workflow"]
+        msg = out["systemMessage"]
+        assert f"[ivy-cleanup] {self._STANDS}; journal append REJECTED (see warning)" in msg, msg
+        assert "expired workflow" not in msg and "appended to journal" not in msg, msg
+        assert out["hookSpecificOutput"]["additionalContext"] == self._CONTEXT
+
+    def test_an_end_that_was_recorded_is_still_named(self, tmp_path, monkeypatch, capsys):
+        """The journal can take the end while the flag cannot be removed."""
+        folder = tmp_path / "protocol-testing" / "bgp" / ".panther-ivy"
+        folder.mkdir(parents=True)
+        flag = {"workflow": "refine", "phase": "compile", "started": self._STALE}
+        (folder / "active-workflow").write_text(yaml.safe_dump(flag))
+        monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
+        mod = _load_module()
+        monkeypatch.setattr(mod, "read_stdin", lambda: {"source": "startup", "session_id": "me"})
+        unlink = Path.unlink
+
+        def refused(path, *args, **kwargs):
+            if path.name == "active-workflow":
+                raise PermissionError(1, "Operation not permitted", str(path))
+            return unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", refused)
+        mod.main()
+
+        out = json.loads(capsys.readouterr().out)
+        journal = folder / "workflow-journal.yaml"
+        assert [r["type"] for r in yaml.safe_load(journal.read_text())] == ["workflow_ended"]
+        msg = out["systemMessage"]
+        assert f"[ivy-cleanup] {self._STANDS}; workflow_ended appended to journal at {journal}" in msg, msg
+        assert out["hookSpecificOutput"]["additionalContext"] == self._CONTEXT
+
+    def test_an_end_that_could_not_be_recorded_is_not_called_recorded(self, tmp_path):
+        folder = tmp_path / "protocol-testing" / "bgp" / ".panther-ivy"
+        folder.mkdir(parents=True)
+        (folder / "workflow-journal.yaml.lock").touch(mode=0o444)
+        out = _run_hook(
+            tmp_path, workflow="refine", phase="compile", source="startup", last_activity=self._STALE
+        )
+        assert not (folder / "active-workflow").exists()
+        assert (
+            "[ivy-cleanup] expired workflow 'refine' (phase: compile) in bgp; journal append REJECTED"
+        ) in out["systemMessage"]
+        assert out["hookSpecificOutput"]["additionalContext"] == (
+            "Workflow 'refine' (phase: compile) in bgp EXPIRED: silent for more than 2h and not "
+            "this session's own. Not resumed."
+        )
+
+    def test_a_flag_another_session_set_meanwhile_is_not_the_expired_one(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        folder = tmp_path / "protocol-testing" / "bgp" / ".panther-ivy"
+        folder.mkdir(parents=True)
+        flag = {"workflow": "refine", "phase": "compile", "started": self._STALE}
+        (folder / "active-workflow").write_text(yaml.safe_dump(flag))
+        monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
+        mod = _load_module()
+        monkeypatch.setattr(mod, "read_stdin", lambda: {"source": "startup", "session_id": "me"})
+        clear = mod.clear_active_workflow
+
+        def cleared_then_set_again(home, **kwargs):
+            recorded = clear(home, **kwargs)
+            assert not (folder / "active-workflow").exists()
+            fresh = flag | {"workflow": "build", "session_id": "a peer"}
+            (folder / "active-workflow").write_text(yaml.safe_dump(fresh))
+            return recorded
+
+        monkeypatch.setattr(mod, "clear_active_workflow", cleared_then_set_again)
+        mod.main()
+
+        out = json.loads(capsys.readouterr().out)
+        assert "expired workflow 'refine' (phase: compile) in bgp" in out["systemMessage"]
+        assert "not expired" not in out["systemMessage"]
+        assert "bgp EXPIRED: " in out["hookSpecificOutput"]["additionalContext"]
+
+
+class TestAHomeThatMayNotBeWritten:
+    """One closed state folder ends the sweep neither at that home nor before the later ones."""
+
+    def test_the_later_homes_are_still_swept(self, tmp_path):
+        fresh = datetime.now(timezone.utc).isoformat()
+        root = tmp_path / "protocol-testing"
+        for name, last in (("bgp", fresh), ("quic", "2026-01-01T10:00:00+00:00")):
+            folder = root / name / ".panther-ivy"
+            folder.mkdir(parents=True)
+            flag = {"workflow": "refine", "phase": "compile", "started": last}
+            (folder / "active-workflow").write_text(yaml.safe_dump(flag))
+        closed = root / "bgp" / ".panther-ivy"
+        closed.chmod(0o555)
+        try:
+            out = _run_hook(tmp_path, source="startup")
+        finally:
+            closed.chmod(0o755)
+
+        msg = out["systemMessage"]
+        assert "[ivy-hook] ERROR" not in msg, msg
+        assert f"session_start not written to {closed / 'workflow-journal.yaml'}: PermissionError: " in msg
+        assert (
+            "active workflow refine (phase compile) in bgp; deferring to orchestrator [ivy-resume]"
+            " -- session_start append REJECTED (see warning)"
+        ) in msg, msg
+        assert [p.name for p in closed.iterdir()] == ["active-workflow"]
+        journal = root / "quic" / ".panther-ivy" / "workflow-journal.yaml"
+        assert "[ivy-cleanup] expired workflow 'refine' (phase: compile) in quic" in msg, msg
+        assert f"; workflow_ended appended to journal at {journal}" in msg, msg
+        assert not (journal.parent / "active-workflow").exists()

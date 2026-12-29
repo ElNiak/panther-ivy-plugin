@@ -22,9 +22,11 @@ A reply that does not open with a header reads as no verdict at all
 Three things are read from the body, below the header, because the header does
 not carry them:
 
-* the ``*Truncated at N chars...*`` trailer --
-  ``ivy_lsp/mcp/tools/__init__.py::_truncate_if_needed``, which cuts the body
-  only, so the header is always whole;
+* the closing line of a reply that left part of its result out --
+  ``ivy_lsp/mcp/tools/__init__.py::_cut_and_close``, written by
+  ``ivy_lsp/mcp/tools/whole_result.py::closing_line``: ``Cut at N of M
+  characters. `` when the body cut fired (it cuts the body only, so the
+  header is always whole), then where the whole result is;
 * the ``### Error Summary`` section -- ``formatters/primitives.py::_section``;
 * the ``## Verification:`` / ``## Compilation:`` heading, only to name the tool
   when the caller does not.
@@ -44,12 +46,27 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from lib.outcome_contract import (
+    ERROR,
+    FAIL,
+    INCOMPLETE,
+    PASS,
+    VACUOUS,
     WITNESS_NO_OBLIGATIONS,
     nothing_to_prove_clause,
     parse_reply_header,
 )
 
-_TRUNCATION_RE = re.compile(r"\n\n---\n\*Truncated at \d+ chars\..*?\*\s*$", re.DOTALL)
+#: The closing line ``whole_result.closing_line`` ends a reply with when the
+#: reply left part of its result out: the ``cut`` clause only when the body
+#: cut fired, then exactly one of the three places the whole result is (a
+#: Session-folder file, the preserved output the header names, or why it was
+#: not kept). A reason can hold periods, so it runs to the line's end.
+_CLOSING_LINE_RE = re.compile(
+    r"\n\n---\n\*(?P<cut>Cut at \d+ of \d+ characters\. )?"
+    r"The whole result(?:: `[^`\n]*` \(\d+ bytes, JSON\)"
+    r"| is the preserved output named above"
+    r"| was not kept: [^\n]*?)\.\*\s*$"
+)
 
 _HEADING_KIND_TO_TOOL = {"Verification": "ivy_verify", "Compilation": "ivy_compile"}
 
@@ -86,14 +103,15 @@ NAMES_SHOWN_PER_LINE = 3
 
 Outcome = Literal["passed", "failed", "vacuous", "incomplete", "error", "unknown"]
 
-# One status, one token: the outcome contract's five statuses
-# (`lib/outcome_contract.py`), each read from the header's `**Outcome**` line.
+# One status, one token: the outcome contract's five statuses, each read from
+# the header's `**Outcome**` line. The words are the contract's own constants
+# (`lib/outcome_contract.py`); a status it gains needs a row here.
 _STATUS_OUTCOMES: dict[str, Outcome] = {
-    "PASS": "passed",
-    "FAIL": "failed",
-    "VACUOUS": "vacuous",
-    "INCOMPLETE": "incomplete",
-    "ERROR": "error",
+    PASS: "passed",
+    FAIL: "failed",
+    VACUOUS: "vacuous",
+    INCOMPLETE: "incomplete",
+    ERROR: "error",
 }
 
 
@@ -139,6 +157,11 @@ OUTCOME_TOKENS: frozenset[str] = frozenset(OUTCOME_LABELS)
 # that hook recognises a timeout by matching this text.
 _ERROR_BEARING_STATUSES = frozenset({"FAIL", "ERROR", "INCOMPLETE"})
 
+#: The ERROR reasons of a call the tool refused: a parameter or a value it does not
+#: take, a path that does not exist, an action Ivy does not export. The caller corrects
+#: the call, and the same call fails again.
+REFUSED_CALL_REASONS = frozenset({"invalid_argument", "file_not_found", "unknown_action"})
+
 
 @dataclass(frozen=True)
 class RenderedResult:
@@ -177,7 +200,9 @@ class RenderedResult:
         header: The reply header as the vendored reader returns it: every
             value under the result dict's own field name. ``None`` when the
             reply opens with no header.
-        truncated: Whether the server's truncation trailer was present.
+        truncated: Whether the server cut the body: its closing line carries
+            the ``Cut at N of M characters.`` clause. A closing line without
+            it (rows or a list left out, the body whole) is not a cut.
         no_obligations: The units Ivy found nothing to prove in, in run
             order, from the header's ``**No obligations**`` line: isolates it
             entered and saw no property, invariant or assertion in, or,
@@ -382,7 +407,7 @@ def _from_header(
         header: The dict ``parse_reply_header`` returned.
         tool: The bare tool name, when known.
         error_summary: The body's ``### Error Summary`` section, or None.
-        truncated: Whether the body ends with the truncation trailer.
+        truncated: Whether the body's closing line says the body was cut.
     """
     check_results = header.get("check_results")
     if tool is None and isinstance(check_results, dict):
@@ -571,11 +596,13 @@ def parse_rendered_result(text: str, tool: str | None = None) -> RenderedResult:
     if header is None:
         return RenderedResult()
 
-    truncated = _TRUNCATION_RE.search(text) is not None
-    if truncated:
-        # Strip the trailer before reading the body so it cannot leak into the
-        # last section's body (the summary is usually what the cut lands in).
-        text = _TRUNCATION_RE.sub("", text)
+    closing = _CLOSING_LINE_RE.search(text)
+    truncated = closing is not None and closing.group("cut") is not None
+    if closing is not None:
+        # Strip the closing line before reading the body, whichever variant it
+        # is, so it cannot leak into the last section's body (the summary is
+        # usually what the cut lands in).
+        text = text[: closing.start()]
     if tool is None:
         heading = _HEADING_RE.search(text)
         if heading is not None:

@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import os
 import subprocess
-import sys
 from pathlib import Path
 
+import pytest
 import yaml
+
+from tests._hook_run import run_hook_script
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 HOOK = PLUGIN_ROOT / "hooks" / "scripts" / "render/project-md.py"
@@ -41,21 +42,14 @@ def _seed_protocol(root: Path, protocol: str) -> Path:
 
 
 def _run_hook(payload: dict, cwd: Path) -> subprocess.CompletedProcess:
-    env = os.environ.copy()
     # Neutralise so launcher_workspace_root() resolves only via the ancestor
     # probe this test controls (from cwd), not via an ambiently set
     # IVY_WORKSPACE_ROOT short-circuiting that resolution to an unrelated
     # real workspace.
-    env.pop("IVY_WORKSPACE_ROOT", None)
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    return subprocess.run(
-        [sys.executable, str(HOOK)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(cwd),
-        env=env,
+    unset = ["IVY_WORKSPACE_ROOT"]
+    env = {"CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT)}
+    return run_hook_script(
+        HOOK, payload, env=env, unset=unset, cwd=cwd, timeout=None, raw=True
     )
 
 
@@ -263,7 +257,8 @@ def test_hook_emits_marker_on_success(tmp_path):
     assert "PROJECT.md updated" in output.get("systemMessage", "")
 
 
-def test_hook_surfaces_corrupt_journal_warning_in_success_message(tmp_path):
+@pytest.mark.parametrize("text", [b"{not: a: list", b"- caf\xe9\n"], ids=["yaml", "utf-8"])
+def test_hook_surfaces_corrupt_journal_warning_in_success_message(tmp_path, text):
     """A corrupt journal makes derive_state() start from an empty event list
     -- the render still "succeeds" and writes a fresh PROJECT.md, but a human
     needs to see that the view was built without history.
@@ -278,7 +273,7 @@ def test_hook_surfaces_corrupt_journal_warning_in_success_message(tmp_path):
     """
     _seed_workspace_root(tmp_path)
     protocol_dir = _seed_protocol(tmp_path, "bgp")
-    (protocol_dir / ".panther-ivy" / "workflow-journal.yaml").write_text("{not: a: list")
+    (protocol_dir / ".panther-ivy" / "workflow-journal.yaml").write_bytes(text)
     payload = {
         "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
         "tool_input": {"action": "set", "workflow": "build", "protocol": "bgp"},

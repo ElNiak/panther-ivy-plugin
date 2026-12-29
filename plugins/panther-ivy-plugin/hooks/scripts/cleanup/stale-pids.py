@@ -13,7 +13,9 @@ Phase 1: walk the PID files of this workspace root's servers in every
          is **definitely** dead. A PID file whose name carries another
          root's hash -- several roots can share one ``IVY_OBSERVABILITY_DIR``
          -- is left for a session of that root and counted on the line; with
-         no workspace root the walk is not made. Liveness is read
+         no workspace root the walk is not made. An empty PID file goes
+         once it is old (:data:`_EMPTY_PID_FILE_AGE_S`), with no look at a
+         process: it names none. Liveness is read
          with ``pid_state``, which is tri-state: ``unknown`` (``ps`` hung,
          or could not run at all) keeps the file and is reported as
          undetermined, because "could not look" is not death and unlinking
@@ -92,6 +94,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -148,6 +151,22 @@ _SNAPSHOT_GUARD_S = 2.0
 #: Phase 2 already stands down on a snapshot it could not take.
 _SNAPSHOT_MIN_S = 0.25
 
+#: How old an empty PID file is when it goes. A launcher creates its PID file a moment
+#: before the PID is in it, so a young one may belong to a server that starts now; an
+#: old one belongs to a launcher that ended in between. The sweep of
+#: ``scripts/start-ivy-server.sh`` waits as long (``find -empty -mmin +5``).
+_EMPTY_PID_FILE_AGE_S = 300.0
+
+
+def _is_old_and_empty(pidfile: Path) -> bool:
+    """Whether a PID file holds no byte and has done so for longer than a launch needs."""
+    try:
+        status = pidfile.stat()
+    except OSError:
+        return False
+    return status.st_size == 0 and time.time() - status.st_mtime > _EMPTY_PID_FILE_AGE_S
+
+
 def _own_root_hash() -> str | None:
     """The hash this workspace root's PID files carry, or None with no workspace root."""
     root = launcher_workspace_root()
@@ -168,7 +187,7 @@ def _other_root_pid_files() -> int:
 def _clear_dead_pidfiles(
     budget: PsDeadline | None = None,
 ) -> tuple[int, list[int], int]:
-    """Remove this workspace root's PID files whose PID is definitely dead.
+    """Remove this workspace root's PID files whose PID is definitely dead, or never came.
 
     Ticket 34, ruling 2: the verdict is ``pid_state``'s tri-state, not
     ``is_pid_alive``'s boolean. ``is_pid_alive`` (removed by hook-tool-contract ticket 24)
@@ -202,17 +221,19 @@ def _clear_dead_pidfiles(
     for pidfile in server_evidence.pid_files_under(sessions_root(), workspace_hash=own):
         pid = read_pid_file(pidfile)
         if pid is None:
-            continue
-        state = pid_state_within(pid, budget)
-        if state is None:  # the deadline refused the lookup
-            undetermined += 1
-            continue
-        if state == "alive":
-            survivors.append(pid)
-            continue
-        if state != "dead":
-            undetermined += 1
-            continue
+            if not _is_old_and_empty(pidfile):
+                continue
+        else:
+            state = pid_state_within(pid, budget)
+            if state is None:  # the deadline refused the lookup
+                undetermined += 1
+                continue
+            if state == "alive":
+                survivors.append(pid)
+                continue
+            if state != "dead":
+                undetermined += 1
+                continue
         try:
             pidfile.unlink()
             cleared += 1

@@ -1,9 +1,8 @@
 """A refiner that cannot ask reports its diagnosis and stops.
 
 The refiner agent holds no ``AskUserQuestion``: Claude Code removes it from every
-subagent. So the Phase 6 checkpoint and the Phase 7 fix-strategy briefing never
-reach the user, and a refiner that waited for an answer, or took the first option
-itself, would act on a fix nobody chose. On every route into Phase 6 it writes the
+subagent. So a refiner that waited for an answer, or took the first option of its
+Phase 7 fix-strategy briefing itself, would act on a fix nobody chose. On every route into Phase 6 it writes the
 diagnosis and the briefing into its reply, requests no fix and returns a ``null``
 hint; the loop relays the briefing and dispatches no builder. A dispatch that
 carries the fix the user chose resumes at Phase 7, where the attempt cap counts it.
@@ -23,7 +22,6 @@ THE_LOOP = PLUGIN_ROOT / "skills" / "ivy" / "SKILL.md"
 OVERLAY = PLUGIN_ROOT / "styles" / "overlays" / "refine.md"
 
 CANNOT_ASK = "#### When you cannot ask"
-GATE_CHECKPOINT = "#### Gate checkpoint"
 USERS_FIX = "the fix the user chose"
 
 
@@ -47,13 +45,13 @@ def _phase_6() -> str:
 
 
 def _section() -> str:
-    return _flat(_between(_phase_6(), CANNOT_ASK, "#### Post-Edit workspace-scope"))
+    return _flat(_between(_skill(), CANNOT_ASK, "### Phase 7 — Fix loop"))
 
 
-def test_phase_6_holds_the_section_after_the_gate_checkpoint() -> None:
+def test_phase_6_ends_on_the_section_and_waits_for_no_answer() -> None:
     phase_6 = _phase_6()
-    assert CANNOT_ASK in phase_6
-    assert phase_6.index(GATE_CHECKPOINT) < phase_6.index(CANNOT_ASK)
+    assert phase_6.rindex("\n#### ") == phase_6.index(CANNOT_ASK) - 1
+    assert "Wait for explicit confirmation" not in phase_6
 
 
 def test_the_section_reports_the_diagnosis_and_stops() -> None:

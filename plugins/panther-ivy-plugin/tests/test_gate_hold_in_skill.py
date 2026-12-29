@@ -22,22 +22,28 @@ PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 
 from lib.hook_utils.agent_identity import GATED_SPECIALISTS  # noqa: E402
-from lib.workflow_state.owed_gates import USER_ANSWER_VOTE, is_user_answer  # noqa: E402
+from lib.workflow_state.owed_gates import (  # noqa: E402
+    DEFERRED_GATES,
+    USER_ANSWER_VOTE,
+    is_user_answer,
+)
 
 SKILL = (PLUGIN_ROOT / "skills" / "ivy" / "SKILL.md").read_text()
 PHASE_14 = SKILL.split("## Phase 1.4")[1].split("## Phase 1.5")[0]
 THE_HOLD = (PHASE_14.split("### The hold") + [""])[1].split("### ")[0]
+PHASE_GATES = (PHASE_14.split("### The gates a phase write records") + [""])[1]
 
 
 def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def test_only_a_gated_specialist_turn_runs_the_step():
+def test_only_a_specialists_dispatch_or_return_runs_the_step():
     opening = _flat(PHASE_14.split("### The read")[0])
     assert (
-        "Runs on a turn that will dispatch the refiner, builder, reviewer or experimenter on a "
-        "protocol, for that protocol, before the `Agent` call — and on no other turn." in opening
+        "**Runs at two points, each for one protocol: before the `Agent` call on a turn that will "
+        "dispatch the refiner, builder, reviewer or experimenter on it, and when a specialist that "
+        "worked on it returns, before you relay the reply.** No other turn runs it." in opening
     )
     for served in ("a knowledge question", "workspace control", "status", "a stop",
                    "a request on another protocol"):
@@ -54,25 +60,106 @@ def test_the_prose_turn_says_which_turns_run_it():
     prose = _flat(SKILL.split("### On a prose turn")[1].split("### Scope")[0])
     assert (
         "A turn that will dispatch the refiner, builder, reviewer or experimenter on a protocol "
-        "runs Phase 1.4 for that protocol before the dispatch, and no other turn runs it" in prose
+        "runs Phase 1.4 for that protocol before the dispatch, and again when a specialist returns; "
+        "no other turn runs it" in prose
     )
 
 
-def test_the_read_computes_held_gates_through_the_library():
-    assert "`held_gates(journal, session_id=<this session>)`" in _flat(PHASE_14)
+def test_the_read_is_one_script_and_names_the_three_lists_it_prints():
+    read = PHASE_14.split("### The read")[1].split("### ")[0]
+    (command,) = re.findall(r"```bash\n(.*owed-gates\.py.*)\n```", read)
+    assert command == (
+        '"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh" '
+        '"${CLAUDE_PLUGIN_ROOT}/scripts/owed-gates.py" "<protocol>"'
+    )
+    assert (PLUGIN_ROOT / "scripts" / "owed-gates.py").is_file()
+    for label in ("owed", "held", "blocked"):
+        assert f"- `{label}: " in read
+    assert "**Do not re-derive the rule by eye**" in _flat(read)
+
+
+def test_a_read_with_no_answer_skips_the_drain_and_says_why():
+    read = _flat(PHASE_14.split("### The read")[1].split("### ")[0])
+    assert "it prints `no answer: <why>`: skip the drain and say why.** A gate may still be owed." in read
+    assert "put any other reason after `[ivy-loop] owed-gate drain skipped:`." in read
 
 
 def test_a_gate_left_owed_keeps_the_specialist_back():
     assert (
-        "Any gates still owed stay owed: name them, dispatch no specialist on that protocol "
-        "this turn" in _flat(PHASE_14)
+        "A gate still owed when the drain ends stays owed: name it. One of G0b and G1 to G5 keeps "
+        "the refiner, builder, reviewer and experimenter off that protocol this turn; an owed G5 "
+        "that the read also prints as `blocked` keeps none back" in _flat(PHASE_14)
     )
+
+
+def test_the_drain_runs_every_owed_gate_one_at_a_time():
+    phase = _flat(PHASE_14)
+    assert "**Dispatch every owed gate, one fan-out at a time, oldest first.**" in phase
+    assert "Open the next one only after the `[ivy-gate]` line of the last" in phase
+    assert "exactly one owed gate per turn" not in phase
+
+
+def test_the_owed_rule_names_the_gates_the_library_drains():
+    (names,) = re.findall(r"`gate` in\s+`\{([^}]*)\}`", PHASE_14)
+    assert {name.strip() for name in names.split(",")} == set(DEFERRED_GATES)
+
+
+def test_a_verdict_is_said_to_close_its_gate_on_its_own_file():
+    phase = _flat(PHASE_14)
+    assert "no later `gate_verdict` judged the same gate on the same file" in phase
+    assert "one that names none answers the newest dispatch of its gate before it" in phase
+    drain = _flat(PHASE_14.split("### The drain is the pairing")[1].split("### ")[0])
+    assert "closes its gate on the file its dispatch names, and on no other" in drain
+
+
+def test_every_drained_gates_rubric_is_named_and_exists():
+    step = PHASE_14.split("### The dispatch")[1].split("\n2. ")[0]
+    rubrics = re.findall(r"`(g\w+\.md)`", step)
+    assert {name.split("_")[0] for name in rubrics} == set(DEFERRED_GATES)
+    folder = PLUGIN_ROOT / "skills/ivy/references/critic_prompts"
+    assert [name for name in rubrics if not (folder / name).is_file()] == []
+
+
+def test_triages_gates_route_to_triage_and_never_to_the_hold():
+    gates = _flat(PHASE_GATES)
+    assert "**G7 and G8 join no hold and keep no specialist back.**" in gates
+    assert "do not ask it" in gates
+    assert "at most 2 ABSTAIN cycles in a row" in gates
+    assert "labelled unverified" in gates
+    assert "run its recovery check three times" in gates
+    assert "§ Reflection Gate" in gates
+
+
+def test_a_failed_repair_gets_no_review_and_its_row_says_so():
+    """The row is closed with the labelled skip a reader cannot take for a vote."""
+    gates = _flat(PHASE_GATES)
+    assert "A reply that ends `Phase 3 FAIL` gets no G8 review" in gates
+    assert (
+        "Close the G8 row its phase write left with the labelled skip, and fan nothing out" in gates
+    )
+    (block,) = re.findall(r"```\n(ivy_workflow_state\(.*?)\n```", PHASE_GATES, re.S)
+    state = json.loads(re.search(r"state='(\{.*\})'", block, re.S).group(1))
+    assert state["gate"] == "g8" and state["verdict"] == "abstain"
+    assert state["tier"] == "inline" and state["vote"] == "inline-1-of-1"
+    assert state["abstain_reason"] and "dispatch_event_id" in state
+
+
+def test_triages_review_starts_from_its_report_when_no_row_owes_it():
+    gates = _flat(PHASE_GATES)
+    assert "**Only when the read prints no `owed: g7`**" in gates
+    assert "start the three critics from the report" in gates
+
+
+def test_a_reply_is_relayed_after_its_gates():
+    returned = _flat(SKILL.split("## When a specialist returns")[1].split("## Asking")[0])
+    assert "`gate_status: OWED`" in returned
+    assert returned.index("Phase 1.4") < returned.index("relay the terminal-state line")
 
 
 def test_a_vote_that_is_not_sound_goes_to_the_hold():
     assert (
-        "On SOUND, dispatch the specialist the turn is for. On any other outcome the gate is "
-        "held** (§ The hold, below): no second round of critics." in _flat(PHASE_14)
+        "On any other outcome a gate of G0b and G1 to G5 is held** (§ The hold, below): no second "
+        "round of critics." in _flat(PHASE_14)
     )
 
 
@@ -89,17 +176,24 @@ def test_the_hold_asks_the_user_and_dispatches_nothing():
     )
 
 
-def test_the_read_computes_the_gates_whose_gap_tickets_stand_through_the_library():
-    from lib.workflow_state import owed_gates
-
-    assert "`gap_blocked_gates(<the home's directory>)`" in _flat(PHASE_14)
-    assert callable(owed_gates.gap_blocked_gates)
+def test_a_blocked_gate_is_not_fanned_out_on_the_file_the_line_names():
+    read = _flat(PHASE_14.split("### The read")[1].split("### ")[0])
+    assert "- `blocked: <gate> on <file> by <ticket ids>`:" in read
+    assert (
+        "Such a gate is not fanned out on that file, named from the workspace root, until each of "
+        "those tickets is cleared" in read
+    )
+    assert "A line with no `on <file>` holds for every file." in read
 
 
 def test_the_hold_says_gap_tickets_outlast_the_answer_and_how_each_clears():
     hold = _flat(THE_HOLD)
     assert "**An UNSOUND vote's GAP tickets outlast the answer.**" in hold
-    assert "the gate does not run again while any of its tickets is open and not deferred" in hold
+    assert (
+        "the gate does not run again on the file it judged while any of those tickets is open and "
+        "not deferred" in hold
+    )
+    assert "On another file it runs, unless the ticket is G5's" in hold
     assert '`act="claim"`, then `act="close"` with `"word": "done"`' in hold
     assert 'write `act="defer"` with `"by": "user"`' in hold
     assert "Only the user defers" in hold
@@ -111,7 +205,8 @@ def test_the_gate_verdicts_rule_says_the_tickets_refuse_the_next_fan_out():
         "An UNSOUND vote of G1 to G5 also opens one GAP work ticket per cited finding, and those "
         "outlast the answer" in rule
     )
-    assert "the gate's next fan-out is refused" in rule
+    assert "the gate's next fan-out on the file it judged is refused" in rule
+    assert "An open G5 ticket refuses every trace review" in rule
     assert "only the user defers" in rule
 
 

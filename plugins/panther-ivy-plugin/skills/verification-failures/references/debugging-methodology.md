@@ -17,7 +17,7 @@ Extract from the error output:
 
 ### Step 2: Diagnostic interpretation protocol
 
-If the error came from `ivy_verify`, `ivy_diagnostics`, or LSP diagnostics, read **every diagnostic** in the reply's `### Diagnostics (N)` section, not just its `### Error Summary`.
+If the error came from `ivy_verify`, `ivy_diagnostics`, or LSP diagnostics, read **every row** of the reply's diagnostics table (`### Diagnostics (N)`, or `### Diagnostics (N distinct, M in all)` when identical diagnostics collapsed into one row with a Count; `### Issues` in `ivy_diagnostics`), not just the summary: the header's `**Detail**`, or a `### Error Summary`, which the body prints only when no other field states it.
 
 Classify each diagnostic by its `source` field:
 
@@ -80,4 +80,4 @@ For C++ serializer state machine issues (wrong bytes on wire, `deser_err` throws
 
 ## Self-evaluation reference
 
-`debugging-environment.md` (sibling file in the same `references/` directory) — self-evaluation protocol (anti-pattern checklist), debug environment variables, LSP indexing awareness. For the full 9-step health-check runbook (log paths, common failures, process liveness), dispatch the triage agent via `Agent(subagent_type="panther-ivy-plugin:ivy-triage-agent", prompt="Run the 9-step Ivy LSP + MCP health-check runbook.")`.
+`debugging-environment.md` (sibling file in the same `references/` directory) — self-evaluation protocol (anti-pattern checklist), debug environment variables, LSP indexing awareness. For the full 9-step health-check runbook (log paths, common failures, process liveness), the triage agent runs it: the user types `/nct-health`, or a specialist names it in its hint, `triage: <what looks broken>`.

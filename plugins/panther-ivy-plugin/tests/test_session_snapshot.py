@@ -5,8 +5,8 @@ hook invocation runs whatever bytes are on disk at that instant, including a
 half-finished edit in another session. The helper exports the committed
 ``HEAD`` instead, so the property under test is simple: **an uncommitted edit
 never reaches a snapshot.** The rest covers reuse (one export per commit), the
-14-day prune that never removes ``HEAD``'s snapshot, and refusals that leave
-nothing behind.
+14-day prune that never removes ``HEAD``'s snapshot, and refusals, which leave
+nothing behind unless the export itself had finished.
 
 The engine kind exports the engine package ``ivy_lsp`` the same way, for a
 server instead of a session, and its tests follow the plugin kind's. Two things
@@ -19,6 +19,8 @@ of the real one skips where ``ps`` cannot run.
 
 from __future__ import annotations
 
+import errno
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -29,6 +31,13 @@ import time
 from pathlib import Path
 
 import pytest
+
+from tests._listed_files import GIT_ENV as _GIT_ENV
+from tests._shared_helpers import (
+    commit as _commit,
+    engine_repo as _engine_repo,
+    git as _git,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -49,39 +58,6 @@ def _module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-#: The ambient environment minus git's redirections: a GIT_DIR or GIT_INDEX_FILE
-#: inherited from a commit hook would point these helpers at the real repo.
-_GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-
-
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=_GIT_ENV,
-    ).stdout.strip()
-
-
-def _commit(repo: Path, message: str = "c") -> str:
-    _git(repo, "add", "-A")
-    _git(
-        repo,
-        "-c",
-        "user.email=t@t",
-        "-c",
-        "user.name=t",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "-q",
-        "-m",
-        message,
-    )
-    return _git(repo, "rev-parse", "HEAD")
 
 
 def _plugin_repo(tmp_path: Path, hooks_json: str = '{"hooks": {}}\n') -> Path:
@@ -242,24 +218,6 @@ _SERVER_PID = 4242
 _GONE_PID = 4343
 
 
-def _engine_repo(tmp_path: Path, init: str = "COMMITTED = True\n") -> Path:
-    """A git repo laid out like the engine tree, one commit.
-
-    The package sits beside files that no snapshot may hold.
-    """
-    repo = tmp_path / "engine"
-    (repo / "ivy_lsp" / "mcp").mkdir(parents=True)
-    (repo / "ivy_lsp" / "__init__.py").write_text(init, "utf-8")
-    (repo / "ivy_lsp" / "mcp" / "server.py").write_text("print('server')\n", "utf-8")
-    (repo / "tests").mkdir()
-    (repo / "tests" / "test_engine.py").write_text("def test_it(): pass\n", "utf-8")
-    (repo / "README.md").write_text("the engine\n", "utf-8")
-    (repo / "pyproject.toml").write_text("[project]\n", "utf-8")
-    _git(tmp_path, "init", "-q", str(repo))
-    _commit(repo)
-    return repo
-
-
 def _engine_cli(
     repo: Path, snaps: Path | None, *extra: str, env: dict | None = None
 ) -> subprocess.CompletedProcess:
@@ -300,6 +258,47 @@ def _ps_answers(monkeypatch, starts: dict | None) -> None:
         "process_start_utc",
         lambda pid: None if table is None else table.get(int(pid)),
     )
+
+
+def _reader_fails_for(monkeypatch, failing_pid: int, error: type[Exception]) -> None:
+    """Replace the reader with one that raises for one pid; any other is live."""
+
+    def read(pid):
+        if int(pid) == failing_pid:
+            raise error("the reader is broken")
+        return _STARTED
+
+    session = importlib.import_module("lib.hook_utils.session")
+    monkeypatch.setattr(session, "process_start_utc", read)
+
+
+def _library_cannot_be_loaded(monkeypatch, why: str) -> None:
+    """Have the next import of the reader's module fail as a broken file would.
+
+    The loader's read of the file is replaced, not the file: this library is the
+    one every test here runs from, and root reads a file of any mode.
+
+    Args:
+        monkeypatch: The test's ``monkeypatch``.
+        why: ``"syntax"`` for a half-written file, ``"unreadable"`` for one the
+            process may not read.
+    """
+    name = "lib.hook_utils.session"
+    source = importlib.import_module(name).__file__
+    loader = importlib.machinery.SourceFileLoader
+    read = loader.get_data
+
+    def get_data(self, path):
+        if self.path != source:
+            return read(self, path)
+        if path != source:
+            raise FileNotFoundError(path)  # no bytecode may stand in for the file
+        if why == "unreadable":
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return b"def (:\n"
+
+    monkeypatch.setattr(loader, "get_data", get_data)
+    monkeypatch.delitem(sys.modules, name)
 
 
 def _ps_shim(tmp_path: Path, body: str) -> dict:
@@ -439,7 +438,7 @@ def test_engine_kind_refuses_a_directory_that_is_not_a_git_repository(tmp_path, 
         ["--kind", "engine", "--repo", str(notrepo), "--snapshots-dir", str(snaps)]
     )
 
-    _refusal(capsys, code)
+    assert "is not a git repository" in _refusal(capsys, code)
     assert not snaps.exists()
 
 
@@ -473,6 +472,135 @@ def test_each_kind_refuses_the_other_kinds_repository(tmp_path, capsys):
     code = mod.main(["--repo", str(engine), "--snapshots-dir", str(snaps)])
     assert "hooks.json" in _refusal(capsys, code)
     assert not snaps.exists()
+
+
+def _as_submodule(tmp_path: Path, repo: Path) -> Path:
+    """Add ``repo`` to a new repository as a submodule; return its checkout there."""
+    outer = tmp_path / "outer"
+    _git(tmp_path, "init", "-q", str(outer))
+    allow = ("-c", "protocol.file.allow=always")
+    _git(outer, *allow, "submodule", "--quiet", "add", str(repo), "submodule")
+    return outer / "submodule"
+
+
+def test_engine_kind_refuses_a_copy_of_a_submodule(tmp_path):
+    """Git answers for the submodule, whose commit the copy need not hold."""
+    submodule = _as_submodule(tmp_path, _engine_repo(tmp_path))
+    copy = submodule.with_name("copy")
+    shutil.copytree(submodule, copy)
+    (copy / "ivy_lsp" / "__init__.py").write_text("COMMITTED = False\n", "utf-8")
+    sha = _git(copy, "rev-parse", "HEAD")
+    assert sha == _git(submodule, "rev-parse", "HEAD"), "precondition: git answers"
+    snaps = tmp_path / "snaps"
+
+    refused = _engine_cli(copy, snaps)
+
+    assert (refused.returncode, refused.stdout) == (1, "")
+    top = f"{copy.resolve()} is not the top of its own git work tree"
+    assert refused.stderr == f"session-snapshot: {top}\n"
+    assert not snaps.exists()
+    pinned = _engine_cli(submodule, snaps)
+    assert pinned.stdout == f"{(snaps / sha).resolve()}\t{sha}\t0\n", pinned.stderr
+
+
+def test_plugin_kind_exports_from_a_copy_of_a_submodule(tmp_path):
+    """Only the engine kind asks for the top of a work tree of its own."""
+    submodule = _as_submodule(tmp_path, _plugin_repo(tmp_path))
+    copy = submodule.with_name("copy")
+    shutil.copytree(submodule, copy)
+    snaps = tmp_path / "snaps"
+
+    snap = _module().export_snapshot(copy, snaps)
+
+    assert snap == (snaps / _git(submodule, "rev-parse", "HEAD")).resolve()
+    assert (snap / "hooks" / "hooks.json").is_file()
+
+
+def test_engine_kind_names_no_commit_of_the_repository_around_a_folder(tmp_path):
+    outer = tmp_path / "outer"
+    folder = outer / "vendor" / "ivy-lsp"
+    (folder / "ivy_lsp").mkdir(parents=True)
+    (folder / "ivy_lsp" / "__init__.py").write_text("", "utf-8")
+    _git(tmp_path, "init", "-q", str(outer))
+    around = _commit(outer)
+
+    refused = _engine_cli(folder, tmp_path / "snaps")
+
+    assert (refused.returncode, refused.stdout) == (1, "")
+    assert "not the top of its own git work tree" in refused.stderr
+    assert around[:12] not in refused.stderr
+
+
+@pytest.mark.parametrize("how", ["symlink", "linked-worktree"])
+def test_engine_kind_pins_a_checkout_that_is_not_a_plain_clone(tmp_path, how):
+    """Each is the top of its own work tree, even inside another repository."""
+    repo = _engine_repo(tmp_path)
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    _git(tmp_path, "init", "-q", str(outer))
+    tree = outer / "ivy-lsp"
+    if how == "symlink":
+        tree.symlink_to(repo)
+    else:
+        _git(repo, "worktree", "add", "-q", "--detach", str(tree))
+        (tree / "ivy_lsp" / "mcp" / "server.py").write_text("print()\n", "utf-8")
+        _commit(tree)
+    (tree / "ivy_lsp" / "__init__.py").write_text("COMMITTED = False\n", "utf-8")
+    sha = _git(tree, "rev-parse", "HEAD")
+    snaps = tmp_path / "snaps"
+
+    proc = _engine_cli(tree, snaps)
+
+    assert proc.stdout == f"{(snaps / sha).resolve()}\t{sha}\t1\n", proc.stderr
+
+
+@pytest.mark.parametrize("names", [("GIT_DIR",), ("GIT_DIR", "GIT_WORK_TREE")])
+@pytest.mark.parametrize("kind", ["engine", "plugin"])
+def test_an_inherited_git_repository_does_not_answer_for_the_repo(
+    tmp_path, kind, names
+):
+    """The other repository could be exported too: only the commit tells which was."""
+    build = {"engine": _engine_repo, "plugin": _plugin_repo}[kind]
+    (tmp_path / "other").mkdir()
+    other = build(tmp_path / "other")
+    (other / "more.txt").write_text("another commit\n", "utf-8")
+    _commit(other)
+    repo = build(tmp_path)
+    sha = _git(repo, "rev-parse", "HEAD")
+    assert sha != _git(other, "rev-parse", "HEAD")
+    (repo / "ivy_lsp").mkdir(exist_ok=True)
+    (repo / "ivy_lsp" / "untracked.py").write_text("\n", "utf-8")
+    inherited = {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+
+    # No --snapshots-dir: the default folder is asked of git as well.
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "--kind", kind, "--repo", str(repo)],
+        capture_output=True,
+        text=True,
+        env={**_GIT_ENV, **{name: inherited[name] for name in names}},
+    )
+
+    snap = repo.resolve() / f".{kind}-snapshots" / sha
+    state = f"\t{sha}\t1" if kind == "engine" else ""
+    assert proc.stdout == f"{snap}{state}\n", proc.stderr
+
+
+def test_an_inherited_work_tree_does_not_hide_the_repository_around_a_submodule(
+    tmp_path,
+):
+    """The snapshots go beside the outer repository's files, not the submodule's."""
+    submodule = _as_submodule(tmp_path, _plugin_repo(tmp_path))
+    sha = _git(submodule, "rev-parse", "HEAD")
+
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "--repo", str(submodule)],
+        capture_output=True,
+        text=True,
+        env={**_GIT_ENV, "GIT_WORK_TREE": str(tmp_path / "repo")},
+    )
+
+    snap = submodule.parent.resolve() / ".plugin-snapshots" / sha
+    assert proc.stdout == f"{snap}\n", proc.stderr
 
 
 def test_engine_cli_prints_path_commit_and_uncommitted_count(tmp_path):
@@ -667,6 +795,103 @@ def test_a_server_marker_that_cannot_be_written_is_a_refusal(tmp_path, capsys):
     )
 
     assert "server marker" in _refusal(capsys, code)
+
+
+@pytest.mark.parametrize("error", [RuntimeError, OSError])
+def test_a_broken_reader_of_ps_at_a_launch_is_a_refusal_naming_it(
+    tmp_path, monkeypatch, capsys, error
+):
+    """The export stays for the next launch, without the marker it could not fill."""
+    mod = _module()
+    repo = _engine_repo(tmp_path)
+    snaps = tmp_path / "snaps"
+    _reader_fails_for(monkeypatch, _SERVER_PID, error)
+
+    code = mod.main(
+        [
+            "--kind",
+            "engine",
+            "--repo",
+            str(repo),
+            "--snapshots-dir",
+            str(snaps),
+            "--server-pid",
+            str(_SERVER_PID),
+        ]
+    )
+
+    line = _refusal(capsys, code)
+    assert f"{error.__name__}: the reader is broken" in line
+    assert "server marker" not in line
+    snap = snaps / _git(repo, "rev-parse", "HEAD")
+    assert (snap / "ivy_lsp" / "__init__.py").is_file()
+    assert list((snap / ".servers").iterdir()) == []
+
+
+@pytest.mark.parametrize("error", [RuntimeError, OSError])
+@pytest.mark.parametrize("read", ["own", "marker"])
+def test_a_broken_reader_of_ps_in_a_prune_is_a_refusal_naming_it(
+    tmp_path, monkeypatch, capsys, read, error
+):
+    """Either read of a prune: whether ``ps`` answers, then the marker's server."""
+    mod = _module()
+    repo = _engine_repo(tmp_path)
+    snaps = tmp_path / "snaps"
+    stale = _stale_snapshot(snaps, "a", time.time(), (_GONE_PID, _STARTED))
+    failing_pid = os.getpid() if read == "own" else _GONE_PID
+    _reader_fails_for(monkeypatch, failing_pid, error)
+
+    code = mod.main(
+        ["--kind", "engine", "--repo", str(repo), "--snapshots-dir", str(snaps)]
+    )
+
+    assert f"{error.__name__}: the reader is broken" in _refusal(capsys, code)
+    assert (snaps / _git(repo, "rev-parse", "HEAD") / "ivy_lsp").is_dir()
+    assert (stale / ".servers" / f"{_GONE_PID}.json").is_file()
+
+
+@pytest.mark.parametrize("why", ["syntax", "unreadable"])
+def test_a_hook_library_that_cannot_be_loaded_costs_no_launch_its_snapshot(
+    tmp_path, monkeypatch, capsys, why
+):
+    """At the marker: the start time is unknown, and nothing is said."""
+    mod = _module()
+    repo = _engine_repo(tmp_path)
+    sha = _git(repo, "rev-parse", "HEAD")
+    snaps = tmp_path / "snaps"
+    command = ["--kind", "engine", "--repo", str(repo), "--snapshots-dir", str(snaps)]
+    _library_cannot_be_loaded(monkeypatch, why)
+
+    code = mod.main([*command, "--server-pid", str(_SERVER_PID)])
+
+    snap = (snaps / sha).resolve()
+    assert (code, *capsys.readouterr()) == (0, f"{snap}\t{sha}\t0\n", "")
+    marker = json.loads((snap / ".servers" / f"{_SERVER_PID}.json").read_text("utf-8"))
+    assert (marker["pid"], marker["proc_start"]) == (_SERVER_PID, None)
+
+
+@pytest.mark.parametrize("why", ["syntax", "unreadable"])
+def test_a_hook_library_that_cannot_be_loaded_keeps_marked_snapshots_in_a_prune(
+    tmp_path, monkeypatch, capsys, why
+):
+    """In a prune: no server can be called dead, and nothing is said."""
+    mod = _module()
+    repo = _engine_repo(tmp_path)
+    sha = _git(repo, "rev-parse", "HEAD")
+    snaps = tmp_path / "snaps"
+    now = time.time()
+    marked = _stale_snapshot(snaps, "a", now, (_GONE_PID, _STARTED))
+    unmarked = _stale_snapshot(snaps, "b", now)
+    _library_cannot_be_loaded(monkeypatch, why)
+
+    code = mod.main(
+        ["--kind", "engine", "--repo", str(repo), "--snapshots-dir", str(snaps)]
+    )
+
+    snap = (snaps / sha).resolve()
+    assert (code, *capsys.readouterr()) == (0, f"{snap}\t{sha}\t0\n", "")
+    assert (marked / ".servers" / f"{_GONE_PID}.json").is_file()
+    assert not unmarked.exists()
 
 
 def test_plugin_kind_refuses_a_server_pid_and_leaves_nothing(tmp_path, capsys):

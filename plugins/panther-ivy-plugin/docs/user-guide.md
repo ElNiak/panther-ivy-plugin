@@ -14,7 +14,8 @@ This guide has four parts:
   the gates and the plugin options.
 - [Explanation](#explanation) says how the plugin decides what happens next, and what it records.
 
-To install the plugin, follow the README at the root of the plugin's repository.
+To install the plugin, follow the README at the root of the plugin's repository. The plugin's hooks
+need Python 3.11 and never download it: `uv python install 3.11` installs it.
 
 ## Tutorial: your first run
 
@@ -54,12 +55,13 @@ I want to add a keepalive timeout rule to the minip ping protocol
 What you should see first:
 
 ```text
-→ /ivy build minip   (say "no" to change it)
+[ivy-twin] → /ivy build minip   (say "no" to change it)
 ```
 
 This line is the typed form of what you just said: the same request, written as the command you
-could have typed. You never have to type it, but now you know what it would have been. If the
-plugin read you wrong, saying "no" is the whole correction.
+could have typed. The plugin shows it from how it classified your request, before any work starts.
+You never have to type it, but now you know what it would have been. If the plugin read you wrong,
+saying "no" is the whole correction.
 
 If minip was not your workspace, the next line says that the plugin moved it there:
 
@@ -71,20 +73,24 @@ Before the builder starts, the plugin asks whether to open a build effort for mi
 goal taken from what you said. Accept it, or edit the goal, in the question panel. The builder may
 then ask you questions about the rule before it writes anything: what shape the rule takes, how long
 the keepalive interval is, which frame counts as the reply. The plugin puts each one to you in the
-same panel. None of these answers is a line you type.
+same panel. None of these answers is a line you type. Once you have answered, the builder carries on
+in the same turn, so this one turn can take the build to its end: the builder writes the layer
+before the turn closes.
 
-The turn ends with a block that says where the work stands:
+The turn ends with a block that says where the work stands, then the builder's own line:
 
 ```text
-[ivy] minip* · build/builder · phase 0
-Next: read the clause you are encoding, then write the layer it belongs in.
+[ivy] minip* · build/builder · phase 3
+Next: verify the layer you just wrote.
+[ivy-build] Phase 3 PASS.
 ```
 
 The first line is the state row: the protocol, the workflow and the specialist doing the work, and
-the number of the last phase that specialist finished. The `*` marks the protocol as the
-workspace's, which every session in this checkout shares. The block closes every turn while work is
-active, so you never have to guess where you are. Your phase numbers may differ from the ones shown
-here, and the `Next:` sentence is worded for your turn.
+the number of the last phase that specialist finished, here phase 3, the layer written. The `*`
+marks the protocol as the workspace's, which this session has chosen. The block closes
+every turn while work is active, so you never have to guess where you are. The last line says how
+the builder's phase ended, and the state row names the same phase. Your phase numbers may differ
+from the ones shown here, and the `Next:` sentence is worded for your turn.
 
 ### Step 2 — Read the clause
 
@@ -111,18 +117,19 @@ encode MINIP-1 §2.1 in the ping stack
 What you should see:
 
 ```text
-→ /ivy build minip   (say "no" to change it)
+[ivy-twin] → /ivy build minip   (say "no" to change it)
 [ivy] minip* · build/builder · phase 3
-Was   build · builder · phase 0
 Next: verify the layer you just wrote.
+[ivy-build] Phase 3 PASS.
 ```
 
 Read the layer the builder wrote before you go on: the builder writes it, and you are the one who
-approves it. The build is not finished at this point, so the turn ends on the block alone, with no
-line saying how the build ended.
+approves it.
 
-The `Was` row appears only on a turn where the workflow, the specialist or the phase changed, so a
-row you have already read does not repeat itself.
+The block has no `Was` row this time. A `Was` row appears only on a turn where the workflow, the
+specialist or the phase changed, and names where the work stood before. This turn ends where step 1
+left it, with the builder at phase 3, so there is no change to report, and a row you have already
+read does not repeat itself.
 
 When the builder writes a model file, a gate line may also appear:
 
@@ -132,18 +139,21 @@ When the builder writes a model file, a gate line may also appear:
 
 Each such edit makes the modeling gate, G2, owed: three critic agents will read the layer and vote
 on whether it says what the clause says.
-You do not dispatch them, and you cannot skip them. They run on a later turn: before the plugin sends
-more work to a specialist on minip, it runs the gates that minip owes, one per turn, and says so:
+You do not dispatch them, and you cannot skip them. They run when the builder has ended. A gate that is
+still owed then runs before the plugin sends more work to a specialist on minip. The plugin runs the
+gates that minip owes one at a time, and says so for each:
 
 ```text
 [ivy-loop] fanning out <gate>: 3 critics, about 90 s; owed since <ts> (artifact: <path>)
 [ivy-gate] <gate> <outcome> by <n>-of-3 asymmetric vote (<tally>); <next step>
 ```
 
-A vote that is not SOUND holds the gate. The plugin explains what the critics found and asks you to
-accept the layer as it stands or to have it fixed. No more work runs on minip until you answer. So a
-turn can end on a gate's verdict or on a question instead of on the next step of your request:
-answer it, or send any message to continue.
+A vote that is not SOUND holds the gate. The plugin explains what the critics found and asks you, in
+the question panel and within the same turn, to accept the layer as it stands or to have it fixed.
+No more work runs on minip until you answer. If you choose fix, the builder repairs the layer in
+that turn, and the work you asked for, such as the verify, waits for your next turn. If you accept,
+the work you asked for runs at once. So a turn can end on a gate's verdict, on a question, or on a
+repair instead of on the next step of your request: answer it, or send any message to continue.
 
 ### Step 4 — Verify it
 
@@ -156,7 +166,7 @@ verify it
 What you should see:
 
 ```text
-→ /ivy refine minip   (say "no" to change it)
+[ivy-twin] → /ivy refine minip   (say "no" to change it)
 [ivy] minip* · refine/refiner · phase <n>
 Was   build · builder · phase 3
 Next: read the refiner's diagnosis.
@@ -164,7 +174,10 @@ Next: read the refiner's diagnosis.
 ```
 
 The specialist changed without you routing anything: the plugin read "verify it" as the refine
-workflow and sent it to the refiner. Any gate still owed from step 3 runs first.
+workflow and sent it to the refiner. Any gate still owed from step 3 runs first. If that gate holds
+and you choose fix, as step 3 describes, this turn ends on the builder's repair instead: its state
+row reads `build/builder`, the refiner does not run, and the `Was` row at your next step names the
+builder. Otherwise the refiner runs, as below.
 
 On minip this turn ends on a FAIL, and that is expected. Checking a whole test file asks Ivy to
 prove what the running test only ensures as it runs, and two things stand in the way: the check does
@@ -183,8 +196,8 @@ what am I missing?
 What you should see:
 
 ```text
-→ /ivy review minip   (say "no" to change it)
-[ivy] minip* · review/reviewer · phase 2
+[ivy-twin] → /ivy review minip   (say "no" to change it)
+[ivy] minip* · review/reviewer · phase 3
 Was   refine · refiner · phase <n>
 Next: read the findings and pick what to act on.
 [ivy-review] …
@@ -248,13 +261,15 @@ waiting for your next message.
 | What you see | What to do |
 |---|---|
 | No `[ivy-indexing]` line of the two in [Before you start](#before-you-start), or a tool call fails | Say "the tools are broken". The plugin sends it to the triage specialist, which runs a health runbook. Do not restart anything by hand first. |
-| Answers look stale, or the model holds no files | Say "the index looks stale". A rebuild needs the MCP connection reset (`/mcp`) afterwards, and the plugin tells you when. |
+| Answers look stale, or the model holds no files | Say "the index looks stale". No reconnect is needed after the new index is built, unless the server's first load of the stored indexes failed. `ivy_status(mode="health")` shows that failure; type `/mcp` then and reconnect the server. |
 | The state row names a protocol you did not mean | Name the one you want in a sentence ("work on minip"). Naming a protocol that is a workspace group sets the workspace, and the plugin prints its `[ivy-scope]` line. The session's first card lists the workspace's groups when none is set, and `ivy_workspace(action="list")` returns them. |
 | At the start of a session you are asked to resume, switch or go idle | Earlier work in this workspace was not finished: your own interrupted session, or another session's work here in the last two hours. Answer in the panel, or type its typed form: `/ivy resume` to continue, `/ivy <intent> <protocol>` for something else, `/ivy stop` to end it. You are asked because the record shows a phase ended but cannot show whether the work did. |
 | A turn ends on a gate's verdict or on a question, not on the next step | Answer it, or send any message to continue. A held gate waits for accept or fix. |
 | At step 5, coverage reads zero, an empty scope, or the clause as uncovered | The layer carries no `[minip1:2.1]` tag. Ask the builder to tag the assertion that encodes the clause. Elsewhere, zero coverage with tags present in the model means a wedged server: say "the tools are broken". |
 | A `[GAP: #NN …]` marker in a model file | It is deliberate: it marks a defect a gate found and nobody has fixed yet. Do not delete it. Say "what's missing?" and it becomes a review finding. |
-| A line you expected from the plugin never appears | The hook that writes it timed out or never ran. `/hook-outcomes` shows how every hook run of the session ended. |
+| `[ivy-hook] ERROR start-python.sh: the plugin's hooks do not run` at the start of a session | Run the command that the line names, then start a new session, from the same shell where the line says so. Where the command only shows `uv`'s error, it repairs nothing: start the new session when that error is gone, and from a shell without the variable if one of your shell's variables is the cause. Until then no gate, no journal record and no check of the plugin works. |
+| `[ivy-hook] ERROR start-python.sh: the plugin's hooks could not start at this prompt` | Run the command that the line names. The hooks then start again by themselves, except where the line asks for a new session or where the command only shows `uv`'s error: they start again when that error is gone. A variable of your shell reaches the hooks only in a new session, and so does everything that the start of this session should have done, if it gave a line like this too. The line comes at every prompt until then, and no gate, no journal record and no check of the plugin works meanwhile. On a busy machine it can come once, when `uv` answers too slowly. |
+| A line you expected from the plugin never appears | The hook that writes it timed out or never ran. `/hook-outcomes` shows how every hook run of the session ended. If it lists no recent run at all, or prints a line that begins with `start-python.sh:`, the hooks no longer start: the plugin's line at your next prompt names the cause. |
 | On macOS, a compile ends on a missing Linux header such as `linux/if_packet.h` | Ivy's check and its C++ generation have passed by then; only the native build of the generated tester failed, and the refiner reports it that way. |
 
 ### Turn on the status bar
@@ -314,7 +329,7 @@ Ivy. When the request names a protocol that is a workspace group other than your
 the workspace and says so:
 
 ```text
-→ /ivy <intent> <protocol>   (say "no" to change it)
+[ivy-twin] → /ivy <intent> <protocol>   (say "no" to change it)
 [ivy-scope] workspace → <protocol> (widen with /clear-workspace)
 ```
 
@@ -322,8 +337,8 @@ the workspace and says so:
 
 | Command | Arguments | What it does |
 |---|---|---|
-| `/set-workspace` | `[group \| path/to/test.ivy] [roles]` | Scope verification, diagnostics and coverage to one protocol workspace; with no argument, report the current scope |
-| `/clear-workspace` | — | Remove that scope, returning every tool to the whole checkout |
+| `/set-workspace` | `[group \| path/to/test.ivy] [roles]` | Set the protocol this session's Ivy tools work on; with no argument, report the current scope |
+| `/clear-workspace` | — | Clear that scope, so that it is every layer again |
 | `/nct-health` | — | Run the nine-step health runbook for the plugin's language server and MCP server |
 | `/nct-iut-test` | `<protocol> <test_name> <iut_name> [version] [timeout]` | Run an Ivy test against an implementation under test, through PANTHER |
 | `/injections` | `[session-id] [--agent <id \| type \| "main thread">]` | Show what the plugin's hooks put in front of the model this session, with sizes and anything dropped |
@@ -352,7 +367,7 @@ Next: <one sentence, with its reason when it has one>
 ```
 
 - The state row says where this turn left the work. A phase is the number of the last phase the
-  specialist finished, from 0 to 7.
+  specialist finished, from 0 to 7, or 3 for a builder an owed gate stopped in Phase 3.
 - The `Was` row appears only when the workflow, the specialist or the phase changed on this turn.
 - `Next:` is the step that follows, with its reason when it has one.
 
@@ -393,9 +408,9 @@ WARN: <cause> | [ivy-…] <message> -> model <size>
 | `[ivy]` | end of a turn | The state row of the block |
 | `[ivy-loop]` | any turn | The plugin announces work that takes a while, or a gate it runs |
 | `[ivy-<workflow>]` | end of a specialist's work | How the specialist's work ended, for example `[ivy-refine]` |
-| `[G2 modeling gate]`, `[G3 test-spec gate]` | after a model edit | The edit made a gate owed |
+| `[G2 modeling gate]`, `[G3 test-spec gate]` | after a model edit | The edit made a gate owed (`dispatched on`), or the file is outside the protocol being worked on and no gate reads it (`not owed on`) |
 | `[G4 verification gate]`, `[G5 trace-analysis gate]` | after a verification or a run | The result made a gate owed |
-| `[ivy-gate]` | when a gate's third critic returns | How the gate's vote came out, and what happens next |
+| `[ivy-gate]` | when a gate's third critic returns, or stops when it ran in the background; also when a critic starts in the background, when a critic is sent another message, when its later answer closes the gate again, and when you type while a gate still waits for votes | How the gate's vote came out, and what happens next, or for which critic it waits; that a critic has started and has not voted yet; what becomes of a later answer; the new outcome, which replaces the first one; or that the round goes on while its critics run, or was abandoned: its votes are then dropped, a reply that comes later is not counted, and the gate runs again |
 | `[ivy-laws]` | before a model edit | The four rules every model edit is held to were given to the model |
 | `[ivy-workspace-scope]` | before a model edit | The file is outside your workspace |
 | `[ivy-drift]` | around a model edit or a verification | A model edit made the protocol's last recorded result stale |
@@ -417,24 +432,35 @@ a pattern at a place in a file) or ABSTAIN (they could not tell, which is not a 
 | G0 plan | A plan you approve, before any work on it | The plugin, on the turn after you approve | — |
 | G0b plan fidelity | The first action after a plan is approved, against the plan | Recorded by a hook, run by the plugin | any |
 | G1 exploration | The builder's plan of the layers, before it writes them | Recorded by a hook, run by the plugin | — |
-| G2 modeling | A model file Claude wrote | Recorded by a hook, run by the plugin | build, refine, review |
-| G3 test spec | A test specification Claude wrote | Recorded by a hook, run by the plugin | build, refine, review |
+| G2 modeling | A model file Claude wrote in the protocol being worked on | Recorded by a hook, run by the plugin | build, refine, review |
+| G3 test spec | A test specification Claude wrote in the protocol being worked on | Recorded by a hook, run by the plugin | build, refine, review |
 | G4 verification | A verification result | Recorded by a hook, run by the plugin | — |
 | G5 trace analysis | A run against an implementation | Recorded by a hook, run by the plugin | any |
 | G6 knowledge capture | Which lessons of a session are worth keeping | Recorded at a turn end, run by the plugin | — |
-| G7 diagnosis | The triage specialist's diagnosis | The triage specialist | — |
-| G8 repair | The triage specialist's repair | The triage specialist | — |
+| G7 diagnosis | The triage specialist's diagnosis, before you are asked about a restart | Recorded by a hook, run by the plugin | — |
+| G8 repair | The triage specialist's repair, before it is reported | Recorded by a hook, run by the plugin | — |
 
 You do not dispatch the critics and you cannot skip a gate. Gates watch the edits Claude makes; a
-file you change in your own editor raises none. A vote that is not SOUND, on a gate the plugin runs
-before work on a protocol, holds that gate: work on the protocol waits until you answer accept or
-fix. An UNSOUND vote also opens a ticket for each defect it cites, and a `[GAP: #NN …]` marker in a
-model file shows where one sits. The gate does not run again while one of those tickets is open and
-not deferred; a ticket closes when the repair has fixed its defect, and only you can defer one.
+file you change in your own editor raises none. A vote that is not SOUND on G0b or G1 to G5
+holds that gate: work on the protocol waits until you answer accept or fix. On G7 or G8 it sends the
+triage specialist back to work. An UNSOUND vote also opens a ticket for each defect it cites, and a `[GAP: #NN …]` marker in a
+model file shows where one sits. The gate does not run again on the file it judged while one of those
+tickets is open and not deferred; one that G5 opened holds back the review of every later run. A
+ticket closes when the repair has fixed its defect, and only you can defer one.
 
-Most votes are recorded by a hook when the third critic returns, and the plugin records a vote
-itself only when that line did not arrive. Either way the record names the workflow that was
-active, never the specialist.
+G2 and G3 watch only the protocol the active workflow is for: the files under
+`protocol-testing/<protocol>/`. When Claude writes a model file or a test specification anywhere else
+under one of their workflows, such as in another protocol or in Ivy's standard library, which every
+protocol shares, no critic reads it, and a line says so:
+
+```text
+[G2 modeling gate] not owed on <file>: it lies outside this checkout's protocol-testing/<protocol>/, so no gate audits it -> model <size>
+[G3 test-spec gate] not owed on <file>: it lies outside this checkout's protocol-testing/<protocol>/, so no gate audits it -> model <size>
+```
+
+Most votes are recorded by a hook when the third critic returns, or stops when it ran in the
+background, and the plugin records a vote itself only when the hook recorded none. Either way the
+record names the workflow that was active, never the specialist.
 
 ### Plugin options
 
@@ -457,8 +483,8 @@ session start, or from the next start of the server it configures.
 | `performance_profile` | balanced | How much parallel work each server may do: `low`, `balanced` or `high` |
 | `tool_timeout_scale` | 1 | How many times longer every tool call may run, from 1 to 10 |
 | `enable_rfc_offline` | off | Never fetch an RFC from the network; use the cache or a local file |
-| `enable_prewarm_model` | on | Build the model of the protocols in the background at server start |
-| `enable_prewarm_graph` | on | Build the requirement graph in the background at server start |
+| `enable_prewarm_model` | off | Build the model of the protocols in the background at server start (off: built at the first tool call that needs it) |
+| `enable_prewarm_graph` | off | Build the requirement graph in the background at server start (off: built at the first tool call that needs it) |
 
 ### Glossary
 

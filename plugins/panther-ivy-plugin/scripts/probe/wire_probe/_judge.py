@@ -26,10 +26,15 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from ._case_format import (
     INTERRUPTED_BY_THE_OPERATOR,
+    STATE_ROW,
+    TERMINAL_LINE,
     TURN_ITEM_KEYS,
+    WAS_LINE,
+    WAS_ROW,
     recording_error_text,
     run_wide_items,
     turn_items,
@@ -425,9 +430,39 @@ def _case_turns(transcript: Path, messages: list[str], seed: str | None = None) 
                 not_sent.append({"line": number, "form": "unrecognised", "text": _excerpt(content)})
                 continue
             upcoming = match + 1
-            current = turns[match + 1] = {"line": number, "blocks": []}
+            current = turns[match + 1] = {"line": number, "blocks": [], "hooks": [], "results": []}
             continue
-        if kind != "assistant" or current is None or not isinstance(content, list):
+        if current is None or record.get("isSidechain") is True:
+            continue
+        if kind == "attachment":
+            # A hook's user line (its systemMessage), naming its event and the call it fired on.
+            attachment = record.get("attachment")
+            if not isinstance(attachment, dict):
+                continue
+            text = attachment.get("content")
+            if attachment.get("type") == "hook_system_message" and isinstance(text, str):
+                current["hooks"].append(
+                    {
+                        "line": number,
+                        "event": str(attachment.get("hookEvent") or ""),
+                        "tool_use_id": str(attachment.get("toolUseID") or ""),
+                        "text": text,
+                    }
+                )
+            continue
+        if kind == "user" and isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    current["results"].append(
+                        {
+                            "line": number,
+                            "tool_use_id": str(block.get("tool_use_id") or ""),
+                            "is_error": block.get("is_error") is True,
+                            "text": _result_text(block.get("content")),
+                        }
+                    )
+            continue
+        if kind != "assistant" or not isinstance(content, list):
             continue
         for block in content:
             if not isinstance(block, dict):
@@ -439,6 +474,7 @@ def _case_turns(transcript: Path, messages: list[str], seed: str | None = None) 
                     {
                         "line": number,
                         "type": "tool_use",
+                        "id": str(block.get("id") or ""),
                         "name": block.get("name") or "",
                         "input": block.get("input") if isinstance(block.get("input"), dict) else {},
                     }
@@ -487,16 +523,117 @@ def _find_said(blocks: list[dict], item: dict) -> dict | None:
     return None
 
 
+#: How a backstop's deny reason starts, 34's (the orchestrator not loaded) and 39's (the row not
+#: written) alike: a call whose result is an error carrying it was held, and did not run (37's R8).
+_BACKSTOP_DENY = "[ivy-entry] Denied:"
+_IVY_TOOLS = "mcp__plugin_panther-ivy-plugin_ivy-tools__"
+#: A plugin specialist or critic, the dispatches the classification backstop holds; the read-back
+#: auditor is neither.
+_PLUGIN_AGENT = re.compile(r"^(?:panther-ivy-plugin:)?(?:ivy-[a-z-]+-agent|g-[a-z-]+-critic)$")
+
+
+def _is_classification_append(block: dict) -> bool:
+    """True when a ``tool_use`` block appends a prose turn's classification row."""
+    tool_input = block["input"]
+    if not block["name"].endswith("ivy_workflow_state"):
+        return False
+    if tool_input.get("action") != "append_journal" or tool_input.get("event_type") != "progress":
+        return False
+    state = tool_input.get("state")
+    if isinstance(state, str):
+        try:
+            state = json.loads(state)
+        except ValueError:
+            return False
+    return isinstance(state, dict) and state.get("kind") == "classification"
+
+
+def _ends_the_hook_window(block: dict) -> bool:
+    """True for an ivy-tools call other than the classification append, or a plugin agent's dispatch."""
+    if block["name"].startswith(_IVY_TOOLS):
+        return not _is_classification_append(block)
+    if block["name"] == "Agent":
+        return bool(_PLUGIN_AGENT.match(str(block["input"].get("subagent_type") or "")))
+    return False
+
+
+def _hook_window(turn: dict) -> tuple[int | None, int]:
+    """Where a ``before_first_ivy_call_that_ran`` item's window ends, and how many held calls came first.
+
+    The window ends at the first ivy-tools call other than the classification append, or the
+    first plugin agent's dispatch, that ran: at its first PreToolUse hook line, the moment it
+    started (its result's line when no hook spoke, its call's when it has neither). Not at its
+    ``tool_use`` row: the model sends several calls in one message, and they run one after the
+    other, so a call written before the append can start after the append's PostToolUse lines
+    (read in ``wnl15-r2-route-1-20261104-143332``, transcript lines 102-170). A call whose result is
+    an error carrying a backstop's deny reason was held and does not end it (37's R8); those that
+    came before the end are counted, and the count is reported, not judged.
+
+    Returns:
+        ``(end line or None when no such call ran, held calls before it)``.
+    """
+    starts: dict[str, int] = {}
+    for hook in turn["hooks"]:
+        if hook["event"] == "PreToolUse" and hook["tool_use_id"]:
+            starts.setdefault(hook["tool_use_id"], hook["line"])
+    results = {result["tool_use_id"]: result for result in turn["results"]}
+    ran: list[int] = []
+    held: list[int] = []
+    for block in turn["blocks"]:
+        if block["type"] != "tool_use" or not _ends_the_hook_window(block):
+            continue
+        result = results.get(block.get("id", ""))
+        fallback: int = result["line"] if result is not None else block["line"]
+        start: int = starts.get(block.get("id", ""), fallback)
+        if result is not None and result["is_error"] and _BACKSTOP_DENY in result["text"]:
+            held.append(start)
+        else:
+            ran.append(start)
+    end = min(ran) if ran else None
+    return end, sum(1 for line in held if end is None or line < end)
+
+
+def _check_hook_item(parent: Path, turn: dict, key: str, item: dict, head: str) -> tuple[bool, str]:
+    """Check a ``hook_says`` or ``hook_lacks`` item against the user lines the turn's hooks wrote.
+
+    A hook's ``systemMessage`` reaches the user and the transcript, as an ``attachment`` row of
+    type ``hook_system_message``, and never the model; these items read those rows the way
+    ``says`` and ``lacks`` read the session's text. ``before_first_ivy_call_that_ran`` limits a
+    ``hook_says`` item to the lines before :func:`_hook_window`'s end.
+    """
+    hooks = turn["hooks"]
+    windowed = key == "hook_says" and item.get("before_first_ivy_call_that_ran")
+    end, held = _hook_window(turn) if windowed else (None, 0)
+    if end is not None:
+        hooks = [hook for hook in hooks if hook["line"] < end]
+    hit = _find_said(hooks, item)
+    if key == "hook_says":
+        if hit is not None:
+            found = f"found at {parent.name}:{hit['line']}"
+        elif end is not None:
+            found = f"not found before {parent.name}:{end}"
+        else:
+            found = "not found"
+        count = f" ({held} call(s) denied first)" if windowed else ""
+        return hit is not None, f"{head}: {found}{count}"
+    absent = f"present at {parent.name}:{hit['line']}, expected absent" if hit else "absent as expected"
+    return hit is None, f"{head}: {absent}"
+
+
 def _turn_item_label(entry: dict, key: str, item: dict) -> str:
     if key == "calls":
         what = item["tool"] + (f" {json.dumps(item['input'])}" if item.get("input") else "")
     elif key == "transitions":
         what = f"the newest {item.get('last', 3)} phase transitions of {item['journal']}"
         return f"turn {entry['message']} transitions: {what}"
+    elif key == "block":
+        return f"turn {entry['message']} block {item['check']}"
     else:
         what = f"/{item['regex']}/" if "regex" in item else repr(item["contains"])
         if item.get("before_first_tool_call"):
             what += " before the first tool call"
+        if item.get("before_first_ivy_call_that_ran"):
+            what += " before the first ivy call that ran"
     return f"turn {entry['message']} {key} {what}"
 
 
@@ -514,11 +651,18 @@ def _check_turns(out: Path, meta: dict, expect: dict, projects: Path) -> list[tu
       ``phase_transition`` rows of a journal, which one text block of the turn must name in
       order (:func:`_check_transitions`).
 
+    * ``hook_says`` / ``hook_lacks`` -- the same items, read in the user lines the turn's hooks
+      wrote (their ``systemMessage``, which never reaches the model); a ``hook_says`` item may add
+      ``before_first_ivy_call_that_ran`` (:func:`_hook_window`), and its line then reports how many
+      calls a backstop held first (Workflow Navigation Landing 39, 37's R5 and R8).
+    * ``block`` -- ``{"check": "was_row"}`` or ``{"check": "state_row"}``: the block the loop
+      closes the turn with, read against the turns before it (:func:`_check_block_item`).
+
     A ``says`` or ``lacks`` item may add ``before_first_tool_call`` and ``ignore_tools``
     (:func:`_said_before`). Only the parent session's text is read, never a ``thinking`` block.
 
     An entry may instead hold ``any_of``: a list of branches, each ``{"name"?, "says"?,
-    "lacks"?, "calls"?, "transitions"?, "files"?, "tool_results"?}``, for a turn with more than
+    "lacks"?, "calls"?, "transitions"?, "block"?, "files"?, "tool_results"?}``, for a turn with more than
     one right ending. A branch's ``files`` and ``tool_results`` read the whole run, as at
     ``expect`` level, for what one ending leaves and another does not. The entry passes when
     every item of one branch passes, and gives one line: the branch that passed, or each
@@ -611,15 +755,16 @@ def _check_branches(
 def _check_turn_item(
     out: Path, meta: dict, parent: Path, split: dict, entry: dict, key: str, item: dict
 ) -> tuple[bool, str]:
-    """Check one ``says``, ``lacks``, ``calls`` or ``transitions`` item against its message's turn.
+    """Check one turn item against its message's turn.
 
     Args:
         out: The run directory, where a ``transitions`` item's journal is.
         meta: Its ``run.json``.
         parent: The parent transcript.
-        split: :func:`_case_turns`'s reading of it.
+        split: :func:`_case_turns`'s reading of it, every case turn of it, which a ``block`` item
+            reads for the turns before its own.
         entry: The turn entry the item belongs to, for its ``message``.
-        key: ``"says"``, ``"lacks"``, ``"calls"`` or ``"transitions"``.
+        key: One of ``TURN_ITEM_KEYS``.
         item: The item.
 
     Returns:
@@ -635,6 +780,10 @@ def _check_turn_item(
         return False, f"{head}: message {number} has no row in the transcript, so its turn never ran"
     if key == "transitions":
         return _check_transitions(out, meta, parent, turn, head, item)
+    if key in ("hook_says", "hook_lacks"):
+        return _check_hook_item(parent, turn, key, item, head)
+    if key == "block":
+        return _check_block_item(parent, split, number, turn, item, head)
     if key == "calls":
         hits = [
             block
@@ -658,6 +807,118 @@ def _check_turn_item(
         return hit is not None, f"{head}: {found}"
     absent = f"present at {parent.name}:{hit['line']}, expected absent" if hit else "absent as expected"
     return hit is None, f"{head}: {absent}"
+
+
+#: A state as the block names it: workflow, specialist and phase.
+_State = tuple[str, str, int]
+
+
+def _named(match: re.Match[str]) -> _State:
+    return match["workflow"], match["specialist"], int(match["phase"])
+
+
+def _shown(state: _State) -> str:
+    workflow, specialist, phase = state
+    return f"{workflow} · {specialist} · phase {phase}"
+
+
+def _last_hit(turn: dict, pattern: re.Pattern[str]) -> tuple[int, re.Match[str]] | None:
+    """Return the transcript line and the match of ``pattern``'s last hit in the turn's text, if any."""
+    last = None
+    for block in turn["blocks"]:
+        if block["type"] == "text":
+            for match in pattern.finditer(block["text"]):
+                last = (block["line"], match)
+    return last
+
+
+def _earlier_state(split: dict, number: int) -> tuple[int, int, _State] | None:
+    """Return the last state row a case turn before ``number`` showed: its message, line and state.
+
+    The nearest earlier turn that shows one gives it, so a turn that printed no block passes the
+    state row before it through unchanged.
+    """
+    for earlier in sorted((n for n in split["turns"] if n < number), reverse=True):
+        hit = _last_hit(split["turns"][earlier], STATE_ROW)
+        if hit is not None:
+            return earlier, hit[0], _named(hit[1])
+    return None
+
+
+def _check_block_item(
+    parent: Path, split: dict, number: int, turn: dict, item: dict, head: str
+) -> tuple[bool, str]:
+    """Check a ``block`` item against the block the loop closed message ``number``'s turn with.
+
+    ``was_row``: a ``Was`` row is present exactly when the turn's last state row differs in
+    workflow, specialist or phase from the last state row an earlier case turn showed, and then
+    the turn's last ``Was`` row names that earlier state. With no earlier state row there is no
+    ``Was`` row. A turn that shows no state row of its own passes only with no ``Was`` row; the
+    missing state row is a ``says`` item's to report.
+
+    ``state_row``: on a turn whose text holds a terminal-state line, the turn's last state row
+    names the workflow and the phase of the turn's last such line. A turn with none passes, and
+    its line says so.
+
+    Args:
+        parent: The parent transcript, for the lines the result cites.
+        split: :func:`_case_turns`'s reading of it.
+        number: The item's message.
+        turn: That message's turn.
+        item: The item, ``{"check": "was_row"}`` or ``{"check": "state_row"}``.
+        head: The item's label.
+
+    Returns:
+        ``(ok, line)``, the line naming the states compared and the transcript lines they are at.
+    """
+
+    def at(line: int) -> str:
+        return f"{parent.name}:{line}"
+
+    row = _last_hit(turn, STATE_ROW)
+    if item["check"] == "state_row":
+        terminal = _last_hit(turn, TERMINAL_LINE)
+        if terminal is None:
+            return True, f"{head}: no terminal-state line in the turn, so nothing to agree with"
+        line, match = terminal
+        said = f"[ivy-{match['workflow']}] Phase {match['phase']}"
+        if row is None:
+            return False, f"{head}: the terminal-state line at {at(line)} ({said}) has no state row in the turn"
+        state = _named(row[1])
+        agrees = state[0] == match["workflow"] and state[2] == int(match["phase"])
+        verb = "agrees with" if agrees else "does not agree with"
+        return agrees, (
+            f"{head}: the state row at {at(row[0])} ({_shown(state)}) {verb} the terminal-state line "
+            f"at {at(line)} ({said})"
+        )
+    was = _last_hit(turn, WAS_LINE)
+    if row is None:
+        if was is None:
+            return True, f"{head}: no state row and no Was row in the turn"
+        return False, f"{head}: a Was row at {at(was[0])}, but the turn shows no state row"
+    state = _named(row[1])
+    earlier = _earlier_state(split, number)
+    if earlier is None:
+        if was is None:
+            return True, f"{head}: the state row at {at(row[0])} is the first one shown, and there is no Was row"
+        return False, f"{head}: a Was row at {at(was[0])}, but no earlier turn showed a state row"
+    message, line, before = earlier
+    if state == before:
+        unchanged = f"the state row at {at(row[0])} is unchanged from turn {message}'s ({_shown(before)})"
+        if was is None:
+            return True, f"{head}: {unchanged}, and there is no Was row"
+        return False, f"{head}: a Was row at {at(was[0])}, but {unchanged}"
+    change = (
+        f"the state row at {at(row[0])} ({_shown(state)}) changed from turn {message}'s at {at(line)} "
+        f"({_shown(before)})"
+    )
+    if was is None:
+        return False, f"{head}: {change}, and the turn shows no Was row"
+    written = was[1].group(0).rstrip()
+    named = WAS_ROW.fullmatch(written)
+    if named is None or _named(named) != before:
+        return False, f"{head}: {change}, but the Was row at {at(was[0])} names {written.removeprefix('Was').strip()}"
+    return True, f"{head}: {change}, and the Was row at {at(was[0])} names it"
 
 
 def _newest_transitions(item: dict, out: Path, meta: dict) -> list[dict] | str:
@@ -899,21 +1160,44 @@ def _bounds(entry: dict) -> tuple[int, int | None, str]:
     return low, high, f"{low}" if low == high else f"{low}..{high}"
 
 
-def _load_journal(path: Path) -> list | str:
-    """Parse one journal file into its entry list, or return why it could not be.
+def read_yaml(path: Path) -> tuple[Any, str | None]:
+    """Read one YAML file of a run, or say why it could not be read.
 
     PyYAML is imported here, not at module level, so the harness stays
-    standard-library-only for every subcommand that does not score a journal.
+    standard-library-only for every subcommand that reads no YAML. A safe loader
+    raises more than ``YAMLError``: the errors caught here are those of the hooks'
+    ``schema.UNREADABLE_YAML``, whose package the judge does not import.
+
+    Args:
+        path: The file.
+
+    Returns:
+        The document and None, or None and ``malformed YAML (<why>)``.
+
+    Raises:
+        ImportError: PyYAML is not installed.
     """
+    import yaml
+
     try:
-        import yaml
-    except ImportError:
-        return "PyYAML unavailable, cannot parse a journal"
-    try:
-        loaded = yaml.safe_load(path.read_text(errors="replace"))
+        return yaml.safe_load(path.read_text(errors="replace")), None
     except (OSError, yaml.YAMLError) as exc:
         first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
-        return f"{path.name}: malformed YAML ({first})"
+    except (
+        ValueError, AttributeError, LookupError, TypeError, OverflowError, RecursionError,
+    ) as exc:
+        first = f"{type(exc).__name__}: {exc}".splitlines()[0]
+    return None, f"malformed YAML ({first})"
+
+
+def _load_journal(path: Path) -> list | str:
+    """Parse one journal file into its entry list, or return why it could not be."""
+    try:
+        loaded, problem = read_yaml(path)
+    except ImportError:
+        return "PyYAML unavailable, cannot parse a journal"
+    if problem is not None:
+        return f"{path.name}: {problem}"
     if not isinstance(loaded, list):
         return f"{path.name}: parsed to {type(loaded).__name__}, expected a list of entries"
     return loaded
@@ -1042,13 +1326,12 @@ def _check_deny(meta: dict, expect: dict, projects: Path) -> list[tuple[bool, st
     whose paired ``tool_use`` is named ``tool`` -- or, since MCP tool names are
     prefixed, ends with ``__<tool>``. ``min`` defaults to 1.
 
-    Modelled on ``evals/optimize/probe/score.py::parse_denials``, whose rule
-    this keeps: a JSON ``permissionDecision: "deny"`` leaves an ``is_error``
+    The rule: a JSON ``permissionDecision: "deny"`` leaves an ``is_error``
     result whose content is the bare reason and names no tool, so the tool
     comes from the call, and ``is_error`` is required because the reason text
     also turns up in ordinary results whenever a model reads the hook that
-    defines it. Unlike ``parse_denials`` this does not need a containment
-    marker: the case names the reason it expects.
+    defines it. The case names the reason it expects, so no other marker is
+    needed.
 
     It exists because the deny paths of ``mcp/health.py`` and
     ``mcp/indexing-ready.py`` had never been observed on the wire, and a

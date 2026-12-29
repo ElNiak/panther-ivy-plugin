@@ -45,7 +45,8 @@ behavior:
     contract ticket 22).
   * Report this session's workspace selection: its own choice, kept in its
     Session folder, else the starting workspace.
-  * Seed the statusline cache with workspace + MCP sections.
+  * Seed this session's statusline file with its selection and, when its
+    server is on its way, a provisional ``mcp``.
   * Emit a single SessionStart envelope with a slim ``systemMessage`` and
     a verbose ``additionalContext`` describing the detected workspace.
   * Append a workflow-state card to that ``additionalContext``: active
@@ -111,13 +112,9 @@ from lib.hook_utils.session import (  # noqa: E402
 )
 from lib.plugin_option import option_env, parse_number  # noqa: E402
 from lib.plugin_snapshot import snapshot_identity  # noqa: E402
+from lib.private_files import close_to_owner, make_private_folder  # noqa: E402
 from lib.side_state import newest_mtime, rotate_log, sessions_root  # noqa: E402
 from lib.workspace_root import load_ivyworkspace  # noqa: E402
-from lib.statusline_cache import (  # noqa: E402
-    _cache_root,
-    _workspace_digest,
-    workspace_root_for,
-)
 from lib.freshness import (  # noqa: E402
     ABSENT,
     FRESH,
@@ -131,13 +128,16 @@ from lib.project_md_state import (  # noqa: E402
     resolve_project_md_path,
     resolve_protocol_dir,
 )
-from lib.statusline_cache import PROVISIONAL, WriteOutcome  # noqa: E402
 from lib.statusline_cache import (  # noqa: E402
-    update_session_section_from_hook as _session_update,
+    PROVISIONAL,
+    Statusline,
+    WriteOutcome,
+    workspace_root_for,
 )
-from lib.statusline_cache.paths import _SESSIONS_DIR  # noqa: E402
-from lib.statusline_cache import (  # noqa: E402
-    update_sections_from_hook as _statusline_update_sections,
+from lib.statusline_cache.paths import (  # noqa: E402
+    _SESSIONS_DIR,
+    _cache_root,
+    _workspace_digest,
 )
 from lib.workflow_state import (  # noqa: E402
     active_workflow_path,
@@ -473,6 +473,10 @@ def _sweep_session_folders(
     to the removal record. Afterwards every dangling link of the index is
     unlinked, so the index never points at a folder this pass removed.
 
+    A folder the index lists is also closed to other users, whatever the total:
+    folders were once made readable by everyone. One the index does not list
+    keeps its mode, since a root the user named may hold a folder of another kind.
+
     Args:
         root: The directory that holds the Session folders.
         bare: The calling session's id.
@@ -502,6 +506,12 @@ def _sweep_session_folders(
         folders.append((newest, child.name, child, size))
     total_before = total = sum(size for *_, size in folders)
     indexed = _indexed_folders(root / _BY_START)
+    for _, name, folder, _ in folders:
+        if name in indexed:
+            try:
+                close_to_owner(folder)
+            except OSError:
+                continue
     floor = time.time() - _FLOOR_S
     removed: list[tuple[str, int]] = []
     unrecorded: list[tuple[str, str]] = []
@@ -1057,7 +1067,7 @@ def _index_session_dir(session_id: str, workspace_root: Path) -> None:
     session_dir = sessions / session_id
     index = sessions / _BY_START
     try:
-        session_dir.mkdir(parents=True, exist_ok=True)
+        make_private_folder(session_dir)
         index.mkdir(parents=True, exist_ok=True)
         if any(index.glob(f"*-{session_id}")):
             return
@@ -1256,9 +1266,13 @@ def _selection_sentence(selection: SessionSelection, detected_root: Path) -> str
     Returns:
         The sentence, with no leading space.
     """
-    change = "Use /set-workspace to change or /clear-workspace to remove restrictions."
-    restrict = "Use /set-workspace <protocol> to restrict edits. " + _groups_clause(
-        detected_root
+    change = (
+        "Use /set-workspace to choose another for this session or "
+        "/clear-workspace to have none."
+    )
+    choose = (
+        "Use /set-workspace <protocol> to be warned of edits outside it. "
+        + _groups_clause(detected_root)
     )
     if selection.group and selection.own_choice:
         return (
@@ -1271,17 +1285,17 @@ def _selection_sentence(selection: SessionSelection, detected_root: Path) -> str
             f"{selection.source}; this session has chosen none. {change}"
         )
     if selection.own_choice:
-        return f"No active workspace: this session cleared its selection. {restrict}"
+        return f"No active workspace: this session cleared its selection. {choose}"
     if selection.unknown_start:
         return (
             f"No active workspace set: the starting workspace "
             f"'{selection.unknown_start}' from {selection.source} names no group "
-            f"of this workspace. {restrict}"
+            f"of this workspace. {choose}"
         )
     return (
         "No active workspace set, and no starting workspace is stored: set the "
         "plugin option starting_workspace (or IVY_STARTING_WORKSPACE for one "
-        "launch) to start each session in one. " + restrict
+        "launch) to start each session in one. " + choose
     )
 
 
@@ -1347,7 +1361,7 @@ def _index_line(protocol_dir: Path) -> str:
     """Return the index-freshness line.
 
     Computed from ``.ivy-index/manifest.json`` directly rather than from
-    ``ivy_index(status=True)``: a hook cannot call an MCP tool, and it must
+    ``ivy_index(action="status")``: a hook cannot call an MCP tool, and it must
     not import ``ivy_lsp`` (see this module's docstring on the 7.6 s
     delegation that was removed). The grading rule is copied from the
     engine's, so this line and the tool cannot disagree about the same tree.
@@ -1355,6 +1369,9 @@ def _index_line(protocol_dir: Path) -> str:
     An ``absent`` verdict that carries a detail is not a missing index: the
     walk for files the manifest never saw was cut short by its budget, so
     the line says the question is undecided and why.
+
+    A stale index of which no file differs was built with other excluded folders:
+    that comes first then, as the count alone would read as if nothing were wrong.
 
     Args:
         protocol_dir: ``protocol-testing/<protocol>/`` for the active group.
@@ -1369,11 +1386,11 @@ def _index_line(protocol_dir: Path) -> str:
         return "Index: not built."
     if fresh.verdict == FRESH:
         return f"Index: fresh ({fresh.total} files)."
+    count = f"{fresh.changed} of {fresh.total} files differ from the manifest"
+    if not fresh.changed:
+        return f"Index: {fresh.verdict} -- {fresh.detail}; {count}."
     extra = f" ({fresh.detail})" if fresh.detail else ""
-    return (
-        f"Index: {fresh.verdict} -- {fresh.changed} of {fresh.total} files "
-        f"differ from the manifest{extra}."
-    )
+    return f"Index: {fresh.verdict} -- {count}{extra}."
 
 
 def _result_line(protocol_dir: Path) -> str:
@@ -1656,18 +1673,16 @@ _PROVISIONAL_SEEDS = frozenset({"ready", "starting"})
 
 
 def _seed_statusline(
-    detected_root: str,
     detected_type: str,
     selection: SessionSelection,
     mcp_status_text: str,
     session_id: str | None,
 ) -> list[WriteOutcome]:
-    """Seed the statusline cache: ``workspace``, and this session's ``selection`` and provisional ``mcp``.
+    """Seed this session's statusline file: its ``selection`` and provisional ``mcp``.
 
-    ``workspace`` is workspace-wide, filed in the ``default`` partition, and
-    names the root alone. ``selection`` is a Session section in this session's
-    file: the group it has selected and how, from which the renderer takes its
-    partition key. A payload naming no session seeds no ``selection``. ``mcp`` is this session's
+    ``selection`` is a Session section in this session's file: the group
+    it has selected and how, from which the renderer takes its partition key.
+    A payload naming no session seeds nothing. ``mcp`` is this session's
     own server (Statusline Repair ticket 10, Q1 and Q9, landed by 19), a Session section in this
     session's file, and this hook writes only SessionStart's **provisional** value (Q2/Q7):
     ``starting``, marked ``provisional``, when the card read ``ready`` or ``starting``.
@@ -1679,7 +1694,6 @@ def _seed_statusline(
     wins against the startup wait.
 
     Args:
-        detected_root: The workspace root this hook detected.
         detected_type: The project type; only ``"panther"`` is seeded.
         selection: This session's selection, recorded as its ``selection``
             section.
@@ -1689,29 +1703,17 @@ def _seed_statusline(
     Returns:
         The outcomes of the writes made, in order; empty when nothing was seeded.
     """
-    if detected_type != "panther":
+    if detected_type != "panther" or session_id is None:
         return []
+    statusline = Statusline(session_id)
     outcomes = [
-        _statusline_update_sections(
-            {
-                "workspace": {
-                    "root": detected_root,
-                    "detected_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                },
-            }
+        statusline.write(
+            {"selection": {"group": selection.group, "set_by": selection.set_by}}
         )
     ]
-    if session_id is not None:
+    if mcp_status_text in _PROVISIONAL_SEEDS:
         outcomes.append(
-            _session_update(
-                session_id,
-                "selection",
-                {"group": selection.group, "set_by": selection.set_by},
-            )
-        )
-    if session_id is not None and mcp_status_text in _PROVISIONAL_SEEDS:
-        outcomes.append(
-            _session_update(session_id, "mcp", {"status": "starting", PROVISIONAL: True})
+            statusline.write({"mcp": {"status": "starting", PROVISIONAL: True}})
         )
     return outcomes
 
@@ -1882,9 +1884,7 @@ def main() -> None:
     if cleanup:
         status_line += " " + cleanup
 
-    seeded = _seed_statusline(
-        detected_root, detected_type, selection, mcp_status_text, payload_sid
-    )
+    seeded = _seed_statusline(detected_type, selection, mcp_status_text, payload_sid)
     # The seed's one clause per write: a self-heal that dropped a cache file's
     # other sections is said, and only that (ticket 06 Q2). The line claims no
     # write of its own, so a plain, refused or failed seed adds nothing to it.

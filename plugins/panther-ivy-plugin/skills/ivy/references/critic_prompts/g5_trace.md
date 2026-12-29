@@ -49,7 +49,7 @@ You may use:
 <artifact>
 The orchestrator will provide the run output directory path and these five artifact paths (from the `ivy_iut_test` return):
 
-1. `analysis/ivy_tester_results.json` — canonical verdict (`passed`, `detailed_results.ivy_tester.verdict` enum `NO_VIOLATION_FOUND`|`VIOLATION_FOUND`|`UNKNOWN`, `compilation_succeeded`, `service_status`).
+1. `analysis/ivy_tester_results.json` — canonical verdict (`passed`, `failures`, `detailed_results.ivy_tester.verdict` enum `NO_VIOLATION_FOUND`|`NON_COMPLIANT`|`TESTER_CRASH`|`IUT_CRASH`|`INCONCLUSIVE`, `compilation_succeeded`, `service_status`).
 2. `logs/ivy_tester/compile/ivy_compile.log` — Z3 compilation output.
 3. `logs/ivy_tester/ivy_tester.log` — Ivy-side event trace, line-by-line.
 4. `logs/<iut>/<iut>.log` — IUT protocol-level daemon log (e.g., `logs/frr_server/frr_server.log` for BGP).
@@ -67,21 +67,21 @@ You will not see the design conversation, the author's rationale, the spec file 
 
 Read artifacts in this exact order. Skipping a stream is itself a finding (`#502`).
 
-1. `analysis/ivy_tester_results.json` — establish the reported verdict.
-2. If `compilation_succeeded` is `false`: read `logs/ivy_tester/compile/ivy_compile.log` and stop — the failure is pre-runtime.
+1. `analysis/ivy_tester_results.json` — establish the reported verdict, on the tester's own row. `UNKNOWN` on another service's row is no verdict; an `IUT_CRASH` there counts.
+2. If `compilation_succeeded` is `false`: read `logs/ivy_tester/compile/ivy_compile.log`. When it confirms the failure, stop — the failure is pre-runtime.
 3. `logs/ivy_tester/ivy_tester.log` — extract every send/recv event with timestamp and the claim being asserted.
 4. `logs/<iut>/<iut>.log` — for each Ivy-side event, find the corresponding protocol-level event on the IUT side. A missing correspondence is `#501`-adjacent.
 5. `pcaps/*.pcap` via `tshark` — for each send event, confirm a matching wire frame within jitter bound. A claimed send with no wire frame is `#501`. A wire frame with no Ivy-side counterpart is also a correlation gap worth flagging.
 
-Your final report must cite evidence from at least four of these five streams. Citing fewer than four is `#502` — an incomplete diagnosis.
+Your final report must cite evidence from at least four of these five streams, or from the first two if step 2 stopped you. Citing fewer is `#502` — an incomplete diagnosis.
 
 ### Pattern checks
 
 For each catalog entry in your slice, check whether the pattern's trigger condition is present. Specifically:
 
-1. **Verdict taken from summary only (`#500`).** If the analysis was made without reading `ivy_tester.log`, the verdict is premature.
+1. **Verdict taken from summary only (`#500`).** Unless step 2 stopped you, an analysis made without reading `ivy_tester.log` is premature.
 2. **Ivy trace claims event, pcap shows nothing (`#501`).** Use `tshark -r <pcap> -Y '<protocol>'` timestamp-aligned with trace events. A bounded jitter is allowed; an unbounded gap is a finding.
-3. **Four-stream analysis skipped (`#502`).** Your own report must cite evidence from at least ivy-trace + IUT log + pcap + at least one of (IUT stderr, compile log, analysis JSON).
+3. **Four-stream analysis skipped (`#502`).** Unless step 2 stopped you, your own report must cite evidence from at least ivy-trace + IUT log + pcap + at least one of (IUT stderr, compile log, analysis JSON).
 4. **RFC quoted partially (`#503`).** Any finding that cites `[rfcNNNN:X.Y]` must quote the complete sentence including every MUST/SHOULD/MAY keyword. Truncation hides obligations.
 5. **Bug presented without triangulation (`#504`).** A protocol bug finding includes a direct code quote, a full RFC quote, AND a state/sequence diagram or schema. All three.
 6. **Model bug attributed to IUT (`#505`).** Before concluding an IUT violation, explicitly rule out model bugs by checking `#250` (re-entry flood), `#251` (dual-purpose event guards), `#255` (state not sampled), `#306` (requirement-side incomplete).
@@ -89,9 +89,12 @@ For each catalog entry in your slice, check whether the pattern's trigger condit
 
 ### Edge cases
 
-- If the verdict is `NO_VIOLATION_FOUND` and all five streams agree, return `SOUND`.
-- If the verdict is `VIOLATION_FOUND` but streams show a model bug (Ivy trace fires an event the pcap does not show, or the IUT log has no record of the "violating" event), that is `#501` or `#505` — return `UNSOUND` against the attribution, not against the IUT.
-- If the verdict is `UNKNOWN` and compile failed, return `ABSTAIN` with reason citing the compile log.
+- If the verdict is `NO_VIOLATION_FOUND`, the trace exercises the behaviour under test and all five streams agree, return `SOUND`.
+- If the verdict is `NON_COMPLIANT` but streams show a model bug (Ivy trace fires an event the pcap does not show, or the IUT log has no record of the "violating" event), that is `#501` or `#505` — return `UNSOUND` against the attribution, not against the IUT.
+- If the verdict is `TESTER_CRASH` or `IUT_CRASH`, check the crash against `failures` and that side's log: `SOUND` when they agree, `UNSOUND` (`#500`) when they do not. A tester crash says nothing about the IUT.
+- If the verdict is `INCONCLUSIVE`, PANTHER says that the run did not test the IUT, and `failures` names the cause, such as a failed compile. A failed generator guard of the tester is such a cause, not a violation. Return `SOUND` when the streams confirm that; the vote says nothing about the IUT. Return `UNSOUND` (`#500`) when they show a violation or a crash that the verdict misses.
+- If the verdict is `NO_VIOLATION_FOUND`, or `NON_COMPLIANT` only for the test's own failed final check, but the trace never exercises the behaviour under test and shows no other violation or crash, the run did not test the IUT: return `UNSOUND` (`#500`) and say so.
+- `INCONCLUSIVE` is a run's verdict and `ABSTAIN` is your vote. Never return `ABSTAIN` because the run is `INCONCLUSIVE`, only when you cannot decide.
 </check_procedure>
 
 ## Output schema
@@ -101,7 +104,7 @@ Return exactly one verdict in this form, followed by the `FINDINGS:` list descri
 
 ```
 VERDICT_SOUND
-JUSTIFICATION: <one paragraph, 2-5 sentences — cite specific timestamps or lines from at least four streams; name the verdict from the JSON and confirm streams agree>
+JUSTIFICATION: <one paragraph, 2-5 sentences — cite specific timestamps or lines from at least four streams (two if step 2 stopped you); name the verdict from the JSON and confirm streams agree>
 ```
 
 Or:

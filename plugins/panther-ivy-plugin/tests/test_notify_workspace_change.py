@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from tests._selection import selection_path, write_selection
+from tests._statusline_files import door, session_file
 
 pytestmark = pytest.mark.unit
 
@@ -53,24 +54,15 @@ def _choose(panther_ivy: Path, group: str | None, session_id: str = SID) -> None
     write_selection(panther_ivy, session_id, group)
 
 
-def _sc():
-    """The statusline cache library; it reads its environment at each call."""
-    if str(HOOK_SCRIPTS_DIR) not in sys.path:
-        sys.path.insert(0, str(HOOK_SCRIPTS_DIR))
-    import lib.statusline_cache as statusline_cache
-
-    return statusline_cache
-
-
 def _seed_section(panther_ivy: Path, prev_group: str) -> None:
     """Record ``prev_group`` as this session's ``selection``, as the last write left it."""
-    _sc().update_session_section(
-        str(panther_ivy), SID, "selection", {"group": prev_group, "set_by": "explicit"}
+    door(panther_ivy, SID).write(
+        {"selection": {"group": prev_group, "set_by": "explicit"}}
     )
 
 
 def _session_file(panther_ivy: Path) -> Path:
-    return _sc().session_path_for(str(panther_ivy), SID)
+    return session_file(panther_ivy, SID)
 
 
 def _hook_env(panther_ivy: Path) -> dict:
@@ -156,8 +148,8 @@ def test_choosing_the_starting_group_is_recorded_as_the_sessions_own(
     """The group is the same, but the session now chose it: the section says so."""
     panther_ivy = tmp_path / "panther_ivy"
     _choose(panther_ivy, "bgp")
-    _sc().update_session_section(
-        str(panther_ivy), SID, "selection", {"group": "bgp", "set_by": "starting_workspace"}
+    door(panther_ivy, SID).write(
+        {"selection": {"group": "bgp", "set_by": "starting_workspace"}}
     )
 
     out = run_hook(SCRIPT, SESSION, env=_hook_env(panther_ivy), cwd=tmp_path)

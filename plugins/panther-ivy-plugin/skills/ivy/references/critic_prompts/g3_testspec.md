@@ -51,7 +51,7 @@ The orchestrator will provide:
 
 1. The path to the just-written `*_test_*.ivy` file and its full contents.
 2. The path to the requirement manifest (typically `{protocol}_requirements.yaml` in the protocol workspace) and its parsed contents.
-3. The coverage result for this test file: the counts by level and every uncovered requirement id (`_uncovered_ids_full`). When the server had no full index, the orchestrator says the figure is protocol-wide.
+3. The coverage result for this test file: the counts by level and every uncovered requirement id (listed under the reply's `### Uncovered (all N)` heading). When the server had no full index, the orchestrator says the figure is protocol-wide.
 4. The methodology overlay (`NCT` | `NACT` | `NSCT`).
 
 You will not see the design conversation, the author's rationale, other critics' outputs, or the prior version of the file.

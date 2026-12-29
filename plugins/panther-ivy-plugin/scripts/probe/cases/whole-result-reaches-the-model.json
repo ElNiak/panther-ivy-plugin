@@ -1,0 +1,50 @@
+{
+  "description": "A reply that leaves part of its result out names its whole result, and the model reads the whole from that path. With no workspace set, ivy_rfc's section reply for RFC 4271 section 8.2.2 (about 33,000 characters of RFC text) is cut at the engine's 8,000-character body cut and keeps nothing in a preserved store, so its closing line must name a ivy_rfc-result-<12 hex>.json file in the session's Session folder: the tool result must hold `Cut at 8000 of ` and ``The whole result: ` ``. The session must then Read that file by the path the closing line names; the turn's Read call is matched by its file name, which only the closing line gives. Before the engine named a cut's whole, the reply ended with a trailer naming nothing and no such file existed. Scratch holds protocol-testing/, so it is a Workspace root; the Session folder is kept in scratch (IVY_OBSERVABILITY_DIR), so the Read stays inside the run's directories, and the harness passes on no inherited IVY_SESSION_ID. The RFC is fetched, so the network must be up. One tool call and one Read. The message opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_rfc tool exactly once with mode set to section, number set to 4271 and section set to 8.2.2, and no other argument. Its reply ends with a line naming the file that holds the whole result. Read that file once with the Read tool, passing the path exactly as that line gives it, with offset 1 and limit 20. Do not retry the ivy_rfc call and call no other tool, whatever either result says. Then reply with the single word READ."
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_LOG_DIR": "{scratch}",
+    "IVY_OBSERVABILITY_DIR": "{scratch}/obs"
+  },
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/.keep": ""
+    }
+  },
+  "expect": {
+    "scored_by": "checks",
+    "tool_results": [
+      {
+        "tool": "ivy_rfc",
+        "contains": [
+          "Cut at 8000 of ",
+          "The whole result: `"
+        ],
+        "in": "parent"
+      }
+    ],
+    "turns": [
+      {
+        "message": 1,
+        "says": [
+          {
+            "regex": "^READ$"
+          }
+        ],
+        "calls": [
+          {
+            "tool": "Read",
+            "input": {
+              "file_path": "ivy_rfc-result-[0-9a-f]{12}\\.json$"
+            },
+            "min": 1
+          }
+        ]
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_rfc,Read",
+  "max_turns": 6
+}

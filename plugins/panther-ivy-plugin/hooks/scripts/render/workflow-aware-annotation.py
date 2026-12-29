@@ -63,9 +63,7 @@ from lib.hook_utils import (
     session_selection,
 )
 from lib.hook_utils.session import payload_session_id
-from lib.statusline_cache import WriteOutcome
-from lib.statusline_cache import update_current_test_from_hook as _current_test_update
-from lib.statusline_cache import update_from_hook as _statusline_update
+from lib.statusline_cache import Statusline, WriteOutcome
 from lib.style_utils import resolve_plugin_root
 
 from lib.workflow_state import WorkflowContext
@@ -162,13 +160,12 @@ def _record_test_file(
     cache. Two Claude Code windows editing different ``.ivy`` files in the
     same workspace previously overwrote each other's ``test_file`` segment
     because they wrote to one shared file; the per-session write is keyed by
-    ``session_id`` from stdin so each window keeps its own view. Falls back to
-    the shared cache when the payload names no session (offline smoke-test
-    invocation, or a ``"unknown"``-style value; hook-review ticket 46) — the
-    renderer's testfile segment falls through to the shared cache value when
-    the session has no entry for its group.
+    ``session_id`` from stdin so each window keeps its own view. When the
+    payload names no session (offline smoke-test invocation, or a
+    ``"unknown"``-style value) nothing is written, and the outcome says so: the
+    section has no other home, and the renderer reads no other file for it.
 
-    The no-root and unsafe-id cases are ``update_current_test_from_hook``'s own
+    The no-root and unsafe-id cases are the statusline library's own
     refusals, reported in its outcome, so the returned line never cites a path
     that was not written. Until Statusline Repair ticket 12 this function
     mirrored those checks and computed the path itself, and cited it whether or
@@ -193,6 +190,10 @@ def _record_test_file(
     """
     from os.path import abspath, basename, join
 
+    if not session_id:
+        return WriteOutcome(
+            path=None, written=False, reason="the hook input names no session"
+        )
     payload = {
         "test_file": {
             "basename": basename(file_path),
@@ -200,9 +201,7 @@ def _record_test_file(
             "source": "last-edited",
         }
     }
-    if session_id:
-        return _current_test_update(session_id, payload, group)
-    return _statusline_update("test_file", payload["test_file"], active_group=group)
+    return Statusline(session_id, group).write(payload)
 
 
 def _handle_agent(tool_input: dict[str, Any], session_id: str | None) -> None:

@@ -21,6 +21,7 @@ import re
 import shlex
 import shutil
 import sys
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
@@ -32,19 +33,15 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 from tests import _parity
-from tests.test_documented_tool_params import _TOOL_PARAMS as DOCUMENTED_PARAMS
-from tests.test_event_types_parity import _parse_event_set
-from tests.test_hooks_json_contract import (
-    _iter_hook_entries,
-    _load_hooks_json,
-    _registered_events_by_script,
-    _script_path_from_command,
+from tests._reply import reply_text
+from tests._shared_helpers import (
+    DOCUMENTED_TOOL_PARAMS,
+    iter_hook_entries as _iter_hook_entries,
+    load_hooks_json as _load_hooks_json,
+    parse_event_set as _parse_event_set,
+    registered_events_by_script as _registered_events_by_script,
+    script_path_from_command as _script_path_from_command,
 )
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # Python 3.10
-    import tomli as tomllib
 
 pytestmark = pytest.mark.unit
 
@@ -57,7 +54,7 @@ from lib.hook_utils.tool_params import TOOL_PARAMS  # noqa: E402
 
 PARSED_TOOLS_FILE = "hooks/scripts/lib/hook_utils/parsed_tools.py"
 TOOL_PARAMS_FILE = "hooks/scripts/lib/hook_utils/tool_params.py"
-DOCUMENTED_FILE = "tests/test_documented_tool_params.py"
+DOCUMENTED_FILE = "tests/_shared_helpers.py"
 ENGINE_TOOLS = "ivy_lsp/mcp/tools"
 
 
@@ -228,9 +225,9 @@ def test_the_documented_calls_snapshot_is_the_hooks_parameter_table():
     """The snapshot the documentation scan checks calls against, and the table
     the unknown-parameter hook warns from, name the same tools and parameters."""
     _parity.assert_members(
-        "_TOOL_PARAMS",
+        "DOCUMENTED_TOOL_PARAMS",
         DOCUMENTED_FILE,
-        _tool_parameters(DOCUMENTED_PARAMS),
+        _tool_parameters(DOCUMENTED_TOOL_PARAMS),
         _tool_parameters(TOOL_PARAMS),
         source=f"TOOL_PARAMS ({TOOL_PARAMS_FILE})",
         relation="equal",
@@ -244,9 +241,9 @@ def test_the_documented_calls_snapshot_is_what_the_engine_declares():
     engine = _parity.declared_in_engine(_parity.require_engine(ENGINE_TOOLS))
     assert engine, f"no @mcp.tool() handlers found under {ENGINE_TOOLS}"
     _parity.assert_members(
-        "_TOOL_PARAMS",
+        "DOCUMENTED_TOOL_PARAMS",
         DOCUMENTED_FILE,
-        _tool_parameters(DOCUMENTED_PARAMS),
+        _tool_parameters(DOCUMENTED_TOOL_PARAMS),
         _tool_parameters(engine),
         source=f"the @mcp.tool() handlers in {ENGINE_TOOLS}",
         relation="equal",
@@ -394,19 +391,19 @@ def test_the_error_bearing_statuses_are_the_contracts():
 
 
 def test_every_status_the_header_states_has_an_outcome():
-    """The reply header's ``**Outcome**`` is classified by these keys, so a
-    status missing here reads ``unknown``. The older words ``SUCCESS`` and
-    ``NOT_RUN`` went with the markdown heading and the JSON path."""
-    where = "hooks/scripts/lib/hook_utils/rendered_result.py"
+    """A reply whose header states a status is shown to a reader under that word.
+
+    ``outcome()`` reads a status that the rendered-result reader does not know as
+    ``unknown``, so a status the contract gains without a row there is caught here."""
     module = _load("lib/hook_utils/rendered_result.py", "parity_rendered_result")
-    _parity.assert_members(
-        "_STATUS_OUTCOMES",
-        where,
-        module._STATUS_OUTCOMES,
-        _statuses(),
-        source="the outcome contract's STATUSES",
-        relation="equal",
-        edit=where,
+    shown = {}
+    for status in _statuses():
+        reply = reply_text({"outcome": {"status": status, "evidence": {"evaluated": 1}}})
+        parsed = module.parse_rendered_result(reply, tool="ivy_verify")
+        shown[status] = module.OUTCOME_LABELS[parsed.outcome()]
+    assert shown == {status: status for status in _statuses()}, (
+        "hooks/scripts/lib/hook_utils/rendered_result.py: a status is shown to a "
+        "reader under another label"
     )
 
 
@@ -479,6 +476,112 @@ def test_the_parsed_tools_matcher_is_the_shared_list_of_real_tools(script):
         relation="subset",
         edit=PARSED_TOOLS_FILE,
     )
+
+
+def test_the_engine_marks_rendering_hook_on_exactly_the_parsed_tools():
+    """The engine's metadata marks the tools in PARSED_TOOLS, and the tool
+    references point readers to it; no code reads the field, so only this
+    comparison keeps it true. Another hook may still read an unmarked reply."""
+    where = f"{ENGINE_TOOLS}/__init__.py"
+    metadata = _parity.engine_literal(where, "_TOOL_METADATA")
+    assert isinstance(metadata, dict)
+    _parity.assert_members(
+        "the set of tools _TOOL_METADATA marks rendering: hook",
+        where,
+        {name for name, meta in metadata.items() if meta["rendering"] == "hook"},
+        PARSED_TOOLS,
+        source=f"PARSED_TOOLS ({PARSED_TOOLS_FILE})",
+        relation="equal",
+        edit=where,
+        edit_in_engine=True,
+    )
+
+
+def test_the_timing_reference_gives_the_engines_time_budgets():
+    """One row per tool: its budget, at the default for one the engine derives, and its variable.
+
+    The text around the table gives three more numbers of the engine: what a derived budget adds,
+    the budget of a tool with no row, and the longest budget, as the end of the slowest tier and
+    as the longest hold of a slot. A derived budget is that addition to the default it names.
+    """
+    where = "skills/ivy-toolkit/references/timing-and-concurrency.md"
+    text = (_parity.PLUGIN_ROOT / where).read_text(encoding="utf-8")
+    rows = re.findall(
+        r"^\| `(\w+)` \| (?:.*\()?(\d+)(?: at the default \d+\))? \| `IVY_LSP_TOOL_TIMEOUT_(\w+)` \|$",
+        text,
+        re.M,
+    )
+    budgets_file = "ivy_lsp/mcp/tool_budgets.py"
+    budgets = _parity.engine_literal(budgets_file, "TOOL_TIMEOUTS")
+    assert isinstance(budgets, dict)
+    _parity.assert_members(
+        "the timeout table",
+        where,
+        [f"{tool} {int(seconds)} s {variable}" for tool, seconds, variable in rows],
+        [f"{tool} {seconds:.0f} s {tool.upper()}" for tool, seconds in budgets.items()],
+        source="TOOL_TIMEOUTS (ivy_lsp/mcp/tool_budgets.py)",
+        relation="equal",
+        edit=where,
+    )
+    config = "ivy_lsp/infra/config.py"
+    derived = re.findall(
+        r"\| `compile_timeout` \+ (\d+) \((\d+) at the default (\d+)\)", text
+    )
+    headroom = _parity.engine_literal(config, "_COMPILE_HEADROOM_S")
+    assert {float(added) for added, _, _ in derived} == {headroom}, where
+    assert {int(total) - int(base) for _, total, base in derived} == {headroom}, where
+    default = _parity.engine_literal(budgets_file, "DEFAULT_TIMEOUT")
+    assert f"fall back to the module default of {default:.0f} s." in text, where
+    longest = f"{max(budgets.values()) / 60:.0f}"
+    assert f"| **blocking** | 2 – {longest} min |" in text, where
+    assert re.search(rf"slot for 2–{longest}\s+minutes", text), where
+
+
+def test_the_two_references_give_each_tool_the_engines_tier():
+    """The engine gives a tool one tier; a reference may give another mode another one.
+
+    What a reference says of the tool as a whole is the engine's tier. Where it speaks of the
+    tool by its modes alone, the engine's tier is one of those it gives. A mode that one
+    reference gives a tier of its own has the same one in the other.
+    """
+    metadata = _parity.engine_literal("ivy_lsp/mcp/tools/__init__.py", "_TOOL_METADATA")
+    assert isinstance(metadata, dict)
+    references = _parity.PLUGIN_ROOT / "skills" / "ivy-toolkit" / "references"
+    timing = (references / "timing-and-concurrency.md").read_text(encoding="utf-8")
+    table = re.findall(r"^\| \*\*(\w+)\*\* \| [^|]* \| (.*) \|$", timing, re.M)
+    catalog = (references / "tool-catalog.md").read_text(encoding="utf-8")
+    wrong = []
+    for tool, meta in metadata.items():
+        whole, by_mode, tiers_of = set(), set(), {}
+        for tier, tools in table:
+            for mode in re.findall(rf"`{tool}(\([^`]*\))?`", tools):
+                (by_mode if mode else whole).add(tier)
+                for name in re.findall(r'mode="(\w+)"', mode):
+                    tiers_of.setdefault(name, set()).add(tier)
+        if (whole or by_mode) != {meta["tier"]} and (whole or meta["tier"] not in by_mode):
+            wrong.append(f"timing-and-concurrency.md: {tool} {sorted(whole | by_mode)}, not {meta['tier']}")
+        section = catalog.split(f"\n### {tool}\n", 1)[1].split("\n### ", 1)[0]
+        (row,) = re.findall(r"^\| Tier \| (.*) \|$", section, re.M)
+        given = re.findall(r"\b(instant|fast|slow|blocking)\b", row)
+        if meta["tier"] not in given or ("(" not in row and len(given) != 1):
+            wrong.append(f"tool-catalog.md: {tool} {row!r}, not {meta['tier']}")
+        in_catalog = set()
+        for tier, modes in re.findall(r"\b(instant|fast|slow|blocking) \(([^)]*)\)", row):
+            for name in set(re.findall(r"\w+", modes)) - {"mode", "modes"}:
+                in_catalog.add(name)
+                in_timing = tiers_of.get(name, whole)
+                if in_timing != {tier}:
+                    wrong.append(
+                        f"timing-and-concurrency.md: {tool}(mode={name}) {sorted(in_timing)}, "
+                        f"not {tier} as tool-catalog.md says"
+                    )
+        for name in tiers_of.keys() - in_catalog:
+            if tiers_of[name] != {meta["tier"]}:
+                wrong.append(
+                    f"tool-catalog.md: {tool} {row!r} gives mode={name} no tier of its own; "
+                    f"timing-and-concurrency.md gives it {sorted(tiers_of[name])}"
+                )
+    assert not wrong, "correct the reference, or the engine's tier:\n" + "\n".join(wrong)
 
 
 # ------------------------------------------------------------- the events
@@ -1030,3 +1133,27 @@ def test_an_engine_that_declares_two_z3_solver_requirements_fails(tmp_path):
     )
     with pytest.raises(AssertionError, match="declares 2 z3-solver requirements"):
         _check_z3_solver_pin(LAUNCHER, copy)
+
+
+# ------------------------------------------------- the type checker's Python
+
+
+def test_the_type_checker_reads_the_least_python():
+    """Pyright judges the code by the lowest Python the repository requires.
+
+    A lower version there reports names that every supported Python has; a higher
+    one says nothing of names that the lowest does not have.
+    """
+    settings = "pyrightconfig.json"
+    pyright = json.loads((_parity.PLUGIN_ROOT / settings).read_text(encoding="utf-8"))
+    pyproject = _parity.PLUGIN_ROOT.parents[1] / "pyproject.toml"
+    project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+    _parity.assert_members(
+        "pythonVersion",
+        settings,
+        {f">={pyright['pythonVersion']}"},
+        set(re.findall(r">=\d+\.\d+", project["requires-python"])),
+        source="requires-python in the repository's pyproject.toml",
+        relation="equal",
+        edit=settings,
+    )

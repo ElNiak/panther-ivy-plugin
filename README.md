@@ -2,7 +2,7 @@
 
 A Claude Code plugin for writing and verifying formal Ivy models of network protocols with the PANTHER framework. You say what you want in plain language; the plugin sends it to the agent that builds, verifies, reviews, runs or repairs, and tells you after every turn where the work stands and what comes next.
 
-**Version:** 0.11.0 | **License:** MIT | **Author:** [ElNiak](https://github.com/ElNiak)
+**Version:** 0.12.0 | **License:** MIT | **Author:** [ElNiak](https://github.com/ElNiak)
 
 ## Overview
 
@@ -16,8 +16,8 @@ This is a **Claude Code plugin** for the PANTHER-Ivy tester. It provides methodo
 - Checks each piece of work with gates, in which three critic agents vote on the result
 
 **What it does NOT do:**
-- Install Ivy, Z3, or the Ivy toolchain (these live in Docker containers managed by PANTHER)
-- Build Docker images or run experiments (use the PANTHER CLI for that)
+- Need Ivy or Z3 installed by hand (its servers start through `uv`, which fetches both into their own environment; the tester that runs against an implementation lives in a Docker container managed by PANTHER)
+- Build Docker images or run an implementation itself (it hands the test to PANTHER, which does both)
 - Replace the Ivy compiler or verifier (it wraps them via MCP)
 
 ### Three Methodologies
@@ -26,24 +26,26 @@ This is a **Claude Code plugin** for the PANTHER-Ivy tester. It provides methodo
 |-------------|-----------|---------|
 | **NCT** | Network-Centric Compositional Testing | Formal spec plays one protocol role against an Implementation Under Test (IUT) to verify RFC compliance |
 | **NACT** | Network-Attack Compositional Testing | Extends NCT with the APT 6-stage lifecycle to model and test protocols from an attacker's perspective |
-| **NSCT** | Network-Simulator Centric Compositional Testing | Runs the same Ivy specs inside Shadow Network Simulator for deterministic, large-scale, topology-controlled testing |
+| **NSCT** | Network-Simulator Centric Compositional Testing | Runs the same Ivy specs inside Shadow Network Simulator, on a simulated clock and with set network conditions |
 
 ## Prerequisites
 
 - **Claude Code.**
 - **A PANTHER checkout with its submodules** (`git submodule update --init --recursive` in a checkout made without them). The protocol models are part of PANTHER's Ivy tester, and this plugin is one of its submodules.
-- **`uv`**, which starts the plugin's language server and MCP server.
+- **`uv`**, which starts the plugin's language server, MCP server and hooks.
+- **Docker and an installed PANTHER**, only to run a test against an implementation. Writing and verifying models needs neither. (Compiling a test yourself needs a C++ compiler and, for tests that use the network, Linux.)
 
 ## Installation
 
 From a shell, with `<PANTHER>` standing for the path of your PANTHER checkout:
 
 ```bash
+uv python install 3.11
 claude plugin marketplace add <PANTHER>/panther/plugins/services/testers/panther_ivy/submodules/panther-ivy-plugin
 claude plugin install panther-ivy-plugin@panther-ivy-plugin
 ```
 
-The plugin is then the version your PANTHER checkout records, so the plugin, the models and the language server agree. Start Claude Code in your PANTHER checkout to use it.
+The first command gives the plugin's hooks their Python: they never download it themselves. The plugin is then the version your PANTHER checkout records, so the plugin, the models and the language server agree. Start Claude Code in your PANTHER checkout to use it.
 
 ## A first prompt
 
@@ -63,10 +65,10 @@ The [user guide](plugins/panther-ivy-plugin/docs/user-guide.md) ships with the p
 
 | | NCT | NACT | NSCT |
 |---|-----|------|------|
-| **Description** | Formal spec plays one role against an IUT to verify RFC compliance | Extends NCT with APT lifecycle to model attacks | Runs specs in Shadow NS for deterministic, large-scale testing |
+| **Description** | Formal spec plays one role against an IUT to verify RFC compliance | Extends NCT with APT lifecycle to model attacks | Runs specs in Shadow NS on a simulated clock |
 | **Entry Workflow** | `build` / `refine` | `build` / `refine` | `build` / `refine` |
 | **Methodology Skill** | `methodology` | `methodology` | `methodology` |
-| **Key Concepts** | Role inversion, before/after monitors, `_finalize`, Z3/SMT | APT 6-stage lifecycle, attack entities, protocol bindings | Shadow NS, topology control, deterministic replay, scale testing |
+| **Key Concepts** | Role inversion, before/after monitors, `_finalize`, Z3/SMT | APT 6-stage lifecycle, attack entities, protocol bindings | Shadow NS, network conditions, repeatable random draws |
 | **Typical Workflow** | 10-step: RFC analysis to compiled test binary | 9-step: threat model to attack test binary | NCT specs + Shadow NS config for simulated execution |
 
 ## Related Projects
@@ -75,7 +77,7 @@ The [user guide](plugins/panther-ivy-plugin/docs/user-guide.md) ships with the p
 |---------|-------------|--------------|
 | [ivy-lsp](https://github.com/ElNiak/ivy-lsp) | Ivy Language Server Protocol implementation and MCP tool server | Provides both the native Ivy LSP (`.lsp.json`) and the `ivy-tools` MCP server (`.mcp.json`) used by this plugin |
 | [PANTHER](https://github.com/ElNiak/PANTHER) | Protocol Analysis and Testing Harness for Extensible Research | Parent framework; the Ivy tester plugin is a PANTHER service |
-| PANTHER-Ivy | Ivy tester plugin for PANTHER (`panther_ms_ivy`) | The Docker-based tester that this Claude Code plugin provides guidance for |
+| [PANTHER-Ivy](https://github.com/ElNiak/PANTHER-Ivy) | Ivy tester plugin for PANTHER (`panther_ms_ivy`) | The Docker-based tester that this Claude Code plugin provides guidance for |
 
 ## For maintainers
 

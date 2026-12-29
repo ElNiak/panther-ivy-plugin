@@ -57,7 +57,7 @@ def reply(monkeypatch: pytest.MonkeyPatch):
 
 
 def _verify(summary: list[dict], isolate: str | None = None, **extra) -> dict:
-    """A completed ``run_ivy_check`` result with the outcome the engine computes."""
+    """A completed check result with the outcome the engine computes."""
     from lib.outcome_contract import compute_verify_outcome
 
     passed = sum(e["passed"] for e in summary)

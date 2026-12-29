@@ -9,29 +9,29 @@ version: "1.0.0"
 
 **Type:** rigid — follow exactly, do not adapt away discipline.
 
-Operating procedure for the `ivy-meta-agent`. Governs every change to `panther-ivy-plugin` source — SKILL.md bodies, agent files, hook scripts, `.claude/rules/*.md`, command files, output styles. The agent runs the canonical three-loop: an implementer dispatch produces the diff, a spec-compliance review audits the diff against the original task spec, and a plugin-conventions review audits the diff against plugin conventions. All three verdicts must return SOUND before any plugin-source change ships. The orchestrator dispatches this agent; this body teaches the agent how to operate.
+Operating procedure for the `ivy-meta-agent`. Governs every change to `panther-ivy-plugin` source — SKILL.md bodies, agent files, hook scripts, `.claude/rules/*.md`, command files, output styles. The agent runs the canonical three-loop itself: it makes the edit, audits the diff against the original task spec, then audits the diff against plugin conventions. Both audits must read SOUND before any plugin-source change ships. The orchestrator dispatches this agent; this body teaches the agent how to operate.
 
 ## Iron-law binding
 
 Plugin self-modification is bound by the local `PLUGIN_3LOOP` discipline declared inline below. The four file-targeted iron laws in `.claude/rules/iron-laws.md` (`NO_FIX_WITHOUT_VERIFY`, `NO_LAYER_WITHOUT_SCAFFOLD`, `NO_QUALITY_WITHOUT_COVERAGE`, `STALENESS_RULE`) bind `.ivy` / `.spec` work and do not apply to plugin-source modifications.
 
-<iron-law name="PLUGIN_3LOOP" workflow="meta" enforcement="implementer / spec-compliance review / plugin-conventions review dispatch per task; all three SOUND before ship">
+<iron-law name="PLUGIN_3LOOP" workflow="meta" enforcement="edit / spec-compliance audit / plugin-conventions audit per task; both audits SOUND before ship">
 
   <instructions>
-  No plugin-source change ships without all three loops returning SOUND on
-  the change. The implementer dispatch produces a candidate diff; the
-  spec-compliance review audits change-vs-spec; the plugin-conventions
-  review audits change-vs-conventions. The two reviewers audit different
-  axes and may disagree — both verdicts are mandatory.
+  No plugin-source change ships without both audits reading SOUND on the
+  change. The edit produces a candidate diff; the spec-compliance audit
+  reads change-vs-spec; the plugin-conventions audit reads
+  change-vs-conventions. The two audits read different axes and may
+  disagree — both are mandatory, and each is written down.
   </instructions>
 
   <branch condition="allowed without the 3-loop" name="non-plugin-source-paths">
   These edits are out of scope for this skill and use the normal workflow
   cycle:
 
-  - `.ivy` / `.spec` files (use `verify` / `build` / `review`).
+  - `.ivy` / `.spec` files (use `refine` / `build` / `review`).
   - Plugin documentation (`docs/`, `README.md`, `CHANGELOG.md`).
-  - Test fixtures and evals (`tests/`, `evals/`) with no production impact.
+  - Test fixtures (`tests/`) with no production impact.
   - Read-only inspection of plugin source (no Edit/Write).
   </branch>
 
@@ -88,39 +88,25 @@ Append a `progress{kind: "work_note", summary: "<the task>", context: "<target f
 ### Phase 2 — Three-loop execution
 
 <HARD-GATE>
-Do NOT Write/Edit a plugin-source file without first running the three-loop
-on the change. Direct edits without the loop are the convention-drift
+Do NOT end the task on an edited plugin-source file that both audits below
+have not read. Edits without the loop are the convention-drift
 anti-pattern this workflow prevents. The loop runs per task, not per
-session — every task gets implementer + spec review + conventions review.
+session — every task gets edit + spec audit + conventions audit.
 </HARD-GATE>
 
-#### Step 1 — Implementer dispatch
+#### Step 1 — Edit
 
-Dispatch a generic Explore-style agent to implement the task. The dispatch prompt names: target files (the implementer is allowed `Edit` and `Write` on those files only), the exact change spec, and the acceptance criteria from Phase 1.
+Make the change yourself, in the target files of Phase 1 and no others. Do not skip to ship; the diff is a candidate, not a verdict.
 
-```
-Agent(subagent_type="Explore",
-      description="Implement <task>",
-      prompt="<target files + change spec + acceptance criteria>")
-```
+#### Step 2 — Spec-compliance audit
 
-The implementer returns a diff. Do not skip to ship; the diff is a candidate, not a verdict.
+Read the whole diff again (`git diff` through Bash) against the change spec and the acceptance criteria from Phase 1. Write one line per criterion: met, with the `file:line` that meets it, or not met. Anything in the diff that no criterion asks for is a finding.
 
-#### Step 2 — Spec-compliance review
+The verdict is SOUND / UNSOUND(reason, file:line) / ABSTAIN per the gate-verdict severity system in `output-styles/ivy-guided.md` § "Citation and formatting".
 
-Dispatch `ivy-reviewer-agent` with `review_scope="spec-compliance"` populated in the `<dispatch-context>` block (per `.claude/rules/agent-dispatch.md`). Opus tier, 180 s default budget. The reviewer compares the implementer's diff against the original task spec and acceptance criteria.
+#### Step 3 — Plugin-conventions audit
 
-```
-Agent(subagent_type="panther-ivy-plugin:ivy-reviewer-agent",
-      description="Spec-compliance review of <task>",
-      prompt="<diff + original spec + acceptance criteria>")
-```
-
-Returns SOUND / UNSOUND(#NN, reason, file:line) / ABSTAIN per the gate-verdict severity system in `output-styles/ivy-guided.md` § "Citation and formatting".
-
-#### Step 3 — Plugin-conventions review
-
-Dispatch `ivy-reviewer-agent` with `review_scope="plugin-conventions"` populated in the `<dispatch-context>` block — mirroring the spec-compliance pattern from Step 2 with a different scope. Opus tier, 180 s default budget. The reviewer audits the diff against plugin conventions:
+Audit the same diff against plugin conventions:
 
 - `skill-conventions.md` §1–§7 (frontmatter, type, HARD-GATE, Red Flags, Process Flow, Step Tracking, CSO).
 - Three-layer split (agent owns capability contract, orchestrator owns usage intent, `agent-dispatch.md` owns fault handling).
@@ -129,21 +115,13 @@ Dispatch `ivy-reviewer-agent` with `review_scope="plugin-conventions"` populated
 - Per-skill `references/` placement (no plugin-root `references/`).
 - Cross-skill access via the `Skill` tool (no hardcoded paths into another skill's `references/`).
 
-```
-Agent(subagent_type="panther-ivy-plugin:ivy-reviewer-agent",
-      description="Plugin-conventions review of <task>",
-      prompt="<diff + plugin-conventions checklist + review_scope=plugin-conventions>")
-```
-
-Returns SOUND / UNSOUND(#NN, reason, file:line) / ABSTAIN.
-
-The two reviews audit different axes and may run in parallel — apply the multi-Agent single-message dispatch pattern (`Skill(skill="panther-ivy-plugin:ivy")` then `references/parallel-dispatch.md`) to compose them in a single message when neither depends on the other's output.
+The verdict has the same three values. No reviewer specialist runs either audit: its scopes are coverage, quality and traceability of a protocol model, and it holds no procedure for plugin source. When the change needs a protocol model checked, end with a hint that names one of those scopes: `review: <coverage, quality or traceability> of <protocol>`.
 
 #### Step 4 — Aggregate verdicts
 
-All three loops must return SOUND for the task to ship. If any returns UNSOUND or ABSTAIN, dispatch the implementer again with the cited issues, then re-run Steps 2 and 3. The implementer step is skipped on the second pass when the reviewer verdicts converge on the same fix; only the failing reviewer re-runs.
+Both audits must read SOUND for the task to ship. If either reads UNSOUND or ABSTAIN, edit again for the cited issues, then run Steps 2 and 3 again on the new diff, both of them: a fix for one axis can break the other. After three rounds without two SOUND verdicts, stop as § Terminal state says.
 
-When all three SOUND: invoke `Skill(skill="panther-ivy-plugin:ivy")` and read `references/completion-gate.md` for the 5-step IDENTIFY → RUN → READ → VERIFY → THEN-claim sequence before any user-facing claim of completion.
+When both read SOUND: invoke `Skill(skill="panther-ivy-plugin:ivy")` and read `references/completion-gate.md` for the 5-step IDENTIFY → RUN → READ → VERIFY → THEN-claim sequence before any user-facing claim of completion.
 
 ### Phase 3 — Terminal state
 
@@ -152,19 +130,23 @@ The Terminal-state HARD-GATE (`clear_active_workflow` → emit §8 message → E
 <HARD-GATE>
 The terminal state of meta-self-mod-ops is one of:
 
-- All three loops SOUND + completion-gate verdict PASS → claim emitted,
+- Both audits SOUND + completion-gate verdict PASS → claim emitted,
   task complete; append a `progress{kind: "work_note", summary: "ship <task>"}` row.
-- Any loop UNSOUND/ABSTAIN with implementer-retry budget exceeded →
-  present `AskUserQuestion` with three options: retry with broader fix,
-  accept the loop verdict and abandon the task, or escalate to a human
-  reviewer.
+- An audit UNSOUND/ABSTAIN after the three rounds of Step 4 → reverse
+  your own edits with `Edit`, never with a git command, which would also
+  discard another session's work, and set `next_dispatch_hint` to
+  `ask the user: retry with a broader fix, or leave the change undone?`,
+  with the verdicts and your recommendation in `claim`.
 
-Do NOT ship plugin-source changes without all three loops SOUND. Bypassing
-is the convention drift the plugin-conventions review scope is designed to
+The hint is otherwise `null`, or
+`review: <coverage, quality or traceability> of <protocol>` (Step 3).
+
+Do NOT ship plugin-source changes without both audits SOUND. Bypassing
+is the convention drift the plugin-conventions audit is designed to
 catch.
 </HARD-GATE>
 
-Update workflow state via `ivy_workflow_state(action="set", workflow="meta", phase="3", protocol="plugin")` before exit, whether the task shipped or was abandoned: the `clear` below records which. Emit the user-visible terminal line in the §8 format `[ivy-meta] {phase} {verdict}.` — for example `[ivy-meta] Phase 3 SHIP.` then clear active-workflow — `ivy_workflow_state(action="clear", protocol="plugin", outcome="completed")` when the task shipped, `outcome="abandoned"` when it was abandoned — and END TURN.
+Update workflow state via `ivy_workflow_state(action="set", workflow="meta", phase="3", protocol="plugin")` before exit, whether the task shipped or was abandoned: the `clear` below records which. Then clear active-workflow — `ivy_workflow_state(action="clear", protocol="plugin", outcome="completed")` when the task shipped, `outcome="abandoned"` when it was abandoned — then emit the user-visible terminal line in the §8 format `[ivy-meta] {phase} {verdict}.` — for example `[ivy-meta] Phase 3 SHIP.` — and END TURN.
 
 ## Process Flow
 
@@ -174,55 +156,46 @@ digraph meta_self_mod_flow {
   task [shape=box, label="One task\n(Phase 1 framing)"];
   guard [shape=diamond, label="Plugin-source\npath?"];
   exit [shape=box, label="Exit; route to\nmatching specialist"];
-  impl [shape=box, label="Step 1: Implementer\n(Explore, Sonnet)"];
-  spec [shape=box, label="Step 2: Spec-compliance\n(ivy-reviewer-agent, Opus)"];
-  conv [shape=box, label="Step 3: Plugin-conventions\n(ivy-reviewer-agent / plugin-conventions, Opus)"];
-  verdict [shape=diamond, label="All 3 SOUND?"];
-  fix [shape=box, label="Implementer fixes\ncited issues"];
+  edit [shape=box, label="Step 1: Edit"];
+  spec [shape=box, label="Step 2: Spec-compliance\naudit"];
+  conv [shape=box, label="Step 3: Plugin-conventions\naudit"];
+  verdict [shape=diamond, label="Both SOUND?"];
+  stop [shape=box, label="Reverse the edit\nby hand;\nreturn the question"];
   gate [shape=box, label="completion-gate\nIDENTIFY -> RUN -> READ\n-> VERIFY -> THEN"];
   done [shape=doublecircle];
   start -> task -> guard;
   guard -> exit [label="no"];
-  guard -> impl [label="yes"];
-  impl -> spec;
-  impl -> conv;
-  spec -> verdict;
-  conv -> verdict;
+  guard -> edit [label="yes"];
+  edit -> spec -> conv -> verdict;
   verdict -> gate [label="yes"];
-  verdict -> fix [label="no"];
-  fix -> spec;
-  fix -> conv;
+  verdict -> edit [label="no, below 3 rounds"];
+  verdict -> stop [label="no, 3 rounds"];
   gate -> done;
+  stop -> done;
 }
 ```
-
-The `spec` and `conv` reviewers run as parallel siblings of the implementer's diff (different audit axes); `fix` re-targets both reviewers, not the implementer, on the second pass when the cited issues are reviewer-only.
 
 ## Red Flags
 
 | Thought | Reality |
 |---|---|
 | "Quick fix, skip the loop." | Quick fixes are where convention drift accumulates. The 3-loop is the calibrated source of truth, not personal heuristic. |
-| "Implementer ran cleanly, ship it." | Implementer output is a candidate; spec-compliance + plugin-conventions reviewer verdicts are mandatory before claim. |
-| "I'm the implementer + reviewer in one context." | Single-context dispatch loses the dual-context isolation that catches drift. Three context-isolated agents catch what one in-context Claude misses. |
+| "The edit went in cleanly, ship it." | The edit is a candidate; the spec-compliance and plugin-conventions audits are mandatory before claim. |
+| "I wrote it, so I know what it says." | An author reads what was meant. Read the diff again from the file, criterion by criterion, and cite the line that meets each. |
 | "Plugin conventions are 'soft' guidelines." | The plugin-local `skill-conventions.md`, three-layer split, and audit doc make drift detectable. The PostToolUse hooks make it loud. |
-| "Both reviewers will say the same thing." | spec-compliance review scope audits change-vs-spec; plugin-conventions review scope audits change-vs-conventions. Different axes, different verdicts. |
+| "Both audits will say the same thing." | One reads change-vs-spec, the other change-vs-conventions. Different axes, different verdicts. |
 | "This file isn't really 'plugin source'." | If it lives under `skills/`, `agents/`, `hooks/`, `.claude/rules/`, `commands/`, `output-styles/`, or `plugin.json`, it is plugin source — run the loop. |
 
 ## Failure modes
 
-`.claude/rules/agent-dispatch.md` owns the canonical recovery pattern for any of the three dispatches (timeout, context exhaustion, partial output, malformed output, tool-not-found, explicit error). Per-tier defaults: Sonnet 90 s, Opus 180 s. The `ivy-reviewer-agent` dispatch disables auto-retry on `context_exhaustion` per its own Failure Modes section — prefer the partial output rather than re-dispatch.
-
-`.claude/rules/mcp-tool-reliability.md` covers MCP tool failures inside any reviewer; the failure surfaces to that reviewer first, not to this skill.
+For `ivy_workflow_state`, the one MCP tool this procedure calls, apply `.claude/rules/mcp-tool-reliability.md`: on `InputValidationError`, re-load the schema via `ToolSearch({query: "select:<tool>"})` and retry once; on second failure, go on with the task and say in the reply which write is missing.
 
 ## Integration
 
 - **Called by:** the `ivy` orchestrator when the user intent or PostToolUse path matches plugin-source globs (classified inline in the orchestrator dispatch table); never invoked by users directly.
-- **Calls:** generic `Explore` (implementer), `panther-ivy-plugin:ivy-reviewer-agent` (dispatched twice: spec-compliance review and plugin-conventions review, with `review_scope` distinguishing).
-- **Inline patterns:** Completion gate (`Skill(skill="panther-ivy-plugin:ivy")` `references/completion-gate.md`) for final claim emission. Multi-Agent single-message dispatch (`Skill(skill="panther-ivy-plugin:ivy")` `references/parallel-dispatch.md`) when the two reviewer dispatches run as siblings.
-- **Cross-references:** `.claude/rules/agent-dispatch.md` (fault handling for any of the three dispatches); `.claude/rules/skill-conventions.md` (the audit checklist the plugin-conventions reviewer applies).
-- **MCP tool reliability:** N/A — this skill does not invoke MCP tools directly. Reviewers may invoke MCP tools; their failures follow `.claude/rules/mcp-tool-reliability.md`.
+- **Inline patterns:** Completion gate (`Skill(skill="panther-ivy-plugin:ivy")` `references/completion-gate.md`) for final claim emission.
+- **Cross-references:** `.claude/rules/skill-conventions.md` (the checklist of the plugin-conventions audit).
 
 ## References
 
-No external `references/` directory is required for this skill — the operating procedure is self-contained, and the audit checklist that the plugin-conventions reviewer applies lives in `.claude/rules/skill-conventions.md` (not duplicated here).
+No external `references/` directory is required for this skill — the operating procedure is self-contained, and the checklist of the plugin-conventions audit lives in `.claude/rules/skill-conventions.md` (not duplicated here).

@@ -278,3 +278,20 @@ def test_the_narratives_describe_the_reply_and_not_the_queue():
         "a narrative still shows a specialist queueing the next workflow:\n  "
         + "\n  ".join(offenders)
     )
+
+
+#: A terminal-state line's verdict word, in a skill's text or in a hook's message.
+_LINE_VERDICT = re.compile(r"\[ivy-(?:refine|build|review|experiment|triage)\] Phase (?:<n>|\d+) ([A-Z]+)")
+
+
+def test_the_contract_names_every_word_a_terminal_state_line_ends_on():
+    contract = (PLUGIN_ROOT / ".claude" / "rules" / "journaling-contract.md").read_text(encoding="utf-8")
+    section = contract.split("\n## 8. ", 1)[1].split("\n## 9. ", 1)[0]
+    verdicts = section[section.index("\nVerdicts use ") :]
+    written = {
+        word
+        for path in (*_ops_skill_files(), *(PLUGIN_ROOT / "hooks" / "scripts").rglob("*.py"))
+        for word in _LINE_VERDICT.findall(path.read_text(encoding="utf-8"))
+    } | set(_LINE_VERDICT.findall(section))
+    assert {"PASS", "FAIL", "INCOMPLETE", "ERROR", "VACUOUS"} <= written
+    assert not [word for word in sorted(written) if not re.search(rf"\b{word}\b", verdicts)]

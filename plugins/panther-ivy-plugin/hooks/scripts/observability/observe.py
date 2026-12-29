@@ -20,8 +20,8 @@ PostToolUseFailure is registered for every tool, so a failed call of any tool
 gets a row.
 
 Usage:
-    python3 observe.py --event PreToolUse < hook_input.json
-    python3 observe.py --event SessionEnd < hook_input.json
+    scripts/start-python.sh hooks/scripts/observability/observe.py --event PreToolUse < hook_input.json
+    scripts/start-python.sh hooks/scripts/observability/observe.py --event SessionEnd < hook_input.json
 """
 
 import argparse
@@ -405,6 +405,30 @@ def _capture_tool_response(raw: object) -> dict:
     }
 
 
+def _handed_back_report(path: object) -> str | None:
+    """The report a subagent handed back, for a stop that carries no message.
+
+    Only such a stop reads the transcript, and one bounded read of its end, so
+    the other events this hook runs on pay nothing for it.
+
+    Args:
+        path: The payload's ``agent_transcript_path``, the subagent's own file.
+
+    Returns:
+        The report, or None when the payload names no file, the file cannot be
+        read, or its end holds no hand-back.
+    """
+    if not isinstance(path, str) or not path:
+        return None
+    from lib.transcript_tail import last_hand_back
+
+    try:
+        return last_hand_back(Path(path))
+    except OSError as exc:
+        _warn(f"[ivy-obs] hand-back not read ({path}: {type(exc).__name__})")
+        return None
+
+
 def _build_payload(event_type: str, data: dict) -> dict:
     """Build event-specific payload from hook input data."""
     tool_name = data.get("tool_name", "")
@@ -483,10 +507,16 @@ def _build_payload(event_type: str, data: dict) -> dict:
 
     if event_type == "SubagentStop":
         message = data.get("last_assistant_message", "")
-        return {
+        payload = {
             "stop_hook_active": data.get("stop_hook_active", False),
             "message_length": len(message) if isinstance(message, str) else 0,
         }
+        if not payload["message_length"]:
+            report = _handed_back_report(data.get("agent_transcript_path"))
+            if report is not None:
+                payload["message_length"] = len(report)
+                payload["handed_back"] = True
+        return payload
 
     if event_type == "UserPromptSubmit":
         prompt = data.get("prompt", "")

@@ -61,7 +61,9 @@ from lib.workflow_state import (  # noqa: E402
 )
 
 
-def _supersede_other_homes(own_home: str, session_id: str, protocol: str) -> list[str]:
+def _supersede_other_homes(
+    own_home: str, session_id: str, protocol: str
+) -> tuple[list[str], list[str]]:
     """End this session's flag in every home but ``own_home``.
 
     Args:
@@ -70,9 +72,12 @@ def _supersede_other_homes(own_home: str, session_id: str, protocol: str) -> lis
         protocol: The name the ``set`` gave its home, for the ``detail``.
 
     Returns:
-        One ``"<workflow> in <home>"`` label per flag ended, for the message.
+        One ``"<workflow> in <home>"`` label per flag ended with its row in the
+        journal, and one clause per flag that kept its file or whose row was not
+        written, both for the message.
     """
     ended: list[str] = []
+    problems: list[str] = []
     for other in find_active_flags():
         if other == own_home:
             continue
@@ -82,7 +87,7 @@ def _supersede_other_homes(own_home: str, session_id: str, protocol: str) -> lis
         # The superseded flag IS this session's, so its end row carries this
         # session's id -- unlike the engine's same-home superseded row, which
         # may end a peer's flag and is left null (journal map ticket 14).
-        clear_active_workflow(
+        recorded = clear_active_workflow(
             other,
             outcome="superseded",
             detail=(
@@ -91,8 +96,18 @@ def _supersede_other_homes(own_home: str, session_id: str, protocol: str) -> lis
             ),
             session_id=session_id,
         )
-        ended.append(f"{state.get('workflow', '?')} in {home_label(other)}")
-    return ended
+        label = f"{state.get('workflow', '?')} in {home_label(other)}"
+        # Compared, not only looked for: another session may have set a flag there since.
+        if get_active_workflow(other) == state:
+            row = "workflow_ended appended to journal there" if recorded else "journal append REJECTED"
+            problems.append(
+                f"{label} not superseded: its flag could not be removed (see warning); {row}"
+            )
+        elif not recorded:
+            problems.append(f"superseded {label}; journal append REJECTED (see warning)")
+        else:
+            ended.append(label)
+    return ended, problems
 
 
 def main() -> int:
@@ -145,21 +160,25 @@ def main() -> int:
         )
         return 0
 
-    superseded = _supersede_other_homes(ctx.protocol_dir, session_id, protocol)
+    superseded, problems = _supersede_other_homes(ctx.protocol_dir, session_id, protocol)
 
-    if stamp_workflow_session(ctx.protocol_dir, session_id):
-        message = (
-            f"[ivy-session] {ctx.workflow} in {ctx.protocol_dir} stamped to "
-            f"this session ({session_id[:8]})"
+    stamped = stamp_workflow_session(ctx.protocol_dir, session_id)
+    message = (
+        f"{ctx.workflow} in {ctx.protocol_dir} stamped to this session ({session_id[:8]})"
+        if stamped
+        else f"session stamp skipped (session_id={session_id!r})"
+    )
+    if superseded:
+        message += (
+            f"; superseded {', '.join(superseded)} -- workflow_ended appended "
+            "to journal at each of those homes"
         )
-        if superseded:
-            message += (
-                f"; superseded {', '.join(superseded)} -- workflow_ended appended "
-                "to journal at each of those homes"
-            )
-        emit_hook_output("PostToolUse", system_message=message)
+    message += "".join(f"; {problem}" for problem in problems)
+    # A run that ended another flag, or tried to, is not a no-op.
+    if stamped or superseded or problems:
+        emit_hook_output("PostToolUse", system_message=f"[ivy-session] {message}")
     else:
-        emit_noop("PostToolUse", f"session stamp skipped (session_id={session_id!r})")
+        emit_noop("PostToolUse", message)
     return 0
 
 

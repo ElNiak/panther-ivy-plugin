@@ -74,10 +74,7 @@ from lib.hook_utils import (  # noqa: E402
 from lib.hook_utils.session import payload_session_id  # noqa: E402
 from lib import freshness, server_evidence  # noqa: E402
 from lib.side_state import DELETE, INDEXING_DENY, side_state  # noqa: E402
-from lib.statusline_cache import (  # noqa: E402
-    WriteOutcome,
-    update_session_sections_from_hook as _session_update_sections,
-)
+from lib.statusline_cache import Statusline, WriteOutcome  # noqa: E402
 
 # Both logs, where they are and every read of what they say, are owned by ``lib/server_evidence.py``
 # since hook-to-tool-contract ticket 21, owner-gated there once and this session's own since
@@ -147,7 +144,7 @@ def _record(
     model = server_evidence.model_section(mcp)
     if model["status"] != "unknown":
         sections["model"] = model
-    return _session_update_sections(session_id, sections)
+    return Statusline(session_id).write(sections)
 
 
 def _emit_ready(

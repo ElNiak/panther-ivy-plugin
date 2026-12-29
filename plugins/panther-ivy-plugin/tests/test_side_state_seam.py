@@ -72,9 +72,7 @@ def test_allowlist_names_only_files_that_still_offend():
 
 
 def test_scripts_dir_reads_the_ledger_through_side_state():
-    """scripts/render-injections.py moves to path(INJECTIONS) in Task 14."""
+    """scripts/render-injections.py names lib/side_state, which finds the ledger."""
     path = SCRIPTS_DIR / "render-injections.py"
     text = path.read_text(encoding="utf-8")
-    if "resolve_log_dir(" in text:
-        pytest.xfail("render-injections.py not yet migrated (Task 14)")
     assert "side_state" in text

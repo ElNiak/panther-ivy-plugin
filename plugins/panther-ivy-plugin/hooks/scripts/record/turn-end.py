@@ -15,8 +15,8 @@ the old name are not rewritten, and are read back as written.
 and the three rulings taken at landing). After the ``turn_end`` append, the
 hook counts the knowledge-capture batch --
 ``apply_dedup(extract_candidates(journal, since, T))`` over the last 200 rows,
-where ``T`` is this turn's ``turn_end`` ts and ``since`` the newest g6
-``gate_verdict``'s ts, or ``""`` -- and on a non-empty batch appends
+where ``T`` is this turn's ``turn_end`` ts and ``since`` is where the last batch put
+to a vote ended (``next_batch_start``), or ``""`` -- and on a non-empty batch appends
 ``gate_dispatched{g6, candidate_count, since_ts, turn_end_ts}``. It does so at
 EVERY such turn end: the newest unpaired record is the batch, and a later g6
 verdict pairs them all (ruling 2, the user's, which overrides the cross-map
@@ -75,6 +75,7 @@ from lib.workflow_state.journal import get_journal_entries  # noqa: E402
 from lib.workflow_state.knowledge_capture import (  # noqa: E402
     apply_dedup,
     extract_candidates,
+    next_batch_start,
 )
 from render.summary.build import record_summary  # noqa: E402
 
@@ -144,7 +145,7 @@ def _record_g6(protocol_dir: str, workflow: str | None, phase: str | None,
     rows = [
         e
         for e in get_journal_entries(protocol_dir, last_n=_G6_WINDOW_ROWS)
-        if isinstance(e, dict) and isinstance(e.get("ts"), str) and isinstance(e.get("payload"), dict)
+        if isinstance(e.get("ts"), str)
     ]
     turn_end_ts = next(
         (
@@ -156,17 +157,10 @@ def _record_g6(protocol_dir: str, workflow: str | None, phase: str | None,
     )
     if not turn_end_ts:
         return "G6: not counted (this turn's turn_end row is not in the journal)"
-    # Ruling 3: the window opens at the newest g6 verdict -- candidates already
-    # put to a vote are never re-offered -- or at the window start when G6 has
-    # never been voted on.
-    since_ts = next(
-        (
-            e["ts"]
-            for e in reversed(rows)
-            if e.get("type") == "gate_verdict" and e["payload"].get("gate") == "g6"
-        ),
-        "",
-    )
+    # The window opens where the last voted batch ended -- candidates already put
+    # to a vote are never re-offered, and what was recorded while the vote ran is
+    # -- or at the window start when G6 has never been voted on.
+    since_ts = next_batch_start(rows)
     batch = apply_dedup(extract_candidates(rows, since_ts, turn_end_ts), rows)
     if not batch:
         return "G6: no fresh candidates"

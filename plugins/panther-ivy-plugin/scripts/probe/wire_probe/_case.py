@@ -25,6 +25,7 @@ from typing import Any
 
 from ._case_format import (
     ARM_DIRECTIVE,
+    BLOCK_CHECKS,
     BLOCK_KEYS,
     CASE_KEYS,
     CHECK_KEYS,
@@ -32,6 +33,7 @@ from ._case_format import (
     KILL_MODES,
     RUN_WIDE_KEYS,
     SLEEP_DIRECTIVE,
+    TEXT_ITEM_KEYS,
     TURN_ITEM_KEYS,
     compiles,
     run_wide_items,
@@ -189,7 +191,8 @@ def _refuse_unread_keys(spec: Mapping) -> None:
 def _validate_turn_items(where: str, holder: Mapping) -> None:
     """Refuse a turn entry's or a branch's item that cannot be read.
 
-    The items are ``says``, ``lacks``, ``calls`` and ``transitions``.
+    The items are ``says``, ``lacks``, ``hook_says``, ``hook_lacks``, ``calls``, ``transitions``
+    and ``block``.
 
     Args:
         where: The field's path, for the message.
@@ -198,7 +201,7 @@ def _validate_turn_items(where: str, holder: Mapping) -> None:
     Raises:
         CaseRefused: Naming the field at fault.
     """
-    for key in ("says", "lacks"):
+    for key in TEXT_ITEM_KEYS:
         for item in holder.get(key) or []:
             if ("regex" in item) == ("contains" in item):
                 raise CaseRefused(f"VOID: {where}.{key}: give a regex or a contains, one of the two: {item!r}")
@@ -219,6 +222,11 @@ def _validate_turn_items(where: str, holder: Mapping) -> None:
         if not isinstance(last, int) or isinstance(last, bool) or last < 1:
             raise CaseRefused(
                 f"VOID: {where}.transitions: last is how many of the newest rows to read, from 1, and it is {last!r}"
+            )
+    for item in holder.get("block") or []:
+        if not isinstance(item, Mapping) or set(item) != {"check"} or item["check"] not in BLOCK_CHECKS:
+            raise CaseRefused(
+                f"VOID: {where}.block: an item holds one key, check, naming {' or '.join(BLOCK_CHECKS)}: {item!r}"
             )
 
 
@@ -544,11 +552,11 @@ def expand_spec(spec: dict, scratch: Path, out: Path) -> bool:
     runtime_defaulted = "IVY_LSP_RUNTIME_DIR" not in spec["env"]
     if runtime_defaulted:
         spec["env"]["IVY_LSP_RUNTIME_DIR"] = "{scratch}/run"
-    # The same rule for the statusline cache root, live cwd included. The hooks write the
-    # workspace's shared sections there -- SessionStart's ``workspace`` section, the selected
-    # group's ``workflow`` section, the ``test_file`` fallback -- so a live-cwd probe left it
-    # inherited and wrote into the live cache, the one every live session's bar reads. A value the
-    # case sets wins. Nothing is made here: the cache writers create the directory on first write.
+    # The same rule for the statusline cache root, live cwd included. The hooks write
+    # the workspace's shared section there, the selected group's ``workflow``, so a
+    # live-cwd probe left it inherited and wrote into the live cache, the one every live
+    # session's bar reads. A value the case sets wins. Nothing is made here: the cache
+    # writers create the directory on first write.
     if "PANTHER_IVY_STATUSLINE_CACHE_ROOT" not in spec["env"]:
         spec["env"]["PANTHER_IVY_STATUSLINE_CACHE_ROOT"] = "{scratch}/statusline-cache"
     # A scratch cwd hides the live root only if the environment does not name it (hook-review

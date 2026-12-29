@@ -20,6 +20,9 @@ The eight split the way the renderer treats them:
 Four of the key/value tools can still read FAIL, and :data:`FINDING_PHRASES`
 says what each FAIL is called in the journal. Naming a tool there does not
 make it a verdict tool: the renderer still digests its key/value pairs.
+:data:`UNTESTED_IUT_PHRASE` names the one verdict-tool result journalled as a
+finding in words of its own. A refused argument of any tool, ERROR
+``invalid_argument``, is marked as a finding too and has no phrase here.
 
 Stdlib only, like every module the hooks import.
 """
@@ -70,5 +73,11 @@ FINDING_PHRASES: Mapping[str, str] = MappingProxyType(
         "ivy_manifest": "the manifest validation failed",
     }
 )
+
+# What an `ivy_iut_test` run that ended without testing the implementation is
+# called: the start of the journal pattern when its outcome is INCOMPLETE
+# `aborted`, followed by the cause. The tool worked and the implementation was
+# not judged, so it is journalled as a finding, not as a failure of either.
+UNTESTED_IUT_PHRASE = "the run did not test the implementation"
 
 PARSED_TOOLS: frozenset[str] = VERDICT_TOOLS | KV_SUMMARY_TOOLS

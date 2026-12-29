@@ -3,7 +3,7 @@
 `emit_hook_output` is the single point through which every blocking PreToolUse
 hook emits its deny decision and every informational hook emits context to the
 model. The function's contract (Claude Code advanced-protocol hook JSON, exit 0
-required) is load-bearing for workspace edit isolation (workspace/scope.py)
+required) is load-bearing for the workspace edit warning (workspace/scope.py)
 and the MCP-CLI block hook (block-direct-ivy.sh). These tests pin the JSON
 envelope shape so accidental changes surface immediately.
 """
@@ -52,7 +52,7 @@ def test_deny_reason_sets_permission_decision(
     mod.emit_hook_output(
         "PreToolUse",
         system_message="",
-        deny_reason="BLOCKED: file outside active workspace",
+        deny_reason="BLOCKED: a reason",
     )
     payload = _parse(capsys.readouterr().out)
     hook = payload["hookSpecificOutput"]
@@ -60,7 +60,7 @@ def test_deny_reason_sets_permission_decision(
     assert hook["permissionDecision"] == "deny"
     assert (
         hook["permissionDecisionReason"]
-        == "BLOCKED: file outside active workspace"
+        == "BLOCKED: a reason"
     )
 
 
@@ -157,7 +157,7 @@ def test_deny_and_additional_context_combine(
         "PreToolUse",
         system_message="",
         deny_reason="BLOCKED",
-        additional_context="Use /clear-workspace to remove restrictions",
+        additional_context="What to do instead",
     )
     payload = _parse(capsys.readouterr().out)
     hook = payload["hookSpecificOutput"]
@@ -165,7 +165,7 @@ def test_deny_and_additional_context_combine(
     assert hook["permissionDecisionReason"] == "BLOCKED"
     assert (
         hook["additionalContext"]
-        == "Use /clear-workspace to remove restrictions"
+        == "What to do instead"
     )
 
 

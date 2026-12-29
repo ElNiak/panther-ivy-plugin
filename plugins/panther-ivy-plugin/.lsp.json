@@ -1,7 +1,7 @@
 {
   "ivy": {
     "command": "bash",
-    "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/start-ivy-server.sh", "--mode", "lsp"],
+    "args": ["-p", "${CLAUDE_PLUGIN_ROOT}/scripts/start-ivy-server.sh", "--mode", "lsp"],
     "extensionToLanguage": {
       ".ivy": "ivy"
     },

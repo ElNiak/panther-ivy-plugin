@@ -605,17 +605,39 @@ _EVENTS_WITH_HOOK_SPECIFIC_OUTPUT = frozenset({
     # the allowlist for no consumer. A future Notification hook with real
     # context to inject may add it, citing the measurement rather than
     # re-deriving it.
+    #
+    # ``SubagentStop`` is absent too, because there the text is no message to a
+    # reader: it gives an ended subagent another turn. Only a stop that
+    # ``_gives_another_turn`` names may carry it; any other keeps the plain envelope.
 })
+
+
+def _gives_another_turn(event_name: str) -> bool:
+    """Whether context emitted now may give the subagent that stops another turn.
+
+    Only at a stop whose input names the agent and says ``stop_hook_active``
+    false: the first stop of a run. The turn it gives ends in another stop, whose
+    input says true, so a hook that does not look cannot keep an agent running.
+    An agent resumed later stops for a first time again, so a hook that may ask
+    an agent only once keeps a mark of its own.
+    """
+    payload = _last_stdin or {}
+    return (
+        event_name == "SubagentStop"
+        and bool(payload.get("agent_id"))
+        and payload.get("stop_hook_active") is False
+    )
 
 
 # What the Claude Code runtime does with ``additionalContext`` on each event,
 # read from the 2.1.267 binary's zod union and confirmed on the wire
-# 2026-09-10 (hook-tool-contract ticket 01, ``research/01-delivery-by-event.md``).
+# 2026-09-10.
 #
 # This is a MEASUREMENT OF THE RUNTIME and is deliberately wider than
 # ``_EVENTS_WITH_HOOK_SPECIFIC_OUTPUT`` above, which is this *plugin's own*
 # emit allowlist. It is read-only and licenses nothing — in particular it does
-# NOT license widening the allowlist to match:
+# NOT license widening the allowlist to match (what may go out on
+# ``SubagentStop`` is ``_gives_another_turn``'s to say):
 #
 #   * ``Stop`` delivers by re-opening the MAIN MODEL's turn, so a hook emitting
 #     there loops forever unless every such hook honours ``stop_hook_active``;
@@ -987,7 +1009,8 @@ def _write_ledger_row(
         tag: Bracketed marker from the status line, or None.
         additional_context: The injected text. Measured, never stored whole.
         emitted: Whether the text reached the envelope, i.e. whether
-            ``event_name`` is in ``_EVENTS_WITH_HOOK_SPECIFIC_OUTPUT``.
+            ``event_name`` is in ``_EVENTS_WITH_HOOK_SPECIFIC_OUTPUT`` or
+            :func:`_gives_another_turn` let it through.
         delivers_to: What the runtime would do with it per
             ``_RUNTIME_DELIVERY`` — ``parent`` / ``subagent`` /
             ``continuation-main`` / ``continuation-subagent`` / ``none``.
@@ -1042,7 +1065,9 @@ def emit_hook_output(
 
     For every other event the helper emits only top-level fields, and
     ``additional_context`` has no home in that envelope — so callers targeting
-    them should pass ``system_message`` only.
+    them should pass ``system_message`` only. One stop is the exception: context
+    emitted at the first ``SubagentStop`` of a run takes the first shape,
+    and the subagent answers once more (:func:`_gives_another_turn`).
 
     **That omission is this plugin's own policy, not a runtime limit, and the
     two used to be conflated here.** This paragraph read "the runtime rejects
@@ -1115,7 +1140,8 @@ def emit_hook_output(
             so accidental omission is loud.
         additional_context: Optional string surfaced to the model as
             ``hookSpecificOutput.additionalContext``. Meaningful only for
-            events in ``_EVENTS_WITH_HOOK_SPECIFIC_OUTPUT``; ignored otherwise.
+            events in ``_EVENTS_WITH_HOOK_SPECIFIC_OUTPUT`` and at the first
+            ``SubagentStop`` of a run; ignored otherwise.
         deny_reason: Optional string that turns the envelope into a blocking
             deny decision. Sets ``hookSpecificOutput.permissionDecision`` to
             ``"deny"`` and ``permissionDecisionReason`` to this value. Valid
@@ -1155,6 +1181,7 @@ def emit_hook_output(
     delivers_to = _RUNTIME_DELIVERY.get(event_name, "none")
     context_emitted = bool(additional_context) and (
         event_name in _EVENTS_WITH_HOOK_SPECIFIC_OUTPUT
+        or _gives_another_turn(event_name)
     )
     if additional_context and not context_emitted:
         if delivers_to == "none":
@@ -1226,7 +1253,7 @@ def emit_hook_output(
             system_message = f"{system_message}\n{mirror}" if mirror else system_message
 
     output: dict = {}
-    if event_name in _EVENTS_WITH_HOOK_SPECIFIC_OUTPUT:
+    if event_name in _EVENTS_WITH_HOOK_SPECIFIC_OUTPUT or context_emitted:
         hook_output: dict = {"hookEventName": event_name}
         if deny_reason:
             hook_output["permissionDecision"] = "deny"

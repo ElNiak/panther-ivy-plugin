@@ -20,10 +20,10 @@ still says what it saw.
 unlink site in both cleanup hooks: ``unknown`` keeps the file and is reported
 as undetermined, because "could not look" is not death.
 ``cleanup/ivy-lsp.py`` no longer touches ``ivy-mcp-*.port`` files or
-``ivy-mcp-health-state.json`` at all -- the engine owns both (its sidecar
-removes its own port file on shutdown, its health module unlinks a stale one
-on TCP-refused-plus-age evidence, and the health-state file is the engine's
-own circuit breaker).
+``ivy-mcp-health-state.json`` at all. A sidecar removes its own port file on
+shutdown, and the liveness hook, ``mcp/health.py``, unlinks this workspace's
+stale one on TCP-refused-plus-age evidence. The health-state file held that
+hook's strike count before the Session folder did, and nothing writes it now.
 
 **Every case in this module runs under the Bash sandbox**, unlike
 ``test_stale_pids.py`` and ``test_cleanup_ivy_lsp.py``: no decoy process is
@@ -31,8 +31,8 @@ spawned and no real ``ps`` is consulted. The process table is injected by
 monkeypatching ``_ps_snapshot`` to return a ``{pid: (ppid, command)}``
 mapping, and liveness verdicts by monkeypatching ``pid_state``. That is what
 makes the ownership rule itself -- rather than the machine's process table --
-the thing under test, and it is why these cases are not in the sandbox's
-known-failing baseline.
+the thing under test, and it is why these cases never skip for want of a
+``ps``.
 
 Both hooks resolve the sessions directory they walk at call time, from
 ``IVY_OBSERVABILITY_DIR``, which ``conftest.py`` redirects per test. A PID
@@ -913,13 +913,14 @@ class TestSessionEndOwnership:
     def test_port_files_and_the_health_state_are_never_touched(
         self, monkeypatch, tmp_path
     ):
-        """Both files belong to the engine, so no hook may delete either.
+        """Neither file is this hook's, so it may delete neither.
 
-        The engine removes its own port file on shutdown and unlinks a stale
-        one on evidence (TCP refused and older than its staleness window);
-        ``ivy-mcp-health-state.json`` is its circuit-breaker file, which no
-        hook writes. The old glob-unlink deleted both for every session on the
-        machine, unscoped by session or by age.
+        A sidecar removes its own port file on shutdown, and ``mcp/health.py``
+        unlinks a stale one on evidence (TCP refused and older than its
+        staleness window). ``ivy-mcp-health-state.json`` held that hook's strike
+        count before the Session folder did; nothing writes it now. The old
+        glob-unlink deleted both for every session on the machine, unscoped by
+        session or by age.
 
         The ``hasattr`` assertions are the durable half: with the constants
         gone the hook cannot reach either file at all, whatever
@@ -943,7 +944,7 @@ class TestSessionEndOwnership:
         )
 
         assert portfile.exists(), "the hook unlinked the engine's sidecar port file"
-        assert health_state.exists(), "the hook unlinked the engine's health state"
+        assert health_state.exists(), "the hook unlinked a health-state file"
 
 
 class TestTheSessionEndPsWorkIsBounded:

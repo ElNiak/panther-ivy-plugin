@@ -774,7 +774,7 @@ class TestKillTakesThisRunsServer:
 
     def test_kill_lsp_takes_an_lsp_file_whatever_session_its_tag_names(self, tmp_path, children):
         server = children()
-        tag = "875c83e3-6997-40e8-b408-6188516a3c02"
+        tag = "01234567-89ab-4cde-8f01-23456789abcd"
         _record(tmp_path, _kill_case("lsp"), _seeding(lambda s, sid: _pid_file(s / sid, f"lsp-{HASH}-{tag}-{server.pid}.pid", server.pid)))
         assert _killed(server)
 
@@ -782,7 +782,7 @@ class TestKillTakesThisRunsServer:
         # An LSP that borrowed another session's id files its PID file under that id's folder;
         # inside the run's own sessions directory it is still this run's server.
         server = children()
-        borrowed = "875c83e3-6997-40e8-b408-6188516a3c02"
+        borrowed = "01234567-89ab-4cde-8f01-23456789abcd"
         _record(tmp_path, _kill_case("lsp"), _seeding(lambda s, sid: _pid_file(s / borrowed, f"lsp-{HASH}-{borrowed}-{server.pid}.pid", server.pid)))
         assert _killed(server)
         assert f"KILL:lsp SIGKILLed PID {server.pid} (lsp-{HASH}-{borrowed}-{server.pid}.pid)" in capsys.readouterr().out
@@ -1097,6 +1097,21 @@ class TestAManifestThatCannotBeRead:
         out = _record(tmp_path, _manifest_case([{"path": IN_SCRATCH, "key": "demo1:2.1"}], manifest="requirements: [unclosed\n"), session)
         [[ok, label]] = _pre_launch(out)
         assert not ok and "malformed YAML" in label
+        assert session.opened == []
+
+    @pytest.mark.parametrize(
+        "manifest, why",
+        [
+            ("requirements: {demo1:2.1: 2026-99-99}\n", "ValueError: month must be in 1..12"),
+            ("requirements: " + "[" * 5000 + "]" * 5000, "RecursionError: maximum recursion"),
+        ],
+        ids=["no-such-date", "nested-too-deep"],
+    )
+    def test_yaml_that_cannot_be_built_fails_and_says_so(self, tmp_path, manifest, why):
+        session = ScriptedSession()
+        case = _manifest_case([{"path": IN_SCRATCH, "key": "demo1:2.1"}], manifest=manifest)
+        [[ok, label]] = _pre_launch(_record(tmp_path, case, session))
+        assert not ok and f"malformed YAML ({why}" in label
         assert session.opened == []
 
     def test_a_manifest_with_no_requirements_mapping_fails(self, tmp_path):

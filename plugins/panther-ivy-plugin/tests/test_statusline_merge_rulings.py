@@ -6,10 +6,8 @@ Statusline Repair map, ticket 17, landing ticket 08's rulings:
   per-session current-test file included. Until 17 every write laid its fields over the
   prior section (``{**existing, **data}``), so a key one write set outlived the
   state it described: ``mcp.last_error`` stayed beside ``status: up``. The one
-  writer that sent part of a section, ``workspace/change-notify.py``, no longer
-  writes the ``workspace`` section at all: it writes the session's own
-  ``selection`` section whole, and ``workspace`` keeps ``root`` (which the
-  dead-cache sweep reads) and ``detected_at``.
+  writer that sent part of a section, ``workspace/change-notify.py``, writes the
+  session's own ``selection`` section whole and no shared section at all.
 - **Q2, re-sync on** ``ivy_workspace``. ``statusline/sync.py`` also runs after an
   ``ivy_workspace`` call, so a re-selected group's ``workflow`` is re-synced from
   its home's flag, and cleared when there is none.
@@ -34,6 +32,12 @@ sys.path.insert(0, str(SCRIPTS))
 
 import lib.statusline_cache as sc  # noqa: E402
 from tests._selection import write_selection  # noqa: E402
+from tests._statusline_files import (  # noqa: E402
+    current_test_file,
+    door,
+    group_file,
+    session_file,
+)
 
 CHANGE_NOTIFY = SCRIPTS / "workspace" / "change-notify.py"
 SYNC = SCRIPTS / "statusline" / "sync.py"
@@ -84,17 +88,17 @@ def _flag(ws: Path, protocol: str, workflow: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_update_section_drops_keys_the_write_does_not_send(ws: Path) -> None:
+def test_a_write_drops_the_keys_it_does_not_send(ws: Path) -> None:
     """``mcp`` written down with an error, then up: the error goes with it.
 
     ``mcp`` is written to the session's own file since Statusline Repair ticket 19.
     """
-    sc.update_session_section(
-        str(ws), SESSION, "mcp", {"status": "down", "last_error": "startup-timeout"}
+    door(ws, SESSION).write(
+        {"mcp": {"status": "down", "last_error": "startup-timeout"}}
     )
-    outcome = sc.update_session_section(str(ws), SESSION, "mcp", {"status": "up"})
+    outcome = door(ws, SESSION).write({"mcp": {"status": "up"}})
 
-    section = _read(sc.session_path_for(str(ws), SESSION))["mcp"]
+    section = _read(session_file(ws, SESSION))["mcp"]
     assert outcome.written
     assert "last_error" not in section, section
     assert section["status"] == "up"
@@ -102,101 +106,90 @@ def test_update_section_drops_keys_the_write_does_not_send(ws: Path) -> None:
     assert "last_checked_at" in section
 
 
-def test_update_from_hook_drops_keys_the_write_does_not_send(ws: Path) -> None:
-    """The path ``mcp/health.py`` writes through."""
-    sc.update_session_section_from_hook(
-        SESSION, "mcp", {"status": "down", "last_error": "tcp-unreachable"}
-    )
-    sc.update_session_section_from_hook(SESSION, "mcp", {"status": "up"})
-
-    section = _read(sc.session_path_for(str(ws), SESSION))["mcp"]
-    assert "last_error" not in section, section
-
-
-def test_update_sections_replaces_every_section_it_writes(ws: Path) -> None:
+def test_a_multi_section_write_replaces_every_section_it_names(ws: Path) -> None:
     """A multi-section write replaces each section it names."""
-    sc.update_sections(
-        str(ws),
+    door(ws, SESSION).write(
         {
-            "workflow": {"status": "down", "last_error": "x"},
-            "workspace": {"status": "indexing", "extra": 1},
-        },
+            "mcp": {"status": "down", "last_error": "x"},
+            "lsp": {"status": "indexing", "extra": 1},
+        }
     )
-    sc.update_sections(
-        str(ws), {"workflow": {"status": "up"}, "workspace": {"status": "ready"}}
-    )
+    door(ws, SESSION).write({"mcp": {"status": "up"}, "lsp": {"status": "ready"}})
 
-    cache = _read(sc.cache_path_for(str(ws), "default"))
-    assert "last_error" not in cache["workflow"], cache["workflow"]
-    assert "extra" not in cache["workspace"], cache["workspace"]
+    cache = _read(session_file(ws, SESSION))
+    assert "last_error" not in cache["mcp"], cache["mcp"]
+    assert "extra" not in cache["lsp"], cache["lsp"]
 
 
 def test_a_section_the_write_does_not_name_is_left_alone(ws: Path) -> None:
-    """Replace is per section: the file's other sections stay."""
-    sc.update_section(str(ws), "workspace", {"status": "ready"})
-    sc.update_section(str(ws), "workflow", {"status": "up"})
+    """Replace is per section: the file's other sections stay, one no catalogue holds too."""
+    path = group_file(ws)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"version": 1, "workspace": {"status": "ready"}}))
 
-    cache = _read(sc.cache_path_for(str(ws), "default"))
-    assert cache["workspace"]["status"] == "ready"
+    door(ws).write({"workflow": {"status": "up"}})
+
+    cache = _read(path)
+    assert cache["workspace"] == {"status": "ready"}
+    assert cache["workflow"] == {"status": "up"}
 
 
 def test_the_current_test_file_replaces_its_section_too(ws: Path) -> None:
     """08 Q1 names the per-session file: no exception."""
-    sc.update_current_test(
-        str(ws), SESSION, {"test_file": {"basename": "a.ivy", "path": "/x/a.ivy"}}
-    )
-    sc.update_current_test(str(ws), SESSION, {"test_file": {"basename": "b.ivy"}})
+    door(ws, SESSION).write({"test_file": {"basename": "a.ivy", "path": "/x/a.ivy"}})
+    door(ws, SESSION).write({"test_file": {"basename": "b.ivy"}})
 
-    section = _read(sc.current_test_path_for(str(ws), SESSION))["groups"]["default"][
-        "test_file"
-    ]
+    section = _read(current_test_file(ws, SESSION))["groups"]["default"]["test_file"]
     assert section == {"basename": "b.ivy"}
 
 
 def test_a_callable_builds_the_section_from_its_current_value(ws: Path) -> None:
     """A writer that keeps part of a section reads it under the write's lock.
 
-    This is how ``change-notify.py`` writes ``workspace`` back whole (08 Q1)
-    without reopening the race ticket 12 closed at its site 2: the current value
-    is read inside the lock, never before the call.
+    This writes the section back whole without racing a peer's write: the current
+    value is read inside the lock, never before the call.
     """
-    sc.update_section(
-        str(ws), "workspace", {"root": "/r", "protocol": "bgp", "detected_at": "t0"}
-    )
+    before = {"agent": "ivy-refiner-agent", "running": [{"id": "a1"}]}
+    door(ws, SESSION).write({"specialist": before})
     seen: list[dict | None] = []
 
     def build(current: dict | None) -> dict:
         seen.append(current)
-        return {**(current or {}), "protocol": "quic"}
+        return {**(current or {}), "running": []}
 
-    outcome = sc.update_section(str(ws), "workspace", build)
+    outcome = door(ws, SESSION).write({"specialist": build})
 
     assert outcome.written
-    assert seen == [{"root": "/r", "protocol": "bgp", "detected_at": "t0"}]
-    assert _read(sc.cache_path_for(str(ws), "default"))["workspace"] == {
-        "root": "/r",
-        "protocol": "quic",
-        "detected_at": "t0",
+    assert seen == [before]
+    assert _read(session_file(ws, SESSION))["specialist"] == {
+        "agent": "ivy-refiner-agent",
+        "running": [],
     }
-    assert outcome.previous == {"root": "/r", "protocol": "bgp", "detected_at": "t0"}
+    assert outcome.prior("specialist") == before
 
 
 def test_a_callable_sees_none_for_an_absent_section(ws: Path) -> None:
     """A section not yet written reaches the callable as ``None``."""
     seen: list[dict | None] = []
-    sc.update_section(str(ws), "workspace", lambda cur: seen.append(cur) or {"protocol": "bgp"})
+    door(ws).write({"workflow": lambda cur: seen.append(cur) or {"name": "build"}})
     assert seen == [None]
+
+
+def test_a_callable_that_gives_no_dict_is_a_failed_write(ws: Path) -> None:
+    """The renderer reads objects only, so nothing else is ever stored."""
+    outcome = door(ws).write({"workflow": lambda cur: "build"})
+
+    assert outcome.reason == "write failed: TypeError"
+    assert not group_file(ws).exists()
 
 
 def test_skip_if_is_decided_before_the_callable_runs(ws: Path) -> None:
     """An unchanged write never calls the callable."""
-    sc.update_section(str(ws), "workspace", {"protocol": "bgp"})
+    door(ws).write({"workflow": {"name": "build"}})
     calls: list[dict | None] = []
 
-    outcome = sc.update_section(
-        str(ws),
-        "workspace",
-        lambda cur: calls.append(cur) or {"protocol": "bgp"},
+    outcome = door(ws).write(
+        {"workflow": lambda cur: calls.append(cur) or {"name": "build"}},
         skip_if=lambda cur: True,
     )
 
@@ -204,30 +197,26 @@ def test_skip_if_is_decided_before_the_callable_runs(ws: Path) -> None:
     assert calls == []
 
 
-def test_change_notify_writes_the_sessions_selection_and_leaves_the_workspace_section(
+def test_change_notify_writes_the_sessions_selection_and_no_shared_section(
     run_hook, ws: Path
 ) -> None:
-    """The switch is filed in this session's ``selection``, never in ``workspace``.
+    """The switch is filed in this session's ``selection``, never in the cache.
 
-    ``workspace`` is workspace-wide: ``root`` is what the dead-cache sweep reads
-    and ``detected_at`` is SessionStart's. A peer session's selection must not
-    move with this session's switch, so the selected group is not filed there.
+    A peer session's selection must not move with this session's switch, so the
+    selected group is filed in no partition.
     """
-    workspace = {"root": str(ws), "detected_at": "2026-09-30T10:00:00Z"}
-    sc.update_section(str(ws), "workspace", workspace)
-    sc.update_session_section(
-        str(ws), SESSION, "selection", {"group": "bgp", "set_by": "explicit"}
-    )
+    door(ws, SESSION).write({"selection": {"group": "bgp", "set_by": "explicit"}})
     _select(ws, "quic")
 
     out = run_hook(CHANGE_NOTIFY, {"session_id": SESSION}, env=_hook_env(ws), cwd=ws)
 
     assert "active workspace: quic (was: bgp)" in out.get("systemMessage", ""), out
-    assert _read(sc.session_path_for(str(ws), SESSION))["selection"] == {
+    assert _read(session_file(ws, SESSION))["selection"] == {
         "group": "quic",
         "set_by": "explicit",
     }
-    assert _read(sc.cache_path_for(str(ws), "default"))["workspace"] == workspace
+    for group in ("default", "bgp", "quic"):
+        assert not group_file(ws, group).exists()
 
 
 # ---------------------------------------------------------------------------
@@ -259,29 +248,25 @@ def _workspace_call(group: str, **extra: str) -> dict:
 def test_selecting_a_group_clears_its_stale_workflow(run_hook, ws: Path) -> None:
     """The ticket's test: a stale ``workflow``, no flag in its home, then set."""
     (ws / "protocol-testing" / "bgp").mkdir()
-    sc.update_section(
-        str(ws), "workflow", {"name": "refine", "phase": "old"}, active_group="bgp"
-    )
+    door(ws, group="bgp").write({"workflow": {"name": "refine", "phase": "old"}})
     _select(ws, "bgp")
 
     out = run_hook(SYNC, _workspace_call("bgp"), env=_hook_env(ws), cwd=ws)
 
     assert "workflow: <none> (was: refine) cleared" in out.get("systemMessage", ""), out
-    assert "workflow" not in _read(sc.cache_path_for(str(ws), "bgp"))
+    assert "workflow" not in _read(group_file(ws, "bgp"))
 
 
 def test_selecting_a_group_resyncs_its_homes_flag(run_hook, ws: Path) -> None:
     """A flag in the selected group's home replaces the stale ``workflow``."""
     _flag(ws, "bgp", "review")
-    sc.update_section(
-        str(ws), "workflow", {"name": "refine", "phase": "old"}, active_group="bgp"
-    )
+    door(ws, group="bgp").write({"workflow": {"name": "refine", "phase": "old"}})
     _select(ws, "bgp")
 
     out = run_hook(SYNC, _workspace_call("bgp"), env=_hook_env(ws), cwd=ws)
 
     assert "workflow: review (was: refine)" in out.get("systemMessage", ""), out
-    assert _read(sc.cache_path_for(str(ws), "bgp"))["workflow"]["name"] == "review"
+    assert _read(group_file(ws, "bgp"))["workflow"]["name"] == "review"
 
 
 def test_an_ivy_workspace_protocol_key_does_not_choose_the_home(
@@ -289,9 +274,9 @@ def test_an_ivy_workspace_protocol_key_does_not_choose_the_home(
 ) -> None:
     """``protocol`` names the home on an ``ivy_workflow_state`` set only.
 
-    ``ivy_workspace`` declares ``group``; a ``protocol`` key there is undeclared
-    and dropped by the server (measured on the wire 2026-09-10), so it proves
-    nothing about which flag was written.
+    ``ivy_workspace`` declares ``group``; a ``protocol`` key there is undeclared.
+    Only a server on an engine from before the refusal of such a call runs it, and
+    drops the key, so it proves nothing about which flag was written.
     """
     _flag(ws, "bgp", "review")
     _flag(ws, "quic", "refine")
@@ -299,14 +284,14 @@ def test_an_ivy_workspace_protocol_key_does_not_choose_the_home(
 
     run_hook(SYNC, _workspace_call("quic", protocol="bgp"), env=_hook_env(ws), cwd=ws)
 
-    assert _read(sc.cache_path_for(str(ws), "quic"))["workflow"]["name"] == "refine"
+    assert _read(group_file(ws, "quic"))["workflow"]["name"] == "refine"
 
 
 def test_a_cache_whose_body_is_a_list_does_not_crash_sync(run_hook, ws: Path) -> None:
-    """Found landing 12: ``_read_cache_workflow`` called ``.get`` on a list."""
+    """A group file whose JSON is no object is read as one with no ``workflow``."""
     (ws / "protocol-testing" / "bgp").mkdir()
     _select(ws, "bgp")
-    path = sc.cache_path_for(str(ws), "bgp")
+    path = group_file(ws, "bgp")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("[]")
 
@@ -340,21 +325,8 @@ def test_the_per_session_test_file_carries_the_path(run_hook, ws: Path) -> None:
 
     run_hook(ANNOTATION, _edit(str(target), SESSION, ws), env=_hook_env(ws), cwd=ws)
 
-    section = _read(sc.current_test_path_for(str(ws), SESSION))["groups"]["default"][
-        "test_file"
-    ]
+    section = _read(current_test_file(ws, SESSION))["groups"]["default"]["test_file"]
     assert section["basename"] == "hand.ivy"
-    assert section["path"] == str(target)
-
-
-def test_the_shared_fallback_test_file_carries_the_path(run_hook, ws: Path) -> None:
-    """No session in the payload: the shared cache takes the write (46)."""
-    target = ws / "protocol-testing" / "shared.ivy"
-    target.write_text("#lang ivy1.7\n")
-
-    run_hook(ANNOTATION, _edit(str(target), None, ws), env=_hook_env(ws), cwd=ws)
-
-    section = _read(sc.cache_path_for(str(ws), "default"))["test_file"]
     assert section["path"] == str(target)
 
 
@@ -372,7 +344,5 @@ def test_a_relative_file_path_is_stored_against_the_payload_cwd(
         cwd=ws.parent,
     )
 
-    section = _read(sc.current_test_path_for(str(ws), SESSION))["groups"]["default"][
-        "test_file"
-    ]
+    section = _read(current_test_file(ws, SESSION))["groups"]["default"]["test_file"]
     assert section["path"] == str(target)

@@ -1,10 +1,11 @@
-"""The renderer finds the Session folder the session's records are in.
+"""The renderer finds what the hooks file: the Session folder, and each section in its file.
 
-The statusline's session files are at the top level of the session's Session
-folder. The writers take the folder from ``resolve_log_dir_with_source`` (the
-records' own resolver), handed the launcher's root; the bash renderer cannot
-afford a Python call per render, so ``scripts/statusline/workspace.sh`` carries
-the same order: ``$IVY_OBSERVABILITY_DIR/sessions/<id>``, else
+**The folder.** The statusline's session files are at the top level of the
+session's Session folder. The writers take the folder from
+``resolve_log_dir_with_source`` (the records' own resolver) under the
+launcher's root; the bash renderer cannot afford a Python call per render, so
+``scripts/statusline/workspace.sh`` carries the same order:
+``$IVY_OBSERVABILITY_DIR/sessions/<id>``, else
 ``<launcher root>/.observability/sessions/<id>``, the launcher's root found by
 a bash copy of ``launcher_workspace_root``. It has no temp step: the writers
 never write there.
@@ -14,11 +15,20 @@ launcher's rule decides, with the override set and unset. The launcher's root
 is not the Workspace root everywhere: from four levels below a protocol
 directory, or in a ``panther_ivy`` checkout outside PANTHER, it is the protocol
 directory, while the group cache stays keyed on ``panther_ivy``.
+
+**The sections.** Which file a section is in is declared in the library's catalogue, and
+the renderer keeps a copy of its own: ``cache.sh`` reads each section from the file it
+expects it in, and ``workspace.sh::resolve_active_group`` takes the group from
+``selection``. Here every section of the catalogue is written through the handle a hook
+uses and read back by those functions, so a section that is added, renamed or filed
+elsewhere on one side alone turns this file red.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -35,15 +45,13 @@ from lib.hook_utils.workspace import (  # noqa: E402
     LOG_DIR_FROM_TEMPDIR,
     resolve_log_dir_with_source,
 )
-from lib.statusline_cache import (  # noqa: E402
-    current_test_path_for,
-    session_path_for,
-    workspace_root_for,
-)
+from lib.statusline_cache import Statusline, workspace_root_for  # noqa: E402
+from lib.statusline_cache.catalogue import SECTIONS  # noqa: E402
 from lib.workspace_root import launcher_workspace_root  # noqa: E402
 
 SID = "folder-parity"
-WORKSPACE_SH = PLUGIN_ROOT / "scripts" / "statusline" / "workspace.sh"
+RENDERER = PLUGIN_ROOT / "scripts" / "statusline"
+WORKSPACE_SH = RENDERER / "workspace.sh"
 _PANTHER_IVY = Path("panther/plugins/services/testers/panther_ivy")
 
 
@@ -177,7 +185,7 @@ def test_the_launchers_root_is_not_the_workspace_root_here(
 def test_the_writers_files_are_in_the_folder_the_renderer_finds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
 ) -> None:
-    """A hook hands the library the launcher's root; the renderer finds the same files."""
+    """The handle files under the launcher's root; the renderer finds the same files."""
     base = tmp_path.resolve() / "base"
     base.mkdir()
     start, env = _start(base, layout)
@@ -187,12 +195,14 @@ def test_the_writers_files_are_in_the_folder_the_renderer_finds(
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.chdir(start)
-    root = str(launcher_workspace_root())
 
     folder = Path(_bash_folder(start, env))
 
-    assert session_path_for(root, SID) == folder / "statusline-session.json"
-    assert current_test_path_for(root, SID) == folder / "statusline-current-test.json"
+    statusline = Statusline(SID)
+    session = statusline.write({"claim": {"tickets": []}})
+    current_test = statusline.write({"test_file": {"basename": "a.ivy"}})
+    assert session.path == folder / "statusline-session.json"
+    assert current_test.path == folder / "statusline-current-test.json"
 
 
 def test_no_root_and_no_override_is_no_folder(tmp_path: Path) -> None:
@@ -220,3 +230,174 @@ def test_no_session_id_is_no_folder(tmp_path: Path) -> None:
         env={"PATH": "/usr/bin:/bin"},
     )
     assert result.stdout.strip() == "rc=1"
+
+
+# What each section holds and the variables ``cache.sh`` reads from it. ``selection`` has
+# none: it is read for the group, so it is told by the file the bar then reads.
+_READ_AS: dict[str, tuple[dict, dict[str, str]]] = {
+    "workflow": (
+        {"name": "build", "phase": "init"},
+        {"STC_WF_NAME": "build", "STC_WF_PHASE": "init"},
+    ),
+    "test_file": (
+        {"basename": "a.ivy", "path": "/models/a.ivy"},
+        {
+            "STC_SESSION_TEST_FILE": "a.ivy",
+            "STC_SESSION_TEST_FILE_PATH": "/models/a.ivy",
+        },
+    ),
+    "mcp": (
+        {"status": "up", "latency_ms": 7},
+        {"STC_MCP_STATUS": "up", "STC_MCP_LATENCY": "7"},
+    ),
+    "lsp": (
+        {"status": "indexing", "indexing": {"phase": "scan", "done": 3, "total": 9}},
+        {
+            "STC_LSP_STATUS": "indexing",
+            "STC_LSP_IDX_PHASE": "scan",
+            "STC_LSP_IDX_DONE": "3",
+            "STC_LSP_IDX_TOTAL": "9",
+        },
+    ),
+    "model": (
+        {"status": "building", "late": True},
+        {"STC_MODEL_STATUS": "building", "STC_MODEL_LATE": "1"},
+    ),
+    "claim": (
+        {
+            "tickets": [
+                {"source": "wayfinder", "where": "bar-map", "id": "04"},
+                {"source": "record", "where": "bgp", "id": "7"},
+            ]
+        },
+        {
+            "STC_CLAIM_WHERE": "bar-map",
+            "STC_CLAIM_ID": "04",
+            "STC_CLAIM_MORE": "1",
+        },
+    ),
+    "specialist": (
+        {
+            "agent": "ivy-refiner-agent",
+            "running": [
+                {"id": "a1", "agent": "ivy-refiner-agent"},
+                {"id": "a2", "agent": "ivy-reviewer-agent"},
+            ],
+        },
+        {
+            "STC_SPECIALIST_AGENT": "ivy-refiner-agent",
+            "STC_SPECIALIST_RUNNING": "1",
+            "STC_SPECIALIST_MORE": "1",
+        },
+    ),
+}
+
+
+@pytest.fixture
+def ivy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A workspace both sides are started in, with nothing recorded yet."""
+    start, _env = _start(tmp_path.resolve() / "base", "panther-ivy")
+    monkeypatch.chdir(start)
+    return start
+
+
+def _renderer_env() -> dict[str, str]:
+    return {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ["HOME"],
+        "PANTHER_IVY_STATUSLINE_CACHE_ROOT": os.environ[
+            "PANTHER_IVY_STATUSLINE_CACHE_ROOT"
+        ],
+    }
+
+
+def _shell_reads(start: Path) -> dict[str, str]:
+    """Every variable the two loaders of ``cache.sh`` set for this session.
+
+    The files are found as ``main.sh`` finds them: the Session folder, the group in the
+    session file, then the group's cache file.
+    """
+    script = """
+        source "$0/workspace.sh"; source "$0/cache.sh"
+        detect_statusline_workspace "$PWD" && statusline_session_folder "$PWD" "$1" || exit 1
+        session_file="$STATUSLINE_SESSION_FOLDER/$STATUSLINE_SESSION_FILE_NAME"
+        group="$(resolve_active_group "$session_file")"
+        statusline_cache_load "$session_file" \
+            "$(statusline_cache_path "$STATUSLINE_WORKSPACE_ROOT" "$group")"
+        statusline_current_test_load \
+            "$STATUSLINE_SESSION_FOLDER/$STATUSLINE_CURRENT_TEST_FILE_NAME" "$group"
+        for name in "${!STC_@}"; do printf '%s=%s\n' "$name" "${!name}"; done
+    """
+    result = subprocess.run(
+        ["bash", "-c", script, str(RENDERER), SID],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        cwd=str(start),
+        env=_renderer_env(),
+    )
+    assert result.returncode == 0, result.stderr
+    return dict(line.split("=", 1) for line in result.stdout.splitlines())
+
+
+def _bar(start: Path) -> str:
+    """The bar as ``main.sh`` draws it for this session, without the global one."""
+    result = subprocess.run(
+        ["bash", str(RENDERER / "main.sh")],
+        input=json.dumps({"workspace": {"current_dir": str(start)}, "session_id": SID}),
+        capture_output=True,
+        text=True,
+        timeout=20,
+        cwd=str(start),
+        env={
+            **_renderer_env(),
+            "NO_COLOR": "1",
+            "PANTHER_IVY_STATUSLINE_MODE": "ivy-only",
+        },
+    )
+    return re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+
+
+def test_every_section_and_every_variable_is_read_here(ivy: Path) -> None:
+    """A section or a variable added on one side needs its row above."""
+    assert {*_READ_AS, "selection"} == set(SECTIONS)
+    Statusline(SID).write({"claim": {"tickets": []}})
+
+    read = set(_shell_reads(ivy)) - {"STC_SESSION_ERROR", "STC_GROUP_ERROR"}
+
+    assert read == {name for _value, shown in _READ_AS.values() for name in shown}
+
+
+@pytest.mark.parametrize("group", [None, "bgp"])
+@pytest.mark.parametrize("section", sorted(_READ_AS))
+def test_the_renderer_reads_a_section_where_the_handle_files_it(
+    ivy: Path, section: str, group: str | None
+) -> None:
+    value, shown = _READ_AS[section]
+    statusline = Statusline(SID, group)
+    assert statusline.write({"selection": {"group": group or ""}}).written
+    assert statusline.write({section: value}).written
+
+    read = {name: text for name, text in _shell_reads(ivy).items() if text}
+
+    assert read == {**shown, "STC_SESSION_ERROR": "0", "STC_GROUP_ERROR": "0"}
+
+
+@pytest.mark.parametrize(
+    ("selected", "shown", "hidden"),
+    [("bgp", "wf:review", "wf:build"), ("", "wf:build", "wf:review")],
+)
+def test_the_bar_reads_the_group_the_selection_names(
+    ivy: Path, selected: str, shown: str, hidden: str
+) -> None:
+    """``selection`` is told by the group file the bar reads after it."""
+    assert Statusline(SID).write({"workflow": {"name": "build"}}).written
+    assert Statusline(SID, "bgp").write({"workflow": {"name": "review"}}).written
+    written = Statusline(SID).write(
+        {"selection": {"group": selected, "set_by": "explicit"}}
+    )
+    assert written.written
+
+    bar = _bar(ivy)
+
+    assert shown in bar and hidden not in bar, bar

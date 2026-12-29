@@ -24,10 +24,13 @@ under the root the caller hands (``test_statusline_session_file.py``,
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
 import pytest
+
+from tests._statusline_files import current_test_file, door, group_file
 
 pytestmark = pytest.mark.unit
 
@@ -76,14 +79,14 @@ def bare(tmp_path: Path) -> Path:
     return root
 
 
-def _digest_dir(path: Path) -> str:
-    """The ``<hash>`` component of a cache path."""
-    return path.relative_to(Path(sc._cache_root())).parts[0]
+def _filed_at(root: Path | str, group: str | None = None) -> Path | None:
+    """The cache file a write from a session started in ``root`` names."""
+    return door(root, group=group).write({"workflow": {"name": "refine"}}).path
 
 
 def _no_cache_files() -> bool:
     """True when nothing was written under the (isolated) cache root."""
-    cache_root = Path(sc._cache_root())
+    cache_root = Path(os.environ["PANTHER_IVY_STATUSLINE_CACHE_ROOT"])
     return not cache_root.exists() or not any(cache_root.rglob("*.json"))
 
 
@@ -93,8 +96,7 @@ def _no_cache_files() -> bool:
 def test_a_protocol_directory_keys_to_its_workspace_root(ivy: Path, bgp: Path) -> None:
     """A root under ``protocol-testing/bgp/`` hashes ``panther_ivy``, not itself."""
     assert sc.workspace_root_for(str(bgp)) == ivy
-    assert sc.cache_path_for(str(bgp), "bgp") == sc.cache_path_for(str(ivy), "bgp")
-    assert _digest_dir(sc.cache_path_for(str(bgp))) == sc._workspace_digest(str(ivy))
+    assert _filed_at(bgp, "bgp") == _filed_at(ivy, "bgp") == group_file(ivy, "bgp")
 
 
 def test_a_symlinked_root_keys_like_its_real_path(ivy: Path, tmp_path: Path) -> None:
@@ -102,13 +104,13 @@ def test_a_symlinked_root_keys_like_its_real_path(ivy: Path, tmp_path: Path) -> 
     link = tmp_path / "ivy-link"
     link.symlink_to(ivy, target_is_directory=True)
     assert sc.workspace_root_for(str(link)) == ivy
-    assert sc.cache_path_for(str(link)) == sc.cache_path_for(str(ivy))
+    assert _filed_at(link) == group_file(ivy)
 
 
 def test_a_trailing_slash_does_not_change_the_key(ivy: Path) -> None:
     """Q2: ``<root>/`` and ``<root>`` are one key."""
     assert sc.workspace_root_for(f"{ivy}/") == ivy
-    assert sc.cache_path_for(f"{ivy}/") == sc.cache_path_for(str(ivy))
+    assert _filed_at(f"{ivy}/") == group_file(ivy)
 
 
 def test_a_link_from_outside_the_tree_into_a_protocol_keys_to_its_workspace(
@@ -138,14 +140,12 @@ def test_a_standalone_ivy_project_keys_to_itself(tmp_path: Path) -> None:
 
 
 def test_no_protocol_testing_above_means_no_workspace_root(bare: Path) -> None:
-    """Nothing to key: the path functions raise rather than invent a directory."""
+    """Nothing to key: a write of any section names no file and invents no directory."""
     assert sc.workspace_root_for(str(bare)) is None
-    with pytest.raises(sc.NoWorkspaceRoot):
-        sc.cache_path_for(str(bare))
-    with pytest.raises(sc.NoWorkspaceRoot):
-        sc.current_test_path_for(str(bare), SESSION)
-    with pytest.raises(sc.NoWorkspaceRoot):
-        sc.session_path_for(str(bare), SESSION)
+    for section in ("workflow", "test_file", "mcp"):
+        assert door(bare, SESSION).write({section: {"x": 1}}).path is None
+    assert _no_cache_files()
+    assert not current_test_file(bare, SESSION).parent.exists()
 
 
 def test_a_directory_that_does_not_exist_has_no_workspace_root(ivy: Path) -> None:
@@ -164,55 +164,55 @@ def test_the_walk_stops_at_ten_directories(ivy: Path) -> None:
 
 
 def test_the_path_override_still_redirects_the_file(
-    bare: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ivy: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``PANTHER_IVY_STATUSLINE_CACHE_PATH`` redirects the file, whatever the root."""
+    """``PANTHER_IVY_STATUSLINE_CACHE_PATH`` redirects the file, whatever the group."""
     override = tmp_path / "pinned.json"
     monkeypatch.setenv("PANTHER_IVY_STATUSLINE_CACHE_PATH", str(override))
-    assert sc.cache_path_for(str(bare)) == override
+    assert _filed_at(ivy, "bgp") == override
 
 
 def test_a_write_through_a_protocol_directory_lands_where_the_root_reads(
     ivy: Path, bgp: Path
 ) -> None:
     """09's defect: a hook rooted in ``bgp/`` and the renderer now share one file."""
-    written = sc.update_section(str(bgp), "workflow", {"name": "refine"}, active_group="bgp")
+    written = door(bgp, group="bgp").write({"workflow": {"name": "refine"}})
     assert written.written
-    assert written.path == sc.cache_path_for(str(ivy), "bgp")
+    assert written.path == group_file(ivy, "bgp")
 
 
 # --- site 2: no Workspace root, no write ------------------------------------------
 
 
-def test_update_section_writes_nothing_without_a_workspace_root(bare: Path) -> None:
+def test_a_write_writes_nothing_without_a_workspace_root(bare: Path) -> None:
     """Q6: nothing written, and the outcome names why."""
-    outcome = sc.update_section(str(bare), "workflow", {"name": "refine"})
+    outcome = door(bare).write({"workflow": {"name": "refine"}})
     assert (outcome.written, outcome.reason, outcome.path) == (False, NO_ROOT, None)
     assert _no_cache_files()
 
 
-def test_update_sections_writes_nothing_without_a_workspace_root(bare: Path) -> None:
-    """Q6, for a write spanning both partitions."""
-    outcome = sc.update_sections(
-        str(bare), {"workspace": {"protocol": "bgp"}, "workflow": {"name": "refine"}}
+def test_a_multi_section_write_writes_nothing_without_a_workspace_root(
+    bare: Path,
+) -> None:
+    """The same, for a multi-section write."""
+    outcome = door(bare, SESSION).write(
+        {"mcp": {"status": "up"}, "lsp": {"status": "ready"}}
     )
     assert (outcome.written, outcome.reason, outcome.path) == (False, NO_ROOT, None)
     assert _no_cache_files()
 
 
-def test_clear_section_says_there_is_no_workspace_root(bare: Path) -> None:
+def test_a_clear_says_there_is_no_workspace_root(bare: Path) -> None:
     """A clear has nothing to key either."""
-    outcome = sc.clear_section(str(bare), "workflow")
+    outcome = door(bare).clear("workflow")
     assert (outcome.written, outcome.reason, outcome.path) == (False, NO_ROOT, None)
 
 
-def test_update_current_test_writes_nothing_without_a_workspace_root(
+def test_a_current_test_write_writes_nothing_without_a_workspace_root(
     bare: Path,
 ) -> None:
     """Q6, for the per-session current-test file."""
-    outcome = sc.update_current_test(
-        str(bare), SESSION, {"test_file": {"basename": "a.ivy"}}
-    )
+    outcome = door(bare, SESSION).write({"test_file": {"basename": "a.ivy"}})
     assert (outcome.written, outcome.reason, outcome.path) == (False, NO_ROOT, None)
     assert _no_cache_files()
 
@@ -223,31 +223,28 @@ def test_the_path_override_does_not_license_a_write(
     """The override redirects the file; whether there is anything to key is the rule's."""
     override = tmp_path / "pinned.json"
     monkeypatch.setenv("PANTHER_IVY_STATUSLINE_CACHE_PATH", str(override))
-    outcome = sc.update_section(str(bare), "workflow", {"name": "refine"})
+    outcome = door(bare).write({"workflow": {"name": "refine"}})
     assert outcome.reason == NO_ROOT
     assert not override.exists()
 
 
-def test_readers_and_clears_degrade_without_a_workspace_root(
-    bare: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``NoWorkspaceRoot`` never escapes a reader or a clear."""
-    assert sc.read_current_test(str(bare), SESSION) is None
-    sc.clear_current_test(str(bare), SESSION)
-    monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(bare))
-    assert sc.read_current_test_from_hook(SESSION, None) is None
+def test_no_verb_raises_without_a_workspace_root(bare: Path) -> None:
+    """A read gives nothing, and each clear says why nothing went."""
+    statusline = door(bare, SESSION)
+    for section in ("workflow", "test_file", "mcp"):
+        assert statusline.read(section) is None
+        assert statusline.clear(section).reason == NO_ROOT
+    assert statusline.start_launch().reason == NO_ROOT
 
 
-def test_the_hook_wrappers_name_the_same_reason(
+def test_a_root_the_override_names_gives_the_same_reason(
     bare: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A root that resolved but holds no ``protocol-testing/`` above it."""
     monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(bare))
-    assert sc.update_from_hook("workflow", {"name": "refine"}).reason == NO_ROOT
-    assert sc.update_sections_from_hook({"mcp": {"status": "up"}}).reason == NO_ROOT
-    current_test = sc.update_current_test_from_hook(
-        SESSION, {"test_file": {"basename": "a.ivy"}}, None
-    )
+    assert sc.Statusline("").write({"workflow": {"name": "refine"}}).reason == NO_ROOT
+    assert sc.Statusline(SESSION).write({"mcp": {"status": "up"}}).reason == NO_ROOT
+    current_test = sc.Statusline(SESSION).write({"test_file": {"basename": "a.ivy"}})
     assert current_test.reason == NO_ROOT
 
 
@@ -257,10 +254,8 @@ def test_a_resolver_that_finds_nothing_names_the_same_reason(
     """P1: one reason whether the resolver found nothing or a root with nothing above."""
     monkeypatch.delenv("IVY_WORKSPACE_ROOT", raising=False)
     monkeypatch.chdir(bare)
-    assert sc.update_from_hook("workflow", {"name": "refine"}).reason == NO_ROOT
-    current_test = sc.update_current_test_from_hook(
-        SESSION, {"test_file": {"basename": "a.ivy"}}, None
-    )
+    assert sc.Statusline("").write({"workflow": {"name": "refine"}}).reason == NO_ROOT
+    current_test = sc.Statusline(SESSION).write({"test_file": {"basename": "a.ivy"}})
     assert current_test.reason == NO_ROOT
 
 
@@ -274,51 +269,48 @@ def _file(path: Path) -> dict:
 
 def test_a_section_write_stamps_its_workspace_root(ivy: Path, bgp: Path) -> None:
     """09 Q3: a top-level ``root``, the real path hashed, on every write."""
-    outcome = sc.update_section(str(bgp), "workflow", {"name": "refine"}, active_group="bgp")
+    outcome = door(bgp, group="bgp").write({"workflow": {"name": "refine"}})
     assert _file(outcome.path)["root"] == str(ivy)
 
 
-def test_a_write_spanning_both_partitions_stamps_both_files(ivy: Path) -> None:
-    """Each partition file carries the stamp, so either one is evidence."""
-    sc.update_sections(
-        str(ivy), {"workspace": {"protocol": "bgp"}, "workflow": {"name": "refine"}}, active_group="bgp"
-    )
-    assert _file(sc.cache_path_for(str(ivy), "default"))["root"] == str(ivy)
-    assert _file(sc.cache_path_for(str(ivy), "bgp"))["root"] == str(ivy)
+def test_each_groups_file_carries_the_stamp(ivy: Path) -> None:
+    """Every partition file is stamped, so any one is evidence."""
+    for group in ("bgp", "quic", None):
+        assert _file(_filed_at(ivy, group))["root"] == str(ivy)
 
 
 def test_a_clear_stamps_the_file_it_writes_back(ivy: Path) -> None:
     """A clear rewrites the file, so it stamps it too, even one written before 18."""
-    path = sc.cache_path_for(str(ivy), "bgp")
+    path = group_file(ivy, "bgp")
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"version": 1, "workflow": {"name": "refine"}}))
-    assert sc.clear_section(str(ivy), "workflow", active_group="bgp").written
+    assert door(ivy, group="bgp").clear("workflow").written
     assert _file(path) == {"version": 1, "root": str(ivy)}
 
 
 def test_a_per_session_write_stamps_no_root(ivy: Path) -> None:
     """A session's files are in its Session folder, which already lies under one root."""
-    outcome = sc.update_current_test(
-        str(ivy), SESSION, {"test_file": {"basename": "a.ivy"}}, active_group="bgp"
-    )
+    outcome = door(ivy, SESSION, "bgp").write({"test_file": {"basename": "a.ivy"}})
     assert "root" not in _file(outcome.path)
-    outcome = sc.update_session_section(str(ivy), SESSION, "mcp", {"status": "up"})
+    outcome = door(ivy, SESSION).write({"mcp": {"status": "up"}})
     assert "root" not in _file(outcome.path)
 
 
 def test_the_stamp_is_not_a_section(ivy: Path) -> None:
     """08's replace rule and the sections a hook reads never see ``root``."""
-    sc.update_section(str(ivy), "workflow", {"name": "refine"}, active_group="bgp")
-    body = _file(sc.cache_path_for(str(ivy), "bgp"))
+    door(ivy, group="bgp").write({"workflow": {"name": "refine"}})
+    body = _file(group_file(ivy, "bgp"))
     assert body["workflow"] == {"name": "refine"}
     assert sorted(body) == ["root", "version", "workflow"]
 
 
 def test_a_rebuild_does_not_count_the_stamp_as_a_lost_section(ivy: Path) -> None:
     """``N section(s) lost`` counts sections, not the file's own keys."""
-    path = sc.cache_path_for(str(ivy), "default")
+    path = group_file(ivy)
     path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"version": 0, "root": str(ivy), "workspace": {"protocol": "bgp"}}))
-    outcome = sc.update_section(str(ivy), "workspace", {"protocol": "quic"})
+    path.write_text(
+        json.dumps({"version": 0, "root": str(ivy), "workflow": {"name": "refine"}})
+    )
+    outcome = door(ivy).write({"workflow": {"name": "review"}})
     assert outcome.rebuilt
     assert outcome.sections_lost == 1

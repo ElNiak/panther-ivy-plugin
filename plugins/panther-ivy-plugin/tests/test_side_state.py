@@ -51,15 +51,15 @@ PAYLOAD = {"session_id": "sess-A"}
 def _io():
     """The live ``lib.hook_utils.io``, resolved on every call.
 
-    Fourteen files in this suite reload or purge ``lib.hook_utils`` (and
-    ``lib.hook_utils.io`` with it) in a fixture teardown, and xdist puts an
-    arbitrary set of them in this worker ahead of this file. ``_store._warn``
-    imports ``push_warning`` lazily, so it always pushes into whatever module
-    object ``sys.modules`` holds *now*; a module-level
+    Other test files, ``test_hook_utils.py`` among them, drop ``lib.hook_utils``
+    (and ``lib.hook_utils.io`` with it) in a fixture teardown for good, and xdist
+    can put them in this worker ahead of this file. ``_store._warn`` imports
+    ``push_warning`` lazily, so it always pushes into whatever module object
+    ``sys.modules`` holds *now*; a module-level
     ``from lib.hook_utils.io import drain_warnings`` here would keep draining
-    the object that was current at collection, which after such a reload is a
-    buffer nobody writes to. Every warning assertion in this file then read
-    ``[]``. Resolve it per call and both sides meet on the same object.
+    the object that was current at collection, which after such a drop is a
+    buffer ``_store`` does not write to. Every warning assertion in this file
+    then read ``[]``. Resolve it per call and both sides meet on the same object.
 
     Same reasoning for ``_last_stdin``: ``side_state_from_stdin`` reads it off
     the module it resolves at call time, so a test must patch that one.
@@ -72,13 +72,12 @@ def _drain():
     return _io().drain_warnings()
 
 
-# `lib.side_state` and `lib.side_state._store` are purged by NO test file in
-# this suite (audited 2026-09-16: the purge prefixes are lib.hook_utils*,
-# lib.workflow_state*, lib.gate_tally, lib.statusline_cache, lib.return_shape
-# and lib.style_utils), so the module-level `_store` binding below is stable
-# and `_WARNED`/`_maybe_rotate`/`_replace_atomic` need no call-time lookup.
-# If a future test file starts purging lib.side_state, `_store` must become a
-# resolver like `_io` above.
+# No test file leaves a second copy of `lib.side_state` or `lib.side_state._store`
+# behind: `test_tree_check.py` drops all of `lib` and puts it back, and the other
+# files drop other modules. So the module-level `_store` binding above is stable and
+# `_WARNED`/`_maybe_rotate`/`_replace_atomic` need no call-time lookup. If a test
+# file starts dropping lib.side_state for good, `_store` must become a resolver like
+# `_io` above.
 
 
 @pytest.fixture(autouse=True)
@@ -278,7 +277,7 @@ class TestWhereATransientIsKept:
 
         assert side_state(PAYLOAD).touch(SESSION_ACTIVITY).applied
 
-        folder = tmp_path / "tmp" / "ivy-observability" / "sessions" / "sess-A"
+        folder = tmp_path / "tmp" / f"ivy-observability-{os.getuid()}" / "sessions" / "sess-A"
         assert (folder / "session-activity").exists()
         assert not (tmp_path / "tmp" / "claude-ivy").exists()
 
@@ -297,7 +296,7 @@ class TestWhereATransientIsKept:
         assert len(lines) == 1 and "working directory" in lines[0], lines
 
         assert st.append_record(INJECTIONS, {"a": 1}) is True
-        assert (here / "ivy-observability" / "sessions" / "sess-A" / "injections.jsonl").is_file()
+        assert (here / f"ivy-observability-{os.getuid()}" / "sessions" / "sess-A" / "injections.jsonl").is_file()
 
     @pytest.mark.parametrize("branch", ["override", "workspace root"])
     def test_the_corner_is_the_temp_fallback_alone(self, tmp_path, monkeypatch, branch):
@@ -366,7 +365,7 @@ class TestSessionFolder:
 
         folder = side_state(PAYLOAD).session_folder()
 
-        assert folder == here / "ivy-observability" / "sessions" / "sess-A"
+        assert folder == here / f"ivy-observability-{os.getuid()}" / "sessions" / "sess-A"
 
 
 class TestChange:
@@ -421,6 +420,33 @@ class TestChange:
 
         monkeypatch.setattr(_store, "_replace_atomic", no_space)
         assert st.update(HOOK_DEDUP, lambda d: {"a": 2}) == (False, {"a": 1}, {"a": 1})
+
+    def test_an_interrupted_write_leaves_no_file(self, tmp_path, monkeypatch):
+        """A ``KeyboardInterrupt`` is no ``Exception``, and the file is there by then."""
+        st = side_state(PAYLOAD)
+        assert st.update(HOOK_DEDUP, lambda d: {"a": 1}).applied
+        folder = _store.transient_folder(st.session_key)
+        before = sorted(folder.iterdir())
+
+        def interrupted(fd):
+            assert len(list(folder.iterdir())) == len(before) + 1
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(os, "fsync", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            st.update(HOOK_DEDUP, lambda d: {"a": 2})
+        assert sorted(folder.iterdir()) == before
+        assert st.read(HOOK_DEDUP) == {"a": 1}
+
+    def test_a_value_is_written_for_its_owner_alone(self, tmp_path):
+        st = side_state(PAYLOAD)
+        umask = os.umask(0)
+        try:
+            assert st.update(HOOK_DEDUP, lambda d: {"a": 1}).applied
+        finally:
+            os.umask(umask)
+        path = _store.transient_folder(st.session_key) / HOOK_DEDUP.name
+        assert path.stat().st_mode & 0o777 == 0o600
 
     def test_reentrancy_inside_fn_is_declined(self, tmp_path):
         st = side_state(PAYLOAD)
@@ -499,6 +525,30 @@ class TestKinds:
         (_root(tmp_path) / "hook-dedup.json").write_text("{not json")
         assert st.read(HOOK_DEDUP) is None
         assert any("corrupt" in w for w in _drain())
+
+    @pytest.mark.parametrize(
+        ("slot", "key", "name"),
+        [
+            (INDEXING_DENY, None, "indexing-deny-count"),
+            (HOOK_DEDUP, None, "hook-dedup.json"),
+            (SESSION_SUMMARY, None, "session-summary.md"),
+            (DISPATCH_REGISTRY, "rf", "agent-dispatch/rf"),
+            (GATE_TALLY, "g1", "gate-tally/g1.json"),
+        ],
+        ids=["counter", "document", "text", "keyed-set", "tally"],
+    )
+    def test_bytes_that_are_no_text_read_as_absent_in_every_kind(
+        self, tmp_path, slot, key, name
+    ):
+        """The read says so and never raises, so a damaged file crashes no hook."""
+        path = _root(tmp_path) / name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"\xff\xfe\x00")
+        st = side_state(PAYLOAD)
+        assert st.read(slot, key=key) is None
+        assert any(f"{path} is corrupt" in warning for warning in _drain())
+        if key is not None:
+            assert st.read(slot) == {}
 
     def test_keyed_set(self, tmp_path):
         st = side_state(PAYLOAD)
@@ -788,9 +838,14 @@ class TestActivitySignalsSlot:
         assert log.with_name("signals.log.1").stat().st_size == bound
         assert [json.loads(line) for line in log.read_text().splitlines()] == [{"signal": "after"}]
 
-    def test_the_catalogue_declares_thirteen_transients_and_five_records(self):
+    def test_the_catalogue_declares_nineteen_transients_and_five_records(self):
+        # Fifteen since Workflow Navigation Landing 34 added ORCHESTRATOR_ENTERED and
+        # SCOPE_COMMAND_TURN, two transient flags; sixteen since 36 added PLUGIN_COMMAND_TURN;
+        # seventeen since 39 added CLASSIFICATION_OWED; eighteen with
+        # CLOSED_ROUNDS, the fan-outs a resumed critic can still answer; nineteen with
+        # REPORT_ASKED, the specialists asked once for their report's JSON object.
         kinds = [slot.durability for slot in ALL_SLOTS]
-        assert kinds.count("transient") == 13
+        assert kinds.count("transient") == 19
         assert kinds.count("record") == 5
 
     def test_the_issued_question_calls_are_a_keyed_transient(self):

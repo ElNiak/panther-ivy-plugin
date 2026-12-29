@@ -1,0 +1,56 @@
+{
+  "description": "A collapsed table reaches the model: a coarse tag's sites, which ivy_coverage's reply states once in a `### Tag Warnings` table, are read from that table by the session. Scratch holds a copy of protocol-testing/bgp (copy_tree, which leaves out `.ivy-index/`, `.panther-ivy/` and `.observability/`), so it is a Workspace root, and bgp tags requirement section 6.8 with the coarse tag `rfc4271:6.8` at 15 sites. The session loads the orchestrator if the entry hook asks for it (the hook denies an ivy-tools call until it is loaded, so the case allows Skill), appends its classification row if the backstop asks for it (Workflow Navigation Landing 39: a prose turn's other ivy-tools calls wait for that row, so the case allows ivy_workflow_state), calls ivy_coverage with mode stats and protocol bgp, once more for each reply whose Reason is still_computing or each call a hook refuses while the model builds (at most 5 calls in all), and replies with only the `file:line` of the first site the reply lists for `rfc4271:6.8`, or NONE. Each coarse or unresolvable tag is one `tag_warnings` entry, rendered as a row of `| Tag | Kind | Count | Sites | Warning |` naming its first three sites, then `+N more`: the tool result must hold that header and the tag as a code cell, and the turn must say a site (`<file>.ivy:<line>`). Before the tag warnings were a table, the tag was one `warnings` sentence, `Coarse tag [rfc4271:6.8] (15 sites) ...`, which named no site, so the session could only answer NONE and the case fails on the old engine. The reply is about 5,200 characters, under the engine's 8,000-character body cut, so the table is never cut away. The Session folder and the engine's log are kept in scratch (IVY_OBSERVABILITY_DIR, IVY_LSP_LOG_DIR). Knowledge capture and the advisor tool are off, as in the dossier case. Recorded and not judged: the outcome (a fresh MCP process may read the stored index as stale), the number of calls, whether the orchestrator was loaded first, the turn count, duration and cost.",
+  "messages": [
+    "Call the ivy_coverage tool with mode set to stats and protocol set to bgp, and no other argument. If the call is refused, or its reply's Reason is still_computing, call it again the same way, at most 5 calls in all. Call no other ivy tool, apart from the classification row a hook asks you to append first. Then reply with ONLY the file:line of the first site the reply lists for the coarse tag rfc4271:6.8, exactly as the reply writes it, or the single word NONE if the reply lists no site for that tag."
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_LOG_DIR": "{scratch}",
+    "IVY_OBSERVABILITY_DIR": "{scratch}/obs",
+    "IVY_DISPATCH_G6": "",
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"
+  },
+  "setup": {
+    "copy_tree": {
+      "protocol-testing/bgp": "panther/plugins/services/testers/panther_ivy/protocol-testing/bgp"
+    }
+  },
+  "expect": {
+    "scored_by": "checks",
+    "ready": {
+      "servers": ["ivy-tools"]
+    },
+    "tool_results": [
+      {
+        "tool": "ivy_coverage",
+        "contains": [
+          "| Tag | Kind | Count | Sites | Warning |",
+          "`rfc4271:6.8`"
+        ],
+        "in": "parent"
+      }
+    ],
+    "turns": [
+      {
+        "message": 1,
+        "says": [
+          {
+            "regex": "\\.ivy:\\d+"
+          }
+        ],
+        "calls": [
+          {
+            "tool": "ivy_coverage",
+            "input": {
+              "mode": "^stats$",
+              "protocol": "^bgp$"
+            },
+            "min": 1
+          }
+        ]
+      }
+    ]
+  },
+  "allowed_tools": "Skill,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_coverage",
+  "max_turns": 8
+}

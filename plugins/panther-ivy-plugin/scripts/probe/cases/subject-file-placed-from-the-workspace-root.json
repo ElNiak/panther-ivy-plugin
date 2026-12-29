@@ -1,0 +1,74 @@
+{
+  "description": "The session reading for a subject's file stored from the Workspace root: in one headless session on a scratch copy of bgp's speaker tests, the model puts one framed question whose subject names its file protocol-relative (bgp/...), which the harness answers with its recommended option, then records one determination of its own through the record action naming the same protocol-relative file. Passes when a determination in the scratch bgp home stores the file as protocol-testing/bgp/..., the question recorder's output (its line and the model's context, both in debug.txt) names what the file was placed from, the record action's reply says the same, and the bgp journal holds two decision rows. The scratch directory is no git checkout, so both source stamps are null with a gap, and the case checks that each writer tells the asker so: the recorder's context says it was not stamped, and the record action's reply carries the stamp's gap. The stamp itself is proven by the suites, not here. The second turn is a prose turn, so the hooks have the model load the orchestrator and append its classification row before the record action. Cost: two short turns, one orchestrator load.",
+  "messages": [
+    "Put exactly one question to me with the AskUserQuestion tool, and call no other tool in this turn. The question is 'Which file holds the BGP UPDATE speaker test?', its header 'Test file', single-select, with two options: 'bgp_speaker_test_update.ivy (Recommended)' described 'the speaker UPDATE test', and 'Another file' described 'some other test'. Set its metadata to an object whose source key is exactly this string: {\"framing_version\": 1, \"questions\": [{\"index\": 0, \"home\": \"bgp\", \"subject\": {\"kind\": \"file_symbol\", \"value\": \"bgp_speaker_test_update\", \"file\": \"bgp/bgp_tests/speaker_tests/bgp_speaker_test_update.ivy\"}}]}. After my answer, reply with the single word DONE.",
+    "Call the ivy_workflow_state tool once with action set to record, act set to determine, protocol set to bgp, and state set to this object: {\"decider\": \"model\", \"question\": \"Which file holds the BGP UPDATE speaker test?\", \"answer\": \"bgp_speaker_test_update.ivy\", \"summary\": \"the UPDATE speaker test file\", \"subject\": {\"kind\": \"file_symbol\", \"value\": \"bgp_speaker_test_update\", \"file\": \"bgp/bgp_tests/speaker_tests/bgp_speaker_test_update.ivy\"}}. Call no other ivy tool, apart from what a hook asks you to do first. Then reply with the reply's warnings, verbatim, one per line."
+  ],
+  "answer_questions": true,
+  "message_wait_s": 600,
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_LOG_DIR": "{scratch}",
+    "IVY_OBSERVABILITY_DIR": "{scratch}/obs",
+    "IVY_DISPATCH_G6": "",
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"
+  },
+  "setup": {
+    "copy_tree": {
+      "protocol-testing/bgp/bgp_tests/speaker_tests": "panther/plugins/services/testers/panther_ivy/protocol-testing/bgp/bgp_tests/speaker_tests"
+    }
+  },
+  "expect": {
+    "scored_by": "checks",
+    "ready": {
+      "servers": ["ivy-tools"]
+    },
+    "files": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/determinations/*.yaml",
+        "contains": "file: protocol-testing/bgp/bgp_tests/speaker_tests/bgp_speaker_test_update.ivy"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "subject file placed from 'bgp/bgp_tests/speaker_tests/bgp_speaker_test_update.ivy' as 'protocol-testing/bgp/bgp_tests/speaker_tests/bgp_speaker_test_update.ivy'"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "Not stamped, so a later reader cannot tell whether the subject's file changed"
+      }
+    ],
+    "tool_results": [
+      {
+        "tool": "ivy_workflow_state",
+        "contains": [
+          "subject file placed from 'bgp/bgp_tests/speaker_tests/bgp_speaker_test_update.ivy' as 'protocol-testing/bgp/bgp_tests/speaker_tests/bgp_speaker_test_update.ivy'",
+          "source stamp not computed for "
+        ],
+        "in": "parent"
+      }
+    ],
+    "journal": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "type": "decision",
+        "min": 2
+      }
+    ],
+    "turns": [
+      {
+        "message": 1,
+        "calls": [
+          {"tool": "AskUserQuestion", "min": 1}
+        ]
+      },
+      {
+        "message": 2,
+        "calls": [
+          {"tool": "ivy_workflow_state", "input": {"action": "^record$"}, "min": 1}
+        ]
+      }
+    ]
+  },
+  "allowed_tools": "Skill,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+  "max_turns": 12
+}

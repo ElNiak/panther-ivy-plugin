@@ -1,4 +1,4 @@
-"""Reading a Claude Code transcript from its end, and the questions the user dismissed in a turn.
+"""Reading a Claude Code transcript's end: dismissed questions and hand-backs.
 
 A transcript is one JSON row per line, newest last, and a parent session's runs to hundreds of
 megabytes, so every reader here reads the file's end and grows the read only as far as it needs.
@@ -15,13 +15,24 @@ a ``user`` row with plain text, follows; it is not a prompt the user typed.
 prompt, each tool result, the interrupt marker. Assistant rows carry none. The turn that just ended
 is the one whose ``promptId`` is the last on disk: when the next prompt's hook runs, that prompt's
 own row is not yet written, and its id, which the payload carries, is skipped anyway.
+
+**A hand-back.** A subagent can end its run by calling ``SubagentHandback``, whose
+``message`` is its report; its stop then carries no message of its own. When it stops on
+plain text instead, the runtime may send it back to make that call. It says so in a
+``user`` row it writes itself (``isMeta``), after the text and just before the stop's
+hooks start, so that row tells a stop that another one will follow. The agent's meta
+file does not tell: the same kinds of dispatch are sent back in one run and let through
+in another. That file, beside each subagent's transcript, does hold the name, the type and
+the description it was dispatched with (:func:`subagent_metas`).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -32,6 +43,14 @@ TURN_TAIL_CAP_BYTES = 4 * 1024 * 1024
 
 QUESTION_TOOL = "AskUserQuestion"
 USER_REJECTED = "user-rejected"
+
+#: The tool a subagent calls to end its run with a report, and how the runtime's own row
+#: begins when it sends a subagent back to call it.
+HAND_BACK_TOOL = "SubagentHandback"
+HAND_BACK_DEMAND = "[handback-send-enforce]"
+
+#: How often a file is read again while a row is waited for.
+_POLL_S = 0.1
 
 
 class Dismissal(NamedTuple):
@@ -90,7 +109,15 @@ def message(row: Mapping[str, Any]) -> Mapping[str, Any]:
     return found if isinstance(found, Mapping) else {}
 
 
-def _blocks(row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+def blocks(row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The content blocks of a row's message.
+
+    Args:
+        row: A transcript row.
+
+    Returns:
+        The blocks that are mappings, or none when the content is not a list.
+    """
     content = message(row).get("content")
     return [b for b in content if isinstance(b, Mapping)] if isinstance(content, list) else []
 
@@ -117,14 +144,14 @@ def _dismissals(rows: list[dict[str, Any]], turn: str, first: int) -> list[Dismi
         b.get("id"): b
         for r in rows
         if r.get("type") == "assistant"
-        for b in _blocks(r)
+        for b in blocks(r)
         if b.get("type") == "tool_use" and b.get("name") == QUESTION_TOOL
     }
     found: list[Dismissal] = []
     for r in rows[first:]:
         if r.get("type") != "user" or r.get("promptId") != turn or r.get("toolDenialKind") != USER_REJECTED:
             continue
-        for b in _blocks(r):
+        for b in blocks(r):
             call = calls.get(b.get("tool_use_id"))
             if b.get("type") != "tool_result" or b.get("is_error") is not True or call is None:
                 continue
@@ -170,3 +197,120 @@ def dismissed_questions(path: Path, skip_prompt_id: str | None = None) -> list[D
             nbytes = min(nbytes * 4, TURN_TAIL_CAP_BYTES)
             continue
         return [] if turn is None else _dismissals(rows, turn, first)
+
+
+def _written_after(row: Mapping[str, Any], after: datetime) -> bool:
+    # Imported here: this module is read by hooks that never load the journal's readers.
+    from lib.workflow_state.owed_gates import _parse
+
+    written = _parse(row.get("timestamp"))
+    return written is not None and written > after
+
+
+def last_hand_back(path: Path, after: datetime | None = None) -> str | None:
+    """The report of the last ``SubagentHandback`` call near a transcript's end.
+
+    One read of :data:`TURN_TAIL_START_BYTES` is enough: the call is among the last
+    rows of the subagent's run, and on disk before its stop fires.
+
+    Args:
+        path: The subagent's own transcript.
+        after: Take only a call written after this time, so that a resumed subagent's
+            earlier report is not read again; a row whose time cannot be read is not
+            taken. ``None`` takes the last call whenever it was written.
+
+    Returns:
+        The call's ``message``, ``""`` when it holds no string, or ``None`` when the
+        read holds no such call.
+
+    Raises:
+        OSError: When the transcript cannot be read.
+    """
+    rows, _ = read_tail(path, TURN_TAIL_START_BYTES)
+    for row in reversed(rows):
+        if row.get("type") != "assistant":
+            continue
+        if after is not None and not _written_after(row, after):
+            continue
+        for block in reversed(blocks(row)):
+            if block.get("type") == "tool_use" and block.get("name") == HAND_BACK_TOOL:
+                call_input = block.get("input")
+                if not isinstance(call_input, Mapping):
+                    return ""
+                text = call_input.get("message")
+                return text if isinstance(text, str) else ""
+    return None
+
+
+def subagent_metas(folder: Path) -> dict[str, dict[str, Any]]:
+    """What the runtime noted of each subagent a session dispatched.
+
+    Args:
+        folder: The session's ``subagents`` folder, where the transcripts of its
+            subagents lie, each beside the subagent's meta file.
+
+    Returns:
+        Each readable ``agent-<id>.meta.json``, by agent id: ``agentType``,
+        ``description`` and, for a named dispatch, ``name``. Empty when the folder
+        is not there.
+    """
+    metas = {}
+    for path in folder.glob("agent-*.meta.json"):
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(meta, dict):
+            metas[path.name[len("agent-") : -len(".meta.json")]] = meta
+    return metas
+
+
+def _is_demand(row: Mapping[str, Any]) -> bool:
+    content = message(row).get("content")
+    return (
+        row.get("type") == "user"
+        and row.get("isMeta") is True
+        and isinstance(content, str)
+        and content.startswith(HAND_BACK_DEMAND)
+    )
+
+
+def _demand_follows(rows: list[dict[str, Any]], text: str) -> bool:
+    demanded = False
+    for row in reversed(rows):
+        if row.get("type") == "assistant":
+            return demanded and any(
+                str(block.get("text")).strip() == text.strip() for block in blocks(row)
+            )
+        demanded = demanded or _is_demand(row)
+    return False
+
+
+def hand_back_demanded(path: Path, text: str, wait_s: float) -> bool:
+    """Whether the runtime sends a subagent back that has just stopped on ``text``.
+
+    Only a demand right after that text counts. An older one was answered, and the
+    stop at hand may be the subagent's last, even while its own rows are not on disk
+    yet. The runtime writes a row to disk about a tenth of a second after its time
+    stamp, so the file is read again until ``wait_s`` has passed.
+
+    Args:
+        path: The subagent's own transcript.
+        text: The stop's ``last_assistant_message``.
+        wait_s: How long to wait for the row to land.
+
+    Returns:
+        True when a demand to call ``SubagentHandback`` follows the text; False when
+        none landed in time or the transcript cannot be read.
+    """
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            rows, _ = read_tail(path, TURN_TAIL_START_BYTES)
+        except OSError:
+            return False
+        if _demand_follows(rows, text):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_POLL_S)

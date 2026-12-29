@@ -72,7 +72,10 @@ server, a fresh session for the Language Server).
 it. A snapshot goes once nothing has started from it for 14 days, never when it is the current
 commit's, and never while a marker names a live server; a pid that is gone, or one now running with
 another start time, is dead. When `ps` cannot answer, every snapshot that has a marker is kept.
-Pruning never fails a launch.
+Pruning never stops a server from starting. A file that cannot be removed is passed over in silence,
+and so is a hook library that cannot be loaded (a failed import, a syntax error, an unreadable
+file). Any other error of that library fails the export, and the server then runs the working tree
+and says so.
 
 **Not covered:**
 

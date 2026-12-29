@@ -1,7 +1,7 @@
 # Timing and Concurrency Reference
 
-Source of truth: `_TOOL_METADATA` and `_TOOL_TIMEOUTS` in
-`ivy_lsp/mcp/tools/__init__.py`. Concurrency defaults in
+Source of truth: `_TOOL_METADATA` in `ivy_lsp/mcp/tools/__init__.py` and
+`TOOL_TIMEOUTS` in `ivy_lsp/mcp/tool_budgets.py`. Concurrency defaults in
 `ivy_lsp/infra/config.py`.
 
 ---
@@ -14,19 +14,36 @@ step.
 
 | Tier | Typical Range | Tools |
 |------|--------------|-------|
-| **instant** | < 1 s | `ivy_status` (modes: capabilities/health), `ivy_workspace`, `ivy_workflow_state` |
-| **fast** | 1 – 30 s | `ivy_model_info`, `ivy_diagnostics`, `ivy_manifest`, `ivy_visualize` (views: dependencies/state_machine/layers/summary/requirements), `ivy_patterns` (modes: analyze/validate/compare/check/scaffold), `ivy_analysis(mode="scope")`, `ivy_propagation(mode="variants")`, `ivy_propagation(mode="serdes")`, `ivy_rfc` |
-| **slow** | 30 s – 2 min | `ivy_analysis(mode="includes")`, `ivy_coverage`, `ivy_extract_requirements`, `ivy_quality`, `ivy_diagnostics(mode="dashboard")`, `ivy_propagation(mode="impact")` |
-| **blocking** | 2 – 10 min | `ivy_verify`, `ivy_compile`, `ivy_index`, `ivy_iut_test` |
+| **instant** | < 1 s | `ivy_status` (modes: capabilities/health/progress; `mode="progress"` with a held host may spend up to its 10 s budget, less a 1 s reserve, on the host fetch), `ivy_workspace`, `ivy_workflow_state` |
+| **fast** | 1 – 30 s | `ivy_model_info`, `ivy_diagnostics`, `ivy_extract_requirements`, `ivy_manifest`, `ivy_visualize` (views: dependencies/state_machine/layers/requirements), `ivy_patterns` (modes: analyze/validate/compare/check/scaffold), `ivy_analysis(mode="scope")`, `ivy_propagation(mode="variants")`, `ivy_propagation(mode="serdes")`, `ivy_rfc`, `ivy_search`, `ivy_readback` |
+| **slow** | 30 s – 2 min | `ivy_analysis(mode="includes")`, `ivy_coverage`, `ivy_assumptions`, `ivy_quality`, `ivy_diagnostics(mode="full")`, `ivy_diagnostics(mode="dashboard")`, `ivy_visualize(mode="summary")`, `ivy_propagation(mode="impact")` |
+| **blocking** | 2 – 15 min | `ivy_verify`, `ivy_compile`, `ivy_index`, `ivy_iut_test` |
 
 **Notes**
 
-- `ivy_diagnostics` is fast only when the semantic model is warm; it falls
+- For a fast, slow or blocking tool the range is that of its long waits, and one
+  mode can have a tier of its own. Most calls are quicker, so a slow tier is no
+  reason to leave out a call you need.
+- An instant tool answers within a second in about 19 of 20 calls. Single calls
+  have taken several seconds, the longest 17 s.
+- Two modes are slow for a few long calls, read from the engine's own records of
+  5 to 27 October 2026. `ivy_diagnostics(mode="full")`: 10 calls, half of them
+  within 0.04 s, the longest 39 s. `ivy_visualize(mode="summary")`: 12 calls, half
+  of them within 0.09 s, the longest three 17 s, 46 s and one that its 60 s budget
+  ended.
+- `ivy_diagnostics` answers sooner when the semantic model is warm; it falls
   back to structural analysis immediately without the model.
 - `ivy_coverage` is slow on first call, fast on subsequent calls once
   `ivy_verify` has warmed the model. On a Language Server a fast coverage
   reply can still be INCOMPLETE while its scope's files are being analysed:
   read its `analysed`.
+- `ivy_assumptions` compiles the file, so on a large model it can take as long as
+  `ivy_compile`.
+- `ivy_index(action="status")` reads the stored index and builds nothing, so it is
+  fast; `ivy_index(action="stop")` waits at most about 10 s for the files that
+  were begun.
+- `ivy_extract_requirements` reads a text in under a second; given an
+  `rfc_source`, the fetch adds its own time.
 - `ivy_rfc` is fast when the RFC is cached locally; a cold fetch may add a few seconds.
 
 ---
@@ -57,13 +74,14 @@ forever.
 
 | Tool | Base Timeout (s) | Per-Tool Override Env Var |
 |------|-----------------|--------------------------|
-| `ivy_verify` | 600 | `IVY_LSP_TOOL_TIMEOUT_IVY_VERIFY` |
-| `ivy_compile` | 360 | `IVY_LSP_TOOL_TIMEOUT_IVY_COMPILE` |
+| `ivy_verify` | 900 | `IVY_LSP_TOOL_TIMEOUT_IVY_VERIFY` |
+| `ivy_compile` | `compile_timeout` + 60 (360 at the default 300) | `IVY_LSP_TOOL_TIMEOUT_IVY_COMPILE` |
 | `ivy_assumptions` | `compile_timeout` + 60 (360 at the default 300) | `IVY_LSP_TOOL_TIMEOUT_IVY_ASSUMPTIONS` |
 | `ivy_index` | 300 | `IVY_LSP_TOOL_TIMEOUT_IVY_INDEX` |
-| `ivy_iut_test` | 180 | `IVY_LSP_TOOL_TIMEOUT_IVY_IUT_TEST` |
+| `ivy_iut_test` | 360 | `IVY_LSP_TOOL_TIMEOUT_IVY_IUT_TEST` |
 | `ivy_diagnostics` | 120 | `IVY_LSP_TOOL_TIMEOUT_IVY_DIAGNOSTICS` |
 | `ivy_coverage` | 120 | `IVY_LSP_TOOL_TIMEOUT_IVY_COVERAGE` |
+| `ivy_search` | 120 | `IVY_LSP_TOOL_TIMEOUT_IVY_SEARCH` |
 | `ivy_propagation` | 60 | `IVY_LSP_TOOL_TIMEOUT_IVY_PROPAGATION` |
 | `ivy_model_info` | 60 | `IVY_LSP_TOOL_TIMEOUT_IVY_MODEL_INFO` |
 | `ivy_analysis` | 60 | `IVY_LSP_TOOL_TIMEOUT_IVY_ANALYSIS` |
@@ -73,24 +91,29 @@ forever.
 | `ivy_quality` | 60 | `IVY_LSP_TOOL_TIMEOUT_IVY_QUALITY` |
 | `ivy_extract_requirements` | 30 | `IVY_LSP_TOOL_TIMEOUT_IVY_EXTRACT_REQUIREMENTS` |
 | `ivy_rfc` | 30 | `IVY_LSP_TOOL_TIMEOUT_IVY_RFC` |
+| `ivy_readback` | 30 | `IVY_LSP_TOOL_TIMEOUT_IVY_READBACK` |
 | `ivy_status` | 10 | `IVY_LSP_TOOL_TIMEOUT_IVY_STATUS` |
 | `ivy_workspace` | 10 | `IVY_LSP_TOOL_TIMEOUT_IVY_WORKSPACE` |
 | `ivy_workflow_state` | 10 | `IVY_LSP_TOOL_TIMEOUT_IVY_WORKFLOW_STATE` |
 
-Tools not listed in `_TOOL_TIMEOUTS` fall back to the module default of 60 s.
+Tools not listed in `TOOL_TIMEOUTS` fall back to the module default of 60 s.
 
 ---
 
 ## Section 3: Concurrency Model
 
-### Global tool semaphore
+### Tool-call semaphore
 
-`_tool_semaphore` is a lazily-initialised `asyncio.Semaphore` created on the
-first tool call. Its limit is `max_concurrent_tools` (default **4**, env var
-`IVY_LSP_MAX_CONCURRENT_TOOLS`, minimum 1). The semaphore is module-level and
-shared across all tool handlers in the same MCP server process.
+Each event loop of a server process has one `asyncio.Semaphore` for its tool
+calls, made on the first call. Its limit is `max_concurrent_tools` (default
+**4**, env var `IVY_LSP_MAX_CONCURRENT_TOOLS`, minimum 1); after a change of the
+limit the next call makes a new one. All tool handlers that run in that loop
+share it, except `ivy_status` and `ivy_index(action="stop")`, which take no slot:
+a stop answers while every slot is busy. Ivy's command-line runs have a second
+semaphore with the same limit, so a call that holds a slot can always start its
+run once a run's slot is free.
 
-Every tool call wrapped by `@safe_tool` must acquire this semaphore before
+Every other tool call wrapped by `@safe_tool` must acquire this semaphore before
 executing. If the semaphore is not available within `timeout × 0.5` seconds,
 the call returns a queue-timeout error immediately.
 
@@ -153,9 +176,11 @@ handler and answers there:
   failure inside its cooldown or a permanent one. The not-ready answer has the
   model path's two reasons: INCOMPLETE `still_computing` while the graph is not
   built, queued or building, ERROR `model_not_ready` when its build failed or
-  no graph is held. `ivy_visualize`, `ivy_quality` and `ivy_coverage`'s gaps
-  read the graph this way too, and keep their own not-ready shapes; where
-  their not-ready shape has a `modelReady` field, it reads `false`.
+  no graph is held. `ivy_visualize` answers so in every mode, over its empty
+  lists. `ivy_quality`'s suggestions and `ivy_coverage`'s gaps read the graph
+  this way too, and keep their own not-ready shapes. An `ivy_visualize` call that
+  names a file also answers INCOMPLETE `still_computing` while a Language
+  Server's deep index runs, because the test scopes are built when it ends.
 - No build is cancelled: it runs on past the answer. The MCP server's start-up
   pre-warm is not bounded and still waits for its builds. On a Language
   Server's sidecar route the model and the graph are the Language Server's own,
@@ -171,9 +196,9 @@ See each tool's entry in tool-catalog.md and error-reference.md §1.
 ### Local-only tools
 
 Tools with `local_only: True` skip sidecar delegation and execute in the MCP
-server process directly: `ivy_status` (modes: capabilities/health),
-`ivy_workspace`, `ivy_workflow_state`, `ivy_rfc` and `ivy_assumptions`. The
-first four are instant or fast; `ivy_assumptions` compiles the file in a
+server process directly: `ivy_status` (modes: capabilities/health/progress),
+`ivy_workspace`, `ivy_workflow_state`, `ivy_rfc`, `ivy_readback` and
+`ivy_assumptions`. The first five are instant or fast; `ivy_assumptions` compiles the file in a
 subprocess, so it takes as long as a compile, unless the compile cache
 answers it (the file and everything it includes unchanged since an earlier
 compile, within `compile_cache_ttl`), in which case it returns at once.
@@ -181,8 +206,10 @@ compile, within `compile_cache_ttl`), in which case it returns at once.
 ### User-supplied timeout extension
 
 If a caller passes an explicit `timeout` parameter, `safe_tool` uses
-`max(base_timeout, user_timeout + 30)` as the effective deadline. This allows
-callers to extend blocking operations without bypassing the per-tool base.
+`max(base_timeout, user_timeout + 30)` as the effective deadline. A `timeout`
+above the tool's budget, or one of 0 or less, is refused before the call runs
+(ERROR `invalid_argument`), so the deadline is at most 30 s past the budget. To
+go higher, raise the budget (Override resolution order, above).
 
 ---
 
@@ -193,9 +220,23 @@ callers to extend blocking operations without bypassing the per-tool base.
    `ivy_verify` for end-of-iteration or when a full counterexample is needed.
 
 2. **Never put blocking tools in retry loops.** `ivy_verify`, `ivy_compile`,
-   `ivy_index`, and `ivy_iut_test` each hold a concurrency slot for 2–10
+   `ivy_index`, and `ivy_iut_test` each hold a concurrency slot for 2–15
    minutes. Retrying them in a tight loop starves all other tools and triggers
    queue-timeout errors on subsequent calls.
+
+   An `ivy_index` build outlives its call. When the budget is nearly used up, the
+   call answers INCOMPLETE `still_computing` and the build goes on without a
+   slot, as the job `index:<protocol>` or `index:all`. Do not build again: look at
+   `ivy_status(mode="progress")`, and end the build with
+   `ivy_index(protocol="<protocol>", action="stop")` when it is not wanted. A
+   second call for a protocol that is being built joins that build. Only a stop,
+   the cancel of the call that started the build, or the end of its server ends
+   it; a finished protocol then keeps its new index, and any other the index it had.
+   At its end the MCP process first finishes an index it is writing. A Language Server
+   does not, and a signal ends either at once: a write that is cut keeps the index
+   from before, or leaves none, and the next build makes it again. A Language Server
+   can be shared: a stop without a protocol can end a build that another session
+   started there.
 
 3. **Model is warm after `ivy_verify`.** Once `ivy_verify` completes
    successfully, `ivy_coverage`, `ivy_visualize` (including mode="summary"),
@@ -206,13 +247,15 @@ callers to extend blocking operations without bypassing the per-tool base.
    coverage reply can still be INCOMPLETE while its scope's files are being
    analysed (read `analysed`).
 
-4. **Do not dispatch 4 blocking tools in parallel.** The global semaphore limit
+4. **Do not dispatch 4 blocking tools in parallel.** The semaphore's limit
    is 4. Dispatching 4 blocking tools simultaneously occupies every slot for
    minutes, making all instant and fast tools queue-timeout for the duration.
    Keep at most 1–2 blocking tools in flight at a time to leave capacity for
    diagnostic and workspace tools.
 
-5. **RFC tools are instant when cached.** `ivy_rfc` is `local_only` and skips the sidecar. When the RFC is
+5. **RFC tools are instant when cached.** `ivy_rfc` is `local_only`: the call itself runs in the MCP process; with
+   `analyze` and an active workspace its model half is one sub-call to the server a delegated
+   `ivy_coverage` call reaches. When the RFC is
    cached (TTL 3600 s, env `IVY_LSP_RFC_CACHE_TTL`), they return in under 1 s.
    A cold fetch adds a network round-trip. RFC offline mode (the plugin option
    `enable_rfc_offline`, or `IVY_LSP_RFC_OFFLINE=1`) fetches nothing: a cached RFC

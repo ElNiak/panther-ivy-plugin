@@ -72,6 +72,23 @@ def test_load_returns_empty_for_missing_but_raises_for_corrupt(tmp_path):
     assert "bad.yaml" in str(excinfo.value)
 
 
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        (b"- caf\xe9\n", "'utf-8' codec can't decode"),
+        (b"- ts: 2026-99-99\n", "month must be in 1..12"),
+    ],
+    ids=["not-utf-8", "no-such-date"],
+)
+def test_a_file_that_cannot_be_decoded_or_built_raises_as_a_corrupt_one_does(tmp_path, text, why):
+    bad = tmp_path / "bad.yaml"
+    bad.write_bytes(text)
+    with pytest.raises(JournalUnreadableError) as excinfo:
+        load_entries(bad)
+    assert "bad.yaml" in str(excinfo.value)
+    assert why in str(excinfo.value)
+
+
 # --- session_id, the sixth envelope key (journal map tickets 02 -> 14) ---
 
 
@@ -85,9 +102,9 @@ def test_session_id_is_in_the_envelope_and_defaults_to_null():
 
 def test_session_id_is_carried_verbatim_when_given():
     entry = build_entry(
-        "progress", {"detail": "x"}, "refine", "compile", session_id="1a163885-b717"
+        "progress", {"detail": "x"}, "refine", "compile", session_id="0123abcd-4567"
     )
-    assert entry["session_id"] == "1a163885-b717"
+    assert entry["session_id"] == "0123abcd-4567"
     assert set(entry) == ENTRY_KEYS
 
 
@@ -162,11 +179,8 @@ def test_without_the_c_parser_the_read_raises_its_own_error_naming_the_fix(
     message = str(excinfo.value)
     assert str(path) in message
     assert "C parser" in message
-    assert f"PyYAML {yaml.__version__} on {sys.executable}" in message
-    assert (
-        f"{sys.executable} -m pip install --force-reinstall --only-binary=:all: pyyaml"
-        in message
-    )
+    assert f"PyYAML {yaml.__version__} at {yaml.__file__} on {sys.executable}" in message
+    assert message.endswith("uv cache clean pyyaml")
     assert path.read_bytes() == before
 
 

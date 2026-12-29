@@ -30,10 +30,13 @@ or typed name it sees:
   * Emits a ``[ivy-skill] <name> ...`` system message so the user sees the
     skill ran (strict-literal scope): ``[ivy-skill] command <name> ...`` for
     one of the plugin's commands, ``... typed by the user`` for a typed name.
-    For a name of the plugin's it ends in the T1 clause naming the one piece
-    of state it writes: the per-session activity flag, in the side-state slot
-    ``SESSION_ACTIVITY``. It writes no statusline section: nothing in the
-    plugin reads an ``active_skill`` section.
+    For a name of the plugin's it ends in the T1 clause naming the state it
+    writes: the per-session activity flag, in the side-state slot
+    ``SESSION_ACTIVITY``; and for ``panther-ivy-plugin:ivy`` loaded or typed in
+    the main thread, the orchestrator's entry, in ``ORCHESTRATOR_ENTERED``
+    (Workflow Navigation Landing 34: the prompt line and the backstop read it).
+    It writes no statusline section: nothing in the plugin reads an
+    ``active_skill`` section.
   * For a plugin skill called through the ``Skill`` tool, auto-loads the skill's
     ``references/`` directory contents into ``additionalContext`` so the
     model receives them without an extra Read. The payload is capped at
@@ -49,6 +52,17 @@ or typed name it sees:
     contributors investigating reference rot can see which skill hit which
     cap and how many files were inlined vs listed.
     A command and a typed name get no reference load.
+  * For ``panther-ivy-plugin:ivy`` loaded in the main thread (Workflow
+    Navigation Landing 36, 35's R4 to R8), no references are inlined: the
+    load line ``LOADED_LINE`` (``lib/orchestrator_entry.py``) takes the
+    preload's place in ``additionalContext``, read before the body, telling
+    the model its next text is the typed twin when the request routes to a
+    specialist. It is not sent when the payload's ``permission_mode`` is
+    ``plan``, nor in a turn the user opened by typing another of the plugin's
+    commands (the slot ``PLUGIN_COMMAND_TURN``, recorded at UserPromptSubmit
+    by ``prompt/orchestrator-entry.py``), and the user's line says which. A
+    subagent's load of it keeps the preload: the six ops-skills' completion
+    gate rides it (``skills/README.md``).
   * Non-plugin skills get only the status line — no reference load. Another
     plugin's typed name gets an ``[ivy-noop]`` line.
 
@@ -76,6 +90,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.hook_utils import emit_hook_output, emit_noop, mark_session_activity, read_stdin, run_hook_main  # noqa: E402
 from lib.hook_utils.session import payload_session_id  # noqa: E402
+from lib.orchestrator_entry import LOADED_LINE, is_plugin_command  # noqa: E402
 
 _PLUGIN_PREFIX = "panther-ivy-plugin:"
 _EVENTS = ("PostToolUse", "UserPromptExpansion")
@@ -120,23 +135,6 @@ def _bare_name_is_ours(name: str) -> bool:
     return (root / "skills" / name).is_dir() or (
         root / "commands" / f"{name}.md"
     ).is_file()
-
-
-def _is_command(skill: str) -> bool:
-    """Whether a plugin name is one of the plugin's commands rather than a skill.
-
-    A command is a ``commands/<name>.md`` file with no ``skills/<name>/``
-    directory beside it; a name with both stays a skill. Without
-    ``CLAUDE_PLUGIN_ROOT`` nothing is a command.
-    """
-    plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "").strip()
-    if not plugin_root:
-        return False
-    root = Path(plugin_root)
-    short = _short_name(skill)
-    return (root / "commands" / f"{short}.md").is_file() and not (
-        root / "skills" / short
-    ).is_dir()
 
 
 def _references_dir(skill: str) -> Path | None:
@@ -295,6 +293,99 @@ def _activity_clause(data: dict, signal: str) -> str:
     return activity_clause
 
 
+_ORCHESTRATOR = _PLUGIN_PREFIX + "ivy"
+
+
+def _entry_clause(data: dict, skill: str) -> str:
+    """Record the orchestrator's entry when the main thread loads it, and say so, as a line's clause.
+
+    The marker is the side-state slot ``ORCHESTRATOR_ENTERED`` (Workflow Navigation Landing 34):
+    the prompt line and the backstop read it, and the primer clears it at SessionStart
+    ``compact``. Only ``panther-ivy-plugin:ivy`` loaded in the main thread sets it: a subagent's
+    load puts the body in that subagent's context, not the session's.
+
+    Args:
+        data: The hook input; its session is the marker's.
+        skill: The prefixed name loaded or typed.
+
+    Returns:
+        The clause for the ``[ivy-skill]`` line, or "" for any other name.
+    """
+    if skill != _ORCHESTRATOR:
+        return ""
+    if "agent_id" in data:
+        return "; orchestrator entry not recorded (a subagent's load)"
+    if payload_session_id(data) is None:
+        return "; orchestrator entry not recorded (the hook input names no session)"
+    from lib.side_state import ORCHESTRATOR_ENTERED, side_state
+
+    entry_clause = (
+        "; recorded 1 orchestrator entry to side-state slot ORCHESTRATOR_ENTERED"
+        if side_state(data).touch(ORCHESTRATOR_ENTERED).applied
+        else "; orchestrator entry not recorded (side-state write failed)"
+    )
+    return entry_clause
+
+
+def _withheld_because(data: dict) -> str | None:
+    """Why the load line is not sent on this main-thread load, or None when it is.
+
+    Args:
+        data: The PostToolUse:``Skill`` hook input.
+
+    Returns:
+        ``"plan mode"`` when the payload's ``permission_mode`` is ``plan`` (the body's step 2:
+        in plan mode no twin is written); ``"a typed plugin command's turn"`` when this turn's
+        prompt was a typed plugin command (35's R8: a typed turn is never echoed); else None.
+        A payload naming no session cannot be judged against the slot, so it is not withheld.
+    """
+    if data.get("permission_mode") == "plan":
+        return "plan mode"
+    if payload_session_id(data) is None:
+        return None
+    from lib.side_state import PLUGIN_COMMAND_TURN, side_state
+
+    if side_state(data).read(PLUGIN_COMMAND_TURN):
+        return "a typed plugin command's turn"
+    return None
+
+
+def _main_thread_orchestrator_load(
+    data: dict, activity_clause: str, entry_clause: str
+) -> None:
+    """The main thread loaded the orchestrator: the load line in place of the preload.
+
+    Workflow Navigation Landing 36 (35's R4 to R8). No ``references/*.md`` is inlined; the
+    ruled line goes to the model unless :func:`_withheld_because` names a reason, and the
+    user's line says which.
+
+    Args:
+        data: The PostToolUse:``Skill`` hook input.
+        activity_clause: The session-activity clause for the line.
+        entry_clause: The orchestrator-entry clause for the line.
+    """
+    head = f"[ivy-skill] {_short_name(_ORCHESTRATOR)} loaded in the main thread (no references preloaded; "
+    withheld = _withheld_because(data)
+    if withheld is not None:
+        emit_hook_output(
+            "PostToolUse",
+            system_message=(
+                f"{head}entry line not sent: {withheld}){activity_clause}{entry_clause}"
+            ),
+        )
+        return
+    judged = (
+        ""
+        if payload_session_id(data) is not None
+        else "; typed-command turn not judged (the hook input names no session)"
+    )
+    emit_hook_output(
+        "PostToolUse",
+        system_message=f"{head}entry line sent{judged}){activity_clause}{entry_clause}",
+        additional_context=LOADED_LINE,
+    )
+
+
 def _typed(data: dict) -> None:
     """A name the user typed: the line and the flag for one of the plugin's own.
 
@@ -310,12 +401,13 @@ def _typed(data: dict) -> None:
         )
         return
     activity_clause = _activity_clause(data, f"skill:{name}")
-    kind = "command " if _is_command(name) else ""
+    entry_clause = _entry_clause(data, name)
+    kind = "command " if is_plugin_command(_short_name(name)) else ""
     emit_hook_output(
         "UserPromptExpansion",
         system_message=(
             f"[ivy-skill] {kind}{_short_name(name)} typed by the user"
-            f"{activity_clause}"
+            f"{activity_clause}{entry_clause}"
         ),
     )
 
@@ -356,6 +448,7 @@ def main() -> None:
         return
 
     activity_clause = _activity_clause(data, f"skill:{skill}")
+    entry_clause = _entry_clause(data, skill)
 
     # This hook no longer writes the journal. It used to append
     # `progress{kind: "skill_invoked"}` for every ops-skill invoked inside an
@@ -372,15 +465,20 @@ def main() -> None:
     # hook-review ticket 29: an empty string spliced into a message three times
     # reads like a suffix that can be non-empty, and none of them could be.
 
-    if _is_command(skill):
+    if is_plugin_command(_short_name(skill)):
         # A command has no references/ of its own, so its line says nothing
         # of them.
         emit_hook_output(
             "PostToolUse",
             system_message=(
                 f"[ivy-skill] command {_short_name(skill)} loaded{activity_clause}"
+                f"{entry_clause}"
             ),
         )
+        return
+
+    if skill == _ORCHESTRATOR and "agent_id" not in data:
+        _main_thread_orchestrator_load(data, activity_clause, entry_clause)
         return
 
     refs_dir = _references_dir(skill)
@@ -389,7 +487,7 @@ def main() -> None:
             "PostToolUse",
             system_message=(
                 f"[ivy-skill] {_short_name(skill)} loaded (no references/)"
-                f"{activity_clause}"
+                f"{activity_clause}{entry_clause}"
             ),
         )
         return
@@ -400,7 +498,7 @@ def main() -> None:
             "PostToolUse",
             system_message=(
                 f"[ivy-skill] {_short_name(skill)} loaded (empty references/)"
-                f"{activity_clause}"
+                f"{activity_clause}{entry_clause}"
             ),
         )
         return
@@ -414,7 +512,7 @@ def main() -> None:
         system_message=(
             f"[ivy-skill] {_short_name(skill)} loaded "
             f"({files_loaded} ref{'s' if files_loaded != 1 else ''}, "
-            f"{len(payload)}B{overflow_tag}){activity_clause}"
+            f"{len(payload)}B{overflow_tag}){activity_clause}{entry_clause}"
         ),
         additional_context=payload,
     )

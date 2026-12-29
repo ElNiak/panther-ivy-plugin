@@ -16,19 +16,20 @@ from pathlib import Path
 
 import pytest
 
+from tests._statusline_files import door, session_file
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = PLUGIN_ROOT / "hooks" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import lib.statusline_cache as sc  # noqa: E402
 import lib.ticket_claim as tc  # noqa: E402
 
 CLAIM = SCRIPTS / "statusline" / "claim.py"
 SID = "0f3c1d2e-4b5a-4c6d-8e7f-901234567890"
 PEER = "11111111-2222-3333-4444-555555555555"
-MINE = f"ElNiak (session some-name [9af495], full id `{SID}`)"
+MINE = f"ElNiak (session some-name [0a1b2c], full id `{SID}`)"
 
 _NO_SESSION = "[ivy-noop] the hook input names no session — claim not refreshed"
 _NO_WORKSPACE = "[ivy-noop] no panther_ivy workspace detected; claim not refreshed"
@@ -67,7 +68,7 @@ def _ticket(root: Path, where: str, name: str, *, status: str = "open", claimed:
     return path
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, capsys, payload: dict) -> dict:
+def _run_in_process(monkeypatch: pytest.MonkeyPatch, capsys, payload: dict) -> dict:
     """Run the real hook in-process and return its envelope."""
     spec = importlib.util.spec_from_file_location("statusline_claim_hook", CLAIM)
     assert spec and spec.loader
@@ -118,7 +119,7 @@ def _edit(
 
 
 def _claim(ws: Path, sid: str = SID) -> dict | None:
-    path = sc.session_path_for(str(ws), sid)
+    path = session_file(ws, sid)
     if not path.exists():
         return None
     return json.loads(path.read_text()).get("claim")
@@ -137,9 +138,9 @@ def test_a_session_start_records_the_tickets_the_session_holds(
 ):
     """Every source: a resumed session shows the ticket it still holds."""
     _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=MINE)
-    path = sc.session_path_for(str(ws), SID)
+    path = session_file(ws, SID)
 
-    out = _run(monkeypatch, capsys, _start(tracker / "panther", source=source))
+    out = _run_in_process(monkeypatch, capsys, _start(tracker / "panther", source=source))
 
     assert out["systemMessage"] == f"[ivy-statusline] claim: a-map/01 (was: <none>) recorded to {path}"
     assert _claim(ws) == {"tickets": [_entry("a-map", "01")]}
@@ -149,20 +150,20 @@ def test_a_session_start_records_the_tickets_the_session_holds(
 def test_a_session_that_holds_nothing_is_an_idle_run(ws, tracker, on, monkeypatch, capsys):
     _ticket(tracker, "a-map", "01-x.md")
 
-    out = _run(monkeypatch, capsys, _start(tracker))
+    out = _run_in_process(monkeypatch, capsys, _start(tracker))
 
     assert out["systemMessage"] == "[ivy-noop] claim unchanged (<none>)"
-    assert not sc.session_path_for(str(ws), SID).exists()
+    assert not session_file(ws, SID).exists()
 
 
 def test_with_the_option_off_a_session_start_scans_nothing(ws, tracker, monkeypatch, capsys):
     _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=MINE)
     monkeypatch.setattr(tc, "held_tickets", lambda *a, **k: pytest.fail("scanned while off"))
 
-    out = _run(monkeypatch, capsys, _start(tracker))
+    out = _run_in_process(monkeypatch, capsys, _start(tracker))
 
     assert out["systemMessage"] == _OFF
-    assert not sc.session_path_for(str(ws), SID).exists()
+    assert not session_file(ws, SID).exists()
 
 
 @pytest.mark.parametrize("sid", [None, "unknown", ""], ids=["absent", "unknown", "empty"])
@@ -173,10 +174,10 @@ def test_a_session_start_naming_no_session_reads_and_writes_nothing(
     monkeypatch.setenv("IVY_SESSION_ID", SID)
     _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=MINE)
 
-    out = _run(monkeypatch, capsys, _start(tracker, sid))
+    out = _run_in_process(monkeypatch, capsys, _start(tracker, sid))
 
     assert out["systemMessage"] == _NO_SESSION
-    assert not sc.session_path_for(str(ws), SID).exists()
+    assert not session_file(ws, SID).exists()
 
 
 def test_with_no_workspace_root_nothing_is_recorded(tmp_path, tracker, on, monkeypatch, capsys):
@@ -186,7 +187,7 @@ def test_with_no_workspace_root_nothing_is_recorded(tmp_path, tracker, on, monke
     monkeypatch.chdir(bare)
     _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=MINE)
 
-    out = _run(monkeypatch, capsys, _start(tracker))
+    out = _run_in_process(monkeypatch, capsys, _start(tracker))
 
     assert out["systemMessage"] == _NO_WORKSPACE
     assert not list((tmp_path / "cache").rglob("session.json"))
@@ -199,15 +200,15 @@ def test_the_session_start_read_and_the_launch_clear_meet_in_either_order(
     _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=MINE)
     held = {"tickets": [_entry("a-map", "01")]}
 
-    assert sc.update_session_section(str(ws), SID, "lsp", {"status": "ready"}).written
-    _run(monkeypatch, capsys, _start(tracker, source="resume"))
-    assert sc.clear_previous_launch_sections(str(ws), SID).written
+    assert door(ws, SID).write({"lsp": {"status": "ready"}}).written
+    _run_in_process(monkeypatch, capsys, _start(tracker, source="resume"))
+    assert door(ws, SID).start_launch().written
     assert _claim(ws) == held
 
-    assert sc.clear_session_section(str(ws), SID, "claim").written
-    assert sc.update_session_section(str(ws), SID, "lsp", {"status": "ready"}).written
-    assert sc.clear_previous_launch_sections(str(ws), SID).written
-    _run(monkeypatch, capsys, _start(tracker, source="resume"))
+    assert door(ws, SID).clear("claim").written
+    assert door(ws, SID).write({"lsp": {"status": "ready"}}).written
+    assert door(ws, SID).start_launch().written
+    _run_in_process(monkeypatch, capsys, _start(tracker, source="resume"))
     assert _claim(ws) == held
 
 
@@ -223,7 +224,7 @@ def test_an_edit_of_anything_but_a_ticket_costs_nothing(ws, tracker, on, monkeyp
     monkeypatch.setattr(tc, "claim_enabled", lambda *a, **k: pytest.fail("read the option"))
     monkeypatch.setattr(tc, "find_tracker_root", lambda *a, **k: pytest.fail("walked the tree"))
 
-    out = _run(monkeypatch, capsys, _edit(tracker, file_path))
+    out = _run_in_process(monkeypatch, capsys, _edit(tracker, file_path))
 
     assert out["systemMessage"] == "[ivy-noop] not a ticket file"
 
@@ -233,7 +234,7 @@ def test_a_payload_naming_no_file_is_an_idle_run(ws, tracker, on, monkeypatch, c
     payload = _edit(tracker, "x")
     payload["tool_input"] = tool_input
 
-    out = _run(monkeypatch, capsys, payload)
+    out = _run_in_process(monkeypatch, capsys, payload)
 
     assert out["systemMessage"] == "[ivy-noop] not a ticket file"
 
@@ -244,10 +245,10 @@ def test_a_ticket_edit_naming_no_session_reads_and_writes_nothing(
     monkeypatch.setenv("IVY_SESSION_ID", SID)
     path = _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=MINE)
 
-    out = _run(monkeypatch, capsys, _edit(tracker, path, sid=None))
+    out = _run_in_process(monkeypatch, capsys, _edit(tracker, path, sid=None))
 
     assert out["systemMessage"] == _NO_SESSION
-    assert not sc.session_path_for(str(ws), SID).exists()
+    assert not session_file(ws, SID).exists()
 
 
 def test_with_the_option_off_a_ticket_edit_scans_nothing_and_draws_no_notice(
@@ -256,7 +257,7 @@ def test_with_the_option_off_a_ticket_edit_scans_nothing_and_draws_no_notice(
     path = _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed="some-name")
     monkeypatch.setattr(tc, "held_tickets", lambda *a, **k: pytest.fail("scanned while off"))
 
-    out = _run(monkeypatch, capsys, _edit(tracker, path, added=["+Claimed: some-name"]))
+    out = _run_in_process(monkeypatch, capsys, _edit(tracker, path, added=["+Claimed: some-name"]))
 
     assert out["systemMessage"] == _OFF
     assert "additionalContext" not in json.dumps(out), out
@@ -271,7 +272,7 @@ def test_a_ticket_edit_with_no_workspace_root_records_nothing(
     monkeypatch.chdir(bare)
     path = _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=MINE)
 
-    out = _run(monkeypatch, capsys, _edit(tracker, path))
+    out = _run_in_process(monkeypatch, capsys, _edit(tracker, path))
 
     assert out["systemMessage"] == _NO_WORKSPACE
 
@@ -280,7 +281,7 @@ def test_a_ticket_of_another_tracker_is_not_this_sessions(ws, tracker, tmp_path,
     _ticket(tracker, "a-map", "01-x.md")
     other = _ticket(tmp_path / "elsewhere", "b-map", "02-y.md", status="claimed", claimed=MINE)
 
-    out = _run(monkeypatch, capsys, _edit(tracker, other, added=["+Claimed: some-name"]))
+    out = _run_in_process(monkeypatch, capsys, _edit(tracker, other, added=["+Claimed: some-name"]))
 
     assert out["systemMessage"] == (
         "[ivy-noop] 02-y.md is not a ticket of this session's tracker; claim not refreshed"
@@ -294,7 +295,7 @@ def test_a_ticket_edit_with_no_tracker_above_the_session_records_nothing(
     path = _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=MINE)
     monkeypatch.setattr(tc, "find_tracker_root", lambda start: None)
 
-    out = _run(monkeypatch, capsys, _edit(tmp_path, path))
+    out = _run_in_process(monkeypatch, capsys, _edit(tmp_path, path))
 
     assert out["systemMessage"] == (
         "[ivy-noop] 01-x.md is not a ticket of this session's tracker; claim not refreshed"
@@ -303,9 +304,9 @@ def test_a_ticket_edit_with_no_tracker_above_the_session_records_nothing(
 
 def test_a_claim_written_by_edit_shows_within_its_turn(ws, tracker, on, monkeypatch, capsys):
     path = _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=MINE)
-    recorded_to = sc.session_path_for(str(ws), SID)
+    recorded_to = session_file(ws, SID)
 
-    out = _run(monkeypatch, capsys, _edit(tracker, path, added=["-Claimed: —", f"+Claimed: {MINE}"]))
+    out = _run_in_process(monkeypatch, capsys, _edit(tracker, path, added=["-Claimed: —", f"+Claimed: {MINE}"]))
 
     assert out["systemMessage"] == (
         f"[ivy-statusline] claim: a-map/01 (was: <none>) recorded to {recorded_to}"
@@ -316,10 +317,10 @@ def test_a_claim_written_by_edit_shows_within_its_turn(ws, tracker, on, monkeypa
 
 def test_an_edit_elsewhere_in_a_held_ticket_is_an_idle_run(ws, tracker, on, monkeypatch, capsys):
     path = _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=MINE)
-    _run(monkeypatch, capsys, _start(tracker))
-    recorded_to = sc.session_path_for(str(ws), SID)
+    _run_in_process(monkeypatch, capsys, _start(tracker))
+    recorded_to = session_file(ws, SID)
 
-    out = _run(monkeypatch, capsys, _edit(tracker, path, added=["+A comment appended below."]))
+    out = _run_in_process(monkeypatch, capsys, _edit(tracker, path, added=["+A comment appended below."]))
 
     assert out["systemMessage"] == (
         f"[ivy-noop] claim unchanged (a-map/01); nothing written to {recorded_to}"
@@ -337,8 +338,8 @@ def test_an_edit_that_writes_a_claim_line_without_the_id_tells_the_user_and_the_
     ws, tracker, on, run_hook
 ):
     """A real run of the hook: the notice is an injection, and the ledger files it by session."""
-    path = _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed="some-name [9af495]")
-    payload = _edit(tracker, path, added=["-Claimed: —", "+Claimed: some-name [9af495]"])
+    path = _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed="some-name [0a1b2c]")
+    payload = _edit(tracker, path, added=["-Claimed: —", "+Claimed: some-name [0a1b2c]"])
     notice = tc.claim_line_notice(payload, path, tracker, SID)
     assert notice is not None
 
@@ -377,7 +378,7 @@ def test_the_notice_rides_beside_a_claim_the_same_edit_changed(ws, tracker, on, 
     """One ticket held, another one's claim line written without the id: both are said."""
     _ticket(tracker, "a-map", "01-x.md", status="claimed", claimed=MINE)
     other = _ticket(tracker, "a-map", "02-y.md", status="claimed", claimed="some-name")
-    recorded_to = sc.session_path_for(str(ws), SID)
+    recorded_to = session_file(ws, SID)
 
     out = run_hook(CLAIM, payload=_edit(tracker, other, added=["+Claimed: some-name"]))
 
@@ -402,7 +403,7 @@ def test_a_peers_claim_line_rewritten_by_this_session_is_left_to_the_conditional
 
 
 def test_an_event_the_hook_is_not_registered_for_is_said(ws, tracker, on, monkeypatch, capsys):
-    out = _run(monkeypatch, capsys, {"hook_event_name": "Stop", "session_id": SID})
+    out = _run_in_process(monkeypatch, capsys, {"hook_event_name": "Stop", "session_id": SID})
 
     assert out["systemMessage"] == (
         "[ivy-noop] unrecognized hook_event_name 'Stop'; claim not refreshed"
@@ -416,7 +417,7 @@ def test_the_hook_is_registered_at_session_start_and_after_a_write_or_an_edit():
             (group.get("matcher", ""), hook["timeout"])
             for group in hooks[event]
             for hook in group["hooks"]
-            if hook["command"].endswith("/hooks/scripts/statusline/claim.py")
+            if hook["command"].endswith('/hooks/scripts/statusline/claim.py"')
         ]
         for event in hooks
     }

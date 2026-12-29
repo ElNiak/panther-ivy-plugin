@@ -17,7 +17,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from tests._launchers import env_value, ivy_server_launch, serena_launch
+from tests._launchers import env_value
+from tests._shared_helpers import LAUNCHERS, launch as _launch
 
 pytestmark = pytest.mark.unit
 
@@ -105,16 +106,6 @@ def test_a_scale_already_in_the_environment_keeps_its_value(value):
 
 
 # --- the launchers -------------------------------------------------------------
-
-# Every way the plugin starts a server: the engine as a language server, the engine as
-# the MCP tool server, and Serena, whose engine child inherits Serena's environment.
-LAUNCHERS = ["lsp", "mcp", "serena"]
-
-
-def _launch(tmp_path: Path, launcher: str, extra_env: dict[str, str]) -> tuple[str, str]:
-    if launcher == "serena":
-        return serena_launch(tmp_path, extra_env)
-    return ivy_server_launch(tmp_path, launcher, extra_env)
 
 
 @pytest.mark.parametrize(

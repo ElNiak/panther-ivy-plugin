@@ -7,15 +7,19 @@ iut_test, coverage, diagnostics, quality, assumptions, manifest) as an
 ``error`` journal event when a workflow is active. A key/value tool's FAIL is
 recorded as a finding, in that tool's words and with ``finding: true``: a
 diagnostics, quality or assumptions FAIL, or an ``ivy_manifest`` validate FAIL
-(a requirements manifest that is not valid). Additionally, when `ivy_verify`
-returns a result a critic can judge -- PASS, FAIL or VACUOUS -- emits a G4
-verification-gate dispatch directive so Claude dispatches context-isolated
-critics before accepting the verdict as conclusive.
+(a requirements manifest that is not valid). So is an ``ivy_iut_test`` run that
+ended without testing the implementation (INCOMPLETE ``aborted``). A refused
+argument, any tool's ERROR ``invalid_argument``, carries ``finding: true`` too:
+the row stays, and knowledge capture offers no lesson from it.
+Additionally, when `ivy_verify` returns a result a critic can judge -- PASS,
+FAIL or VACUOUS -- emits a G4 verification-gate dispatch directive so Claude
+dispatches context-isolated critics before accepting the verdict as conclusive.
 
 The other three outcomes evaluated nothing, so there is no result to
 falsify; they get a context saying the run settled nothing and that
 `NO_FIX_WITHOUT_VERIFY` still binds, and no `gate_dispatched` event. See
-`_GATED_OUTCOMES`.
+`_GATED_OUTCOMES`. The context also says what to do instead, by the reason; see
+`_no_verdict_guidance`.
 
 Non-blocking -- always exits 0.
 """
@@ -36,10 +40,16 @@ from lib.hook_utils import (
     split_tool_name,
     unwrap_tool_response,
 )
-from lib.hook_utils.parsed_tools import FAILURE_PHRASES, FINDING_PHRASES, PARSED_TOOLS
+from lib.hook_utils.parsed_tools import (
+    FAILURE_PHRASES,
+    FINDING_PHRASES,
+    PARSED_TOOLS,
+    UNTESTED_IUT_PHRASE,
+)
 from lib.hook_utils.rendered_result import (
     ACTION_MODE,
     OUTCOME_LABELS,
+    REFUSED_CALL_REASONS,
     RenderedResult,
     parse_rendered_result,
     scope_phrase,
@@ -53,6 +63,7 @@ from lib.hook_utils.session import payload_session_id  # noqa: E402
 from posttooluse.gates.gate_handlers import (
     RECORD_AND_DEFER,
     VERDICT_BLOCK,
+    deferral_text,
     with_methodology,
     with_preserved_output,
 )
@@ -100,8 +111,19 @@ def _extract_error_summary(
     knowledge capture skips it. It is classified before the timeout check, so
     a detail that mentions a timeout is still a finding.
 
+    An ``ivy_iut_test`` run that ended without testing the implementation, the
+    contract's INCOMPLETE ``aborted``, is a finding too, in the words of
+    ``UNTESTED_IUT_PHRASE`` and also before the timeout check: its cause can
+    name the tester's own timeout.
+
     Every other failure -- the contract's ERROR or INCOMPLETE -- keeps
     ``MCP tool returned failure``, and a timeout keeps ``Operation timed out``.
+    One of them is marked as a finding: ERROR ``invalid_argument``, a parameter
+    or a value the tool does not take. Only the call was wrong, so it teaches
+    nothing. It is classified before the timeout check, because the argument
+    refused can be ``timeout``. ``file_not_found`` and ``ivy_crashed`` are not
+    marked: a missing file can be a stale reference in the project, and a crash is a
+    fault of Ivy.
 
     Args:
         result: The parsed markdown result.
@@ -111,8 +133,8 @@ def _extract_error_summary(
         base_tool: Bare tool name, which selects the FAIL wording.
 
     Returns:
-        The ``error`` payload's ``pattern`` value and whether it is a finding,
-        or None when the result reports no failure.
+        The ``error`` payload's ``pattern`` value and whether it is marked as a
+        finding, or None when the result reports no failure.
     """
     phrase = FAILURE_PHRASES.get(base_tool)
     if result.status == "FAIL" and phrase is not None:
@@ -123,7 +145,16 @@ def _extract_error_summary(
     finding = FINDING_PHRASES.get(base_tool)
     if result.status == "FAIL" and result.reason is not None and finding is not None:
         return (f"{finding}: {result.error}" if result.error else finding), True
+    if (
+        base_tool == "ivy_iut_test"
+        and result.status == "INCOMPLETE"
+        and result.reason == "aborted"
+    ):
+        cause = f": {result.error}" if result.error else ""
+        return f"{UNTESTED_IUT_PHRASE}{cause}", True
     if result.error is not None:
+        if result.reason == "invalid_argument":
+            return f"MCP tool returned failure: {result.error}", True
         # Both of ivy-lsp's timeout messages have to be caught here: the call
         # timeout says "Tool timed out after Ns", but the queue timeout says
         # "Tool queued too long ..." and betrays itself only in the note line
@@ -155,23 +186,97 @@ _OUTCOME_HINTS = OUTCOME_LABELS
 # top of spending three agents reasoning about an absence.
 _GATED_OUTCOMES = frozenset({"passed", "failed", "vacuous"})
 
-# What to do instead, per outcome. None of it is a verdict.
+# What to do instead, per outcome. None of it is a verdict. The "incomplete" text
+# serves every reason `_INCOMPLETE_GUIDANCE` does not name, a cancelled call and a
+# lost reply that no retry recovers among them. The refine procedure ("On a verify
+# that gives no verdict") gives the same steps, but on a timeout it allows only a
+# larger `timeout`: change the two together.
 _NO_VERDICT_GUIDANCE = {
     "incomplete": (
-        "The run did not finish, so no check was evaluated. Re-run "
-        "`ivy_verify` -- narrow `isolate`, or raise the timeout -- before "
-        "treating anything about this spec as settled."
+        "The run gave no verdict. Stop and report the detail; call again only "
+        "when the user wants another run."
     ),
     "error": (
-        "The tool failed before it could evaluate anything. Fix the tool "
-        "error (journalled as an `error` event alongside this result), then "
-        "re-run `ivy_verify`."
+        "The tool could not evaluate anything. Stop and report the detail; "
+        "re-run `ivy_verify` once the cause is repaired."
     ),
     "unknown": (
         "The result carries no verdict at all, in either direction. Confirm "
         "the server returned a complete result, then re-run `ivy_verify`."
     ),
 }
+
+_CALL_ONCE_MORE = (
+    "The call gave no verdict. When it is the first such call, make it once more, "
+    "unchanged; when it is the second, stop and report the detail."
+)
+
+# What to do instead for an INCOMPLETE run whose reason says what helps. `aborted`
+# is a run that died, or whose engine ended: none is left to come back to, so the
+# call once more is a whole new run. Its reply can be lost while the engine lives,
+# and the run may then still finish, so that case is looked up before the stop.
+_INCOMPLETE_GUIDANCE = {
+    "aborted": (
+        f"{_CALL_ONCE_MORE} Only when the Ivy engine had ended and the second reply "
+        "reads `**Recoverable**: true`, make the call one last time when "
+        "`ivy_status(mode=\"progress\")` shows it in flight or `done`."
+    ),
+    "queue_timeout": _CALL_ONCE_MORE,
+    "timeout": (
+        "The time ran out before a verdict. Re-run `ivy_verify` with a larger "
+        "`timeout` or a narrower `isolate`; the same call can run out again."
+    ),
+}
+
+# What to do instead for a reply lost in flight that a retry recovers: reason
+# `still_computing` with `recoverable` true. The engine's own message in the
+# same reply says that retrying the same call within the window returns its
+# result. Narrowing `isolate` changes the call, so it would start a second long
+# run while the first may still be running on the engine. The hook does not know
+# whether an earlier reply of the call was lost, so the text covers both times.
+# A lost reply that cannot recover keeps the "incomplete" text: a tool that does
+# not recover, or `progress_retention: 0`, where the engine reports
+# `recoverable: false` for every tool.
+_LOST_RECOVERABLE_GUIDANCE = (
+    "The reply was lost, but the engine may still be running the call. Make the "
+    "same call again, within the window when the reply names one; a narrower `isolate` "
+    "starts a second run. If that reply is lost too, make the call one last time "
+    "only when `ivy_status(mode=\"progress\")` shows it in flight or `done`; "
+    "else stop."
+)
+
+# What to do instead for a call that was refused: no tool is broken, so the
+# "error" text, which sends the reader to fix one, would be wrong.
+_REFUSED_CALL_GUIDANCE = (
+    "The call was refused before any check was evaluated. Correct the value or "
+    "the path the detail names, then re-run `ivy_verify`."
+)
+
+
+def _no_verdict_guidance(outcome: str, result: RenderedResult) -> str:
+    """What to do instead of a verdict, for a result that is not one.
+
+    Args:
+        outcome: The non-gated token from :meth:`RenderedResult.outcome`.
+        result: The parsed result, whose reason and header pick the text.
+
+    Returns:
+        :data:`_LOST_RECOVERABLE_GUIDANCE` for an INCOMPLETE ``still_computing``
+        whose header reads ``recoverable`` true; :data:`_REFUSED_CALL_GUIDANCE`
+        for a refused call; the reason's :data:`_INCOMPLETE_GUIDANCE` text when
+        it has one; else the outcome's :data:`_NO_VERDICT_GUIDANCE` text.
+    """
+    if result.reason in REFUSED_CALL_REASONS:
+        return _REFUSED_CALL_GUIDANCE
+    if (
+        outcome == "incomplete"
+        and result.reason == "still_computing"
+        and (result.header or {}).get("recoverable") is True
+    ):
+        return _LOST_RECOVERABLE_GUIDANCE
+    if outcome == "incomplete" and result.reason in _INCOMPLETE_GUIDANCE:
+        return _INCOMPLETE_GUIDANCE[result.reason]
+    return _NO_VERDICT_GUIDANCE[outcome]
 
 
 def _mode_line(result: RenderedResult, requested_isolate: str | None) -> str:
@@ -214,11 +319,11 @@ def _mode_note(result: RenderedResult, requested_isolate: str | None) -> str:
 
 
 def _build_no_verdict_context(
-    outcome: str,
     status_hint: str,
     protocol: str,
     detail: str | None,
     *,
+    guidance: str,
     mode_line: str = "",
 ) -> str:
     """Say plainly that a run resolved nothing, and that the iron law binds.
@@ -229,10 +334,10 @@ def _build_no_verdict_context(
     that the claim is still open.
 
     Args:
-        outcome: The non-gated token from :meth:`RenderedResult.outcome`.
-        status_hint: Its display word.
+        status_hint: The non-gated outcome's display word.
         protocol: Protocol under test, for the reader's orientation.
         detail: The contract's sentence for the status, when it carries one.
+        guidance: What to do instead, from :func:`_no_verdict_guidance`.
         mode_line: :func:`_mode_line`'s text, empty for a result with no mode.
 
     Returns:
@@ -248,7 +353,7 @@ def _build_no_verdict_context(
         f"`NO_FIX_WITHOUT_VERIFY` is NOT satisfied by this result. Do not "
         f"claim the failure is resolved, do not claim verification passed, "
         f"and do not treat the absence of reported failures as a pass.\n\n"
-        f"{_NO_VERDICT_GUIDANCE[outcome]}"
+        f"{guidance}"
     )
 
 
@@ -320,6 +425,7 @@ def _build_g4_directive(
     reason: str | None = None,
     nothing_to_prove: str | None = None,
     unit: str = "isolate",
+    deferral: str = RECORD_AND_DEFER,
 ) -> str:
     """Construct the G4 verification-gate dispatch directive.
 
@@ -337,6 +443,8 @@ def _build_g4_directive(
             names them; otherwise -- a PASS over its other units -- a line
             after the mode names them and asks the critics' question of each.
         unit: What the clause names, ``"isolate"`` or ``"action"``.
+        deferral: :func:`deferral_text`'s text, by whether the ``gate_dispatched``
+            row was written.
 
     Returns:
         The ``additionalContext`` body.
@@ -360,7 +468,7 @@ def _build_g4_directive(
         f"Protocol: {protocol}\n"
         f"{methodology_line}\n"
         f"{mode_line}{nothing_line}\n"
-        f"{RECORD_AND_DEFER}"
+        f"{deferral}"
         "\nWhen the orchestrator fans out at that boundary:\n"
         "1. Read the G4 verbatim critic template at `skills/ivy/references/critic_prompts/g4_verification.md`. Pass that template path as `gate_rubric` and the audited file as `artifact` in each critic's `<dispatch-context>` — both are required fields on g-fidelity-critic. The rubric carries its own catalog slice; the critics need nothing else.\n"
         "2. Apply the Adversarial Quality Gates discipline-layer rules: verbatim spawn prompts, dual context isolation, asymmetric 2-of-3 vote (3 critics: ≥2 UNSOUND halts; ≥2 SOUND with no UNSOUND dissent proceeds; any other distribution is ABSTAIN), calibrated abstention.\n"
@@ -461,7 +569,11 @@ def main() -> None:
                     f"evaluated nothing"
                 ),
                 additional_context=_build_no_verdict_context(
-                    outcome, status_hint, protocol, result.detail, mode_line=mode_line
+                    status_hint,
+                    protocol,
+                    result.detail,
+                    guidance=_no_verdict_guidance(outcome, result),
+                    mode_line=mode_line,
                 ),
             )
             return
@@ -519,6 +631,7 @@ def main() -> None:
                 reason=result.reason,
                 nothing_to_prove=nothing_to_prove,
                 unit=result.no_obligations_unit,
+                deferral=deferral_text(gate_journalled),
             ),
         )
     elif error_summary:

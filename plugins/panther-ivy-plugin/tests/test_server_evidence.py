@@ -527,7 +527,10 @@ _FATAL = "[MCP-FATAL] \x1b[31mboom\x1b[0m\t\x07details\n"
 _MODEL_READY = "[INDEX-MODEL-READY] SemanticModel pre-warmed\n"
 _MODEL_FAILED = "[INDEX-MODEL-FAILED] Model pre-warm returned None\n"
 _STARTED = "[INDEX-PREWARM] Starting model pre-warm...\n"
-_SKIPPED = "[MCP-PREWARM-SKIPPED] Workspace loaded (prewarm disabled)\n"
+_SKIPPED = (
+    "[MCP-PREWARM-SKIPPED] Stored indexes checked: they load at the first call that "
+    "needs them\n"
+)
 _DONE = "[MCP-PREWARM-DONE] Background pre-warming complete\n"
 _THREAD_FAILED = "[MCP-PREWARM-FAILED] Pre-warming finished without: model\n"
 _MODEL_SKIPPED = "[INDEX-MODEL-SKIPPED] Model pre-warm not requested\n"

@@ -36,7 +36,7 @@ from lib.workflow_state.locking import record_lock
 from lib.workflow_state.pointer_resolver import Unresolvable, resolve
 from lib.workflow_state.record_schema import RECORD_ID_RE, RECORD_KINDS
 from lib.workflow_state.record_writer import Deadline
-from lib.workflow_state.schema import dump_yaml_atomic
+from lib.workflow_state.schema import UNREADABLE_YAML, dump_yaml_atomic, leads_nowhere
 
 _KIND_BY_PREFIX = {prefix: kind for kind, (prefix, _directory) in RECORD_KINDS.items()}
 
@@ -178,15 +178,27 @@ def _stamp_one(
     kind = _KIND_BY_PREFIX[record_id[:2]]
     try:
         record = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise RecordStampError(f"no {kind} {record_id} at {path}") from None
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-        raise RecordStampError(f"{kind} {record_id} is unreadable: {exc}") from None
+    except UNREADABLE_YAML as exc:
+        # As ``record_writer.read_record`` reads it: a record behind a link that leads
+        # nowhere cannot be read; it is not missing. Such a link in the state folder's own
+        # place never gets here: the record lock, taken before, fails on it.
+        if isinstance(exc, FileNotFoundError) and not any(
+            leads_nowhere(p) for p in (path.parent, path)
+        ):
+            raise RecordStampError(f"no {kind} {record_id} at {path}") from None
+        raise RecordStampError(
+            f"{kind} {record_id} is unreadable: {type(exc).__name__}: {exc}"
+        ) from None
     if not isinstance(record, dict):
         raise RecordStampError(f"{kind} {record_id} is unreadable: not a mapping")
     sites = _fill_record(record, walk, ai_stamp)
     if sites:
-        dump_yaml_atomic(path, record)
+        try:
+            dump_yaml_atomic(path, record)
+        except OSError as exc:
+            raise RecordStampError(
+                f"{kind} {record_id} cannot be written: {type(exc).__name__}: {exc}"
+            ) from None
     return RecordStamp(path, tuple(sites), record, tuple(walk.unresolved))
 
 
@@ -215,23 +227,30 @@ def stamp_record(
         record in ``also`` the pass could read, and the reason for each it could not.
 
     Raises:
-        RecordStampError: When ``record_id`` is not a record id, or its record is missing or
-            unreadable; the records in ``also`` are then left as they are.
+        RecordStampError: When ``record_id`` is not a record id, its record is missing or
+            unreadable, or it or the lock beside it cannot be written; the records in ``also``
+            are then left as they are.
         LockOrderError: When this thread already holds the journal's lock.
     """
     budget = Deadline(_RESOLVE_BUDGET_S)
     others: list[RecordStamp] = []
     skipped: list[tuple[str, str]] = []
-    with record_lock(Path(state_dir)):
-        primary = _stamp_one(
-            Path(state_dir), record_id, _Pass(at, session_id, budget, []), ai_stamp
-        )
-        for other_id in also:
-            try:
-                walk = _Pass(at, session_id, budget, [])
-                others.append(_stamp_one(Path(state_dir), other_id, walk, None))
-            except RecordStampError as exc:
-                skipped.append((other_id, str(exc)))
+    try:
+        with record_lock(Path(state_dir)):
+            primary = _stamp_one(
+                Path(state_dir), record_id, _Pass(at, session_id, budget, []), ai_stamp
+            )
+            for other_id in also:
+                try:
+                    walk = _Pass(at, session_id, budget, [])
+                    others.append(_stamp_one(Path(state_dir), other_id, walk, None))
+                except RecordStampError as exc:
+                    skipped.append((other_id, str(exc)))
+    except OSError as exc:
+        # The lock's own: a record's read or write that fails is a RecordStampError already.
+        raise RecordStampError(
+            f"the record lock of {state_dir} cannot be taken: {type(exc).__name__}: {exc}"
+        ) from None
     return primary._replace(also=tuple(others), skipped=tuple(skipped))
 
 

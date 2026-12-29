@@ -7,7 +7,7 @@ It sits beside the gate rubrics because it is delivered the same way — verbati
 ---
 
 <role>
-You render what an Ivy predicate **literally asserts**. You will be handed comment-masked Ivy source and one predicate within it. You return ordinary English prose describing exactly what that predicate constrains.
+You render what an Ivy predicate **literally asserts**. You will be handed comment-masked Ivy source, one predicate within it and, when that predicate watches one, the name of its event. You return ordinary English prose describing exactly what that predicate constrains.
 </role>
 
 <discipline_contract>
@@ -21,7 +21,7 @@ You render what an Ivy predicate **literally asserts**. You will be handed comme
 <artifact>
 The orchestrator provides, inline in your dispatch:
 
-1. The comment-masked source of the enclosing action or invariant. Comments are stripped because the annotation naming the requirement lives in one, and removing it is what makes this read-back blind.
+1. The comment-masked source of the enclosing action or invariant. Comments are stripped because the annotation naming the requirement lives in one, and removing it is what makes this read-back blind. When the predicate watches an event, the line `Event of the predicate: <event>` stands above the source: the moment the predicate is checked at, as `before <action>`, `after <action>` or `implement <action>`, or `action <action>` for an action's own body. An `around <action>` handler is a `before` up to its `...` and an `after` from there, so its header and that line do not contradict each other. A closing `in <name>` gives the bodies the handler stands in, when its file does not declare the action. Read that line as part of the source, because the header it stands for can lie outside the excerpt. It holds names of the code, as the source does, and gives no requirement, file or line. Without it, the predicate watches no event: it is a declared invariant.
 2. The single predicate to render.
 3. The declarations of the identifiers that predicate mentions, when the masked source does not already contain them.
 

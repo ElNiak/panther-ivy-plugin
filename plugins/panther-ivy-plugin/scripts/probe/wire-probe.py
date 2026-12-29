@@ -3,7 +3,7 @@
 
 Runs one headless ``claude -p`` case with the plugin loaded from ``--plugin-dir``,
 then scores it from the three channels that were measured to be distinct on
-Claude Code 2.1.267 (``.scratch/hook-tool-contract/research/01-delivery-by-event.md``):
+Claude Code 2.1.267:
 
 * **load** -- the stream's ``init`` event must list the plugin; otherwise the run
   is void and the script exits 2. It never skips.

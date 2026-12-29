@@ -12,7 +12,7 @@
   "extraPaths": [
     "hooks/scripts"
   ],
-  "pythonVersion": "3.10",
+  "pythonVersion": "3.11",
   "reportMissingImports": "warning",
   "reportAttributeAccessIssue": "warning",
   "reportPrivateUsage": "none",

@@ -31,7 +31,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 from lib.hook_utils import resolve_log_dir, workspace  # noqa: E402
 from lib.workspace_root import launcher_workspace_root  # noqa: E402
-from tests._launchers import env_value, ivy_server_launch  # noqa: E402
+from tests._launchers import env_value, ivy_server_launch, uv_naming  # noqa: E402
 
 SID = "launcher-rule"
 _PANTHER_IVY = Path("panther/plugins/services/testers/panther_ivy")
@@ -157,7 +157,7 @@ printf '%s\\n' "$RESOLVED_SESSION_LOG_DIR"
         text=True,
         timeout=20,
         cwd=str(start),
-        env={"PATH": "/usr/bin:/bin", "HOME": str(home)},
+        env={"PATH": f"/usr/bin:/bin:{uv_naming(home / 'uv')}", "HOME": str(home)},
     )
     assert result.returncode == 0, f"the stand-in answered, not Python: {result.stderr}"
     return result.stdout.strip()

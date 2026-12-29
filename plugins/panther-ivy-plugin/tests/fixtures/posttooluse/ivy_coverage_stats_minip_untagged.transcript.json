@@ -1,0 +1,79 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000384",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_coverage",
+  "tool_input": {
+    "mode": "stats",
+    "protocol": "minip",
+    "relative_path": "protocol-testing/minip/"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "**Outcome**: VACUOUS\n**Reason**: empty_scope\n**Detail**: the requested scope holds no RFC annotations, so this is a fact about the scope, not about coverage\n**Evidence**: requirements, 0 evaluated, 0 discharged, 0 refuted, 0 skipped\n**Contract**: 1.0.0\n> **Workspace**: (not set) | **Scope**: protocol-testing/minip/ (directory, 19 files)\n**Preserved**: `/private/tmp/claude-501/-Users-user-Documents-Documents-Work-Project-Protocol-Testing-Security-PANTHER-master/00000000-0000-0000-0000-000000000000/scratchpad/wnl38/ws-untagged/protocol-testing/minip/.panther-ivy/preserved/tool_output/c314d20c76d61b6a29df784e8d2deddc4f150c2bf96e988f0d89c2a50ac1efb6` (digest c314d20c76d61b6a29df784e8d2deddc4f150c2bf96e988f0d89c2a50ac1efb6, 1103 bytes, tool_output, protocol minip)\n\n## RFC Coverage Statistics\n[....................] 0.0%\n0/0 requirements covered"
+    }
+  ],
+  "_provenance": "ivy-lsp 2d2934a ivy_coverage, recorded 2026-11-05 (workflow-navigation-landing 38)",
+  "_provenance_note": "Recorded, not reconstructed: the engine's own ivy_coverage tool, called in-process (start_mcp(..., _return_app=True), then app.call_tool) with the reviewer's arguments (skills/review-ops/SKILL.md, Coverage Path step 2), on a box copy of minip laid out as scripts/probe/cases/first-run.json's scratch tree, with no `[minip1:2.1]` tag anywhere (the copy as the live tree has it), its index built in the box. tool_response is the text block the call returned, which is what a Claude Code transcript keeps since Engine Landing 154. _result is the exact dict the engine handed _format_result for that reply, captured at entry; it re-renders to the same text. The Preserved line names the recording box's file, which no longer exists. Regenerate by recording again, never by editing the reply by hand; tests/test_rendered_result_roundtrip.py re-renders _result with today's engine.",
+  "_result": {
+    "total": 0,
+    "covered": 0,
+    "uncovered": 0,
+    "coverage_percent": 0,
+    "by_level": {},
+    "by_layer": {},
+    "uncovered_ids": [],
+    "judged": 0,
+    "unjudged": 0,
+    "counting_method": "manifest_annotations",
+    "scope_reading": {
+      "path": "protocol-testing/minip/",
+      "read_as": "directory",
+      "files": 19
+    },
+    "analysed": {
+      "files": 19,
+      "of": 19
+    },
+    "extraction_tiers": [
+      "ast"
+    ],
+    "empty_scope": true,
+    "index_freshness": "fresh",
+    "model_state": "ready",
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_coverage",
+      "status": "VACUOUS",
+      "reason": "empty_scope",
+      "detail": "the requested scope holds no RFC annotations, so this is a fact about the scope, not about coverage",
+      "evidence": {
+        "kind": "requirements",
+        "evaluated": 0,
+        "discharged": 0,
+        "refuted": 0,
+        "skipped": 0,
+        "subjects": [],
+        "unevaluated": [],
+        "witness": {
+          "granularity": "requirements",
+          "covered_raw": 0,
+          "trivial_assertions": [],
+          "vacuous_requirements": []
+        }
+      },
+      "partial": false,
+      "freshness": {
+        "index": "fresh",
+        "model": "ready"
+      }
+    },
+    "preserved_output": {
+      "digest": "c314d20c76d61b6a29df784e8d2deddc4f150c2bf96e988f0d89c2a50ac1efb6",
+      "size": 1103,
+      "sub_kind": "tool_output",
+      "protocol": "minip",
+      "path": "/private/tmp/claude-501/-Users-user-Documents-Documents-Work-Project-Protocol-Testing-Security-PANTHER-master/00000000-0000-0000-0000-000000000000/scratchpad/wnl38/ws-untagged/protocol-testing/minip/.panther-ivy/preserved/tool_output/c314d20c76d61b6a29df784e8d2deddc4f150c2bf96e988f0d89c2a50ac1efb6"
+    }
+  }
+}

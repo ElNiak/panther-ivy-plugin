@@ -25,6 +25,7 @@ pytestmark = pytest.mark.unit
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 
+from lib.hook_utils import drain_warnings  # noqa: E402
 from lib.workflow_state import (  # noqa: E402
     LockOrderError,
     RECORD_SCHEMA,
@@ -436,6 +437,32 @@ class TestTheHold:
         with record_writer.record_hold(bgp, session_id=SESSION) as hold:
             assert (hold.workflow, hold.phase) == ("refine", "4")
 
+    def test_a_row_the_journal_does_not_take_is_a_warning_that_points_to_the_reason(self, bgp):
+        drain_warnings()
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            (bgp.state_dir / "workflow-journal.yaml.lock").mkdir()
+            tid = record_writer.open_ticket(hold, kind="question", text="Q", by="question_recorder")
+        assert hold.warnings == ["ticket_opened journal row not written (see warning)"]
+        (reason,) = drain_warnings()
+        assert "ticket_opened not written to " in reason and ": IsADirectoryError: " in reason
+        assert (bgp.state_dir / "tickets" / f"{tid}.yaml").is_file()
+
+    @pytest.mark.parametrize("linked", ["state", "folder", "record", None])
+    def test_a_record_behind_a_link_that_leads_nowhere_is_unreadable_not_missing(
+        self, bgp, linked, tmp_path
+    ):
+        """The state folder's link is met only by a hold whose folder went away since."""
+        state, tid = bgp.state_dir, "t-0123456789ab"
+        path = state / "tickets" / f"{tid}.yaml"
+        hold = record_writer.Hold(bgp, SESSION, None, None, NOW)
+        if linked is not None:
+            link = {"state": state, "folder": path.parent, "record": path}[linked]
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(tmp_path / "gone")
+        why = f"no ticket {tid} in this home" if linked is None else f"ticket {tid} is unreadable: "
+        with pytest.raises(record_writer.RecordRefused, match=why):
+            record_writer.read_record(hold, "ticket", tid)
+
 
 class TestADetermination:
     def test_it_is_written_whole_with_its_pointer_row(self, bgp):
@@ -460,6 +487,47 @@ class TestADetermination:
             "summary": "Collision: Higher",
             "determination_id": written.determination_id,
         }
+
+    @pytest.mark.parametrize(
+        "content",
+        [b"text: caf\xe9", b"at: 2026-99-99", b"[" * 5000 + b"]" * 5000],
+        ids=["utf-8", "date", "nested"],
+    )
+    def test_a_record_that_cannot_be_read_is_refused(self, bgp, content):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            tid = record_writer.open_ticket(hold, kind="question", text="Q", by="question_recorder")
+            (bgp.state_dir / "tickets" / f"{tid}.yaml").write_bytes(content)
+            with pytest.raises(record_writer.RecordRefused, match="unreadable"):
+                record_writer.read_record(hold, "ticket", tid)
+
+    @pytest.mark.parametrize("linked", ["folder", "record"])
+    @pytest.mark.parametrize("kind", ["ticket", "determination"])
+    def test_a_record_behind_a_link_that_leads_nowhere_is_unreadable(
+        self, bgp, tmp_path, kind, linked
+    ):
+        """It is not missing: the record may be whole where the link used to lead."""
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            if kind == "ticket":
+                rid = record_writer.open_ticket(hold, kind="question", text="Q", by="session")
+            else:
+                rid = _determine(hold).determination_id
+            absent = rid[:2] + "0" * 12
+            with pytest.raises(record_writer.RecordRefused, match=f"^no {kind} {absent} in this home"):
+                record_writer.read_record(hold, kind, absent)
+            link = bgp.state_dir / f"{kind}s"
+            if linked == "record":
+                link = link / f"{rid}.yaml"
+            link.rename(tmp_path / "kept")
+            if linked == "folder":
+                link.symlink_to(tmp_path / "kept")
+                with pytest.raises(record_writer.RecordRefused, match=f"^no {kind} {absent} in"):
+                    record_writer.read_record(hold, kind, absent)
+                link.unlink()
+            link.symlink_to(tmp_path / "gone")
+            with pytest.raises(record_writer.RecordRefused) as refused:
+                record_writer.read_record(hold, kind, rid)
+        why = f"{kind} {rid} is unreadable: FileNotFoundError: [Errno 2] "
+        assert str(refused.value).startswith(why) and str(link) in str(refused.value)
 
     def test_an_unknown_decider_is_refused(self, bgp):
         with record_writer.record_hold(bgp, session_id=SESSION) as hold:
@@ -558,18 +626,44 @@ class TestAQuestionTicket:
                 record_writer.open_ticket(hold, kind="chore", text="x", by="question_recorder")
 
 
+    def test_a_null_close_is_open_and_is_closed(self, bgp):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            tid = record_writer.open_ticket(hold, kind="question", text="Q", by="question_recorder")
+            path = bgp.state_dir / "tickets" / f"{tid}.yaml"
+            path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), "close": None}))
+            record_writer.close_question(hold, tid, detail="settled", citations=[])
+        assert yaml.safe_load(path.read_text())["close"]["detail"] == "settled"
+
+    @pytest.mark.parametrize("close", ["settled by hand", ["done"], ""])
+    def test_a_close_that_is_no_mapping_is_refused_and_kept(self, bgp, close):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            tid = record_writer.open_ticket(hold, kind="question", text="Q", by="question_recorder")
+            path = bgp.state_dir / "tickets" / f"{tid}.yaml"
+            path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), "close": close}))
+            before = path.read_bytes()
+            why = f"ticket {tid} holds a 'close' that is not a mapping; correct its file"
+            with pytest.raises(record_writer.RecordRefused, match=why):
+                record_writer.close_question(hold, tid, detail="settled", citations=[])
+        assert path.read_bytes() == before
+        assert [row["type"] for row in _journal(bgp)] == ["ticket_opened"]
+
+
+def _close_citing(did):
+    """A done close citing the determination, as the record action writes it."""
+    return {
+        "by": "holder", "at": NOW, "word": "done",
+        "citations": [{"kind": "determination", "pointer": {"home": "bgp", "id": did}}],
+    }
+
+
 class TestAWithdrawal:
     def test_the_user_withdraws_and_the_question_reopens(self, bgp):
         with record_writer.record_hold(bgp, session_id=SESSION) as hold:
             old = _determine(hold, decider="model")
             tid = record_writer.open_ticket(hold, kind="question", text="Q", by="question_recorder")
-        # A done close citing the determination, as the record action writes it.
         path = Path(bgp.protocol_dir) / ".panther-ivy" / "tickets" / f"{tid}.yaml"
         ticket = yaml.safe_load(path.read_text())
-        ticket["close"] = {
-            "by": "holder", "at": NOW, "word": "done",
-            "citations": [{"kind": "determination", "pointer": {"home": "bgp", "id": old.determination_id}}],
-        }
+        ticket["close"] = _close_citing(old.determination_id)
         path.write_text(yaml.safe_dump(ticket))
         with record_writer.record_hold(bgp, session_id=SESSION) as hold:
             reopened = record_writer.withdraw(
@@ -584,6 +678,28 @@ class TestAWithdrawal:
         last = _journal(bgp)[-1]
         assert last["payload"]["by"] == "withdrawal_writer" and last["payload"]["reopened"] is True
 
+    @pytest.mark.parametrize(
+        ("claim", "kept"),
+        [
+            (None, {}),
+            ({"session_id": None, "at": NOW}, {"claim": {"session_id": None, "at": NOW}}),
+            ("mine", {"claim": "mine"}),
+        ],
+        ids=["null", "a-claim", "text"],
+    )
+    def test_the_reopened_ticket_loses_its_claim_and_a_null_one_is_none(self, bgp, claim, kept):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            old = _determine(hold)
+            tid = record_writer.open_ticket(hold, kind="question", text="Q", by="question_recorder")
+        path = bgp.state_dir / "tickets" / f"{tid}.yaml"
+        by_hand = {"close": _close_citing(old.determination_id), "claim": claim}
+        path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), **by_hand}))
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            record_writer.withdraw(hold, old.determination_id, withdrawer="user", author="user")
+        ticket = yaml.safe_load(path.read_text())
+        assert "claim" not in ticket
+        assert ticket["history"][-1]["displaced"] == {"close": by_hand["close"], **kept}
+
     def test_with_no_ticket_citing_it_a_question_ticket_opens(self, bgp):
         with record_writer.record_hold(bgp, session_id=SESSION) as hold:
             old = _determine(hold)
@@ -592,6 +708,38 @@ class TestAWithdrawal:
         assert ticket["id"] == tid
         assert ticket["opened_by"] == "withdrawal_writer"
         assert ticket["text"] == "Which connection?"
+
+    @pytest.mark.parametrize(
+        ("fault", "remedy"),
+        [
+            ("a file", "Move or remove the file in its place."),
+            ("a link to nothing", "Repair or remove the link."),
+            ("closed", "{folder} cannot be read or entered. Change its permissions."),
+        ],
+    )
+    def test_a_withdrawal_that_cannot_list_the_tickets_names_the_remedy(self, bgp, fault, remedy):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            old = _determine(hold)
+        folder = bgp.state_dir / "tickets"
+        if fault == "a file":
+            folder.write_text("")
+        elif fault == "a link to nothing":
+            folder.symlink_to(bgp.state_dir / "gone")
+        else:
+            folder.mkdir(mode=0)
+        try:
+            with (
+                record_writer.record_hold(bgp, session_id=SESSION) as hold,
+                pytest.raises(record_writer.RecordRefused) as refused,
+            ):
+                record_writer.withdraw(hold, old.determination_id, withdrawer="user", author="user")
+        finally:
+            if fault == "closed":
+                folder.chmod(0o755)
+        assert str(refused.value).endswith(
+            f"whether a ticket's close cites {old.determination_id} is not known. "
+            + remedy.format(folder=folder.resolve())
+        )
 
     def test_a_withdrawal_is_final(self, bgp):
         with record_writer.record_hold(bgp, session_id=SESSION) as hold:
@@ -605,6 +753,117 @@ class TestAWithdrawal:
             old = _determine(hold)
             with pytest.raises(record_writer.RecordRefused, match="may not withdraw"):
                 record_writer.withdraw(hold, old.determination_id, withdrawer="model", author=None)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            b"{not: [",
+            b"text: caf\xe9\n",
+            b"kind: question\nclose: {citations: 7}\n",
+            b"kind: question\nclose: {citations: [7]}\n",
+        ],
+        ids=["yaml", "utf-8", "citations", "citation"],
+    )
+    def test_a_ticket_it_cannot_read_is_named_and_the_withdrawal_stands(self, bgp, text):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            old = _determine(hold)
+            record_writer.open_ticket(hold, kind="question", text="Q", by="question_recorder")
+        broken = "t-00000000000a.yaml"
+        (bgp.state_dir / "tickets" / broken).write_bytes(text)
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            tid = record_writer.withdraw(hold, old.determination_id, withdrawer="user", author="user")
+        assert hold.warnings == [
+            f"1 ticket file(s) unreadable or of a wrong shape, not reopened for {old.determination_id}: {broken}"
+        ]
+        assert (bgp.state_dir / "tickets" / f"{tid}.yaml").is_file()
+        (target,) = _records(bgp, "determinations")
+        assert [entry["kind"] for entry in target["history"]] == ["withdrawal"]
+
+    def test_a_question_whose_close_is_text_cites_nothing_and_is_left_alone(self, bgp):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            old = _determine(hold)
+            tid = record_writer.open_ticket(hold, kind="question", text="Q", by="question_recorder")
+        path = bgp.state_dir / "tickets" / f"{tid}.yaml"
+        by_hand = {"close": f"settled by {old.determination_id}"}
+        path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), **by_hand}))
+        before = path.read_bytes()
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            opened = record_writer.withdraw(
+                hold, old.determination_id, withdrawer="user", author="user"
+            )
+        assert (opened != tid, hold.warnings, path.read_bytes()) == (True, [], before)
+
+    def test_a_citing_ticket_is_reopened_beside_one_it_cannot_read(self, bgp):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            old = _determine(hold)
+            tid = record_writer.open_ticket(hold, kind="question", text="Q", by="question_recorder")
+        tickets = bgp.state_dir / "tickets"
+        path = tickets / f"{tid}.yaml"
+        close = _close_citing(old.determination_id)
+        ticket = {**yaml.safe_load(path.read_text()), "close": close}
+        ticket.pop("history", None)  # a ticket with no history yet is reopened too
+        path.write_text(yaml.safe_dump(ticket))
+        # Their names sort first, so the citing ticket is read after them.
+        broken = "t-000000000000.yaml, t-000000000001.yaml"
+        for name in broken.split(", "):
+            (tickets / name).write_text("{not: [")
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            reopened = record_writer.withdraw(
+                hold, old.determination_id, withdrawer="user", author="user"
+            )
+        assert reopened == tid
+        assert "close" not in yaml.safe_load(path.read_text())
+        assert hold.warnings == [
+            f"2 ticket file(s) unreadable or of a wrong shape, not reopened for {old.determination_id}: {broken}"
+        ]
+
+    @pytest.mark.parametrize(
+        "wrong",
+        [{"history": None}, {"history": 7}, {"id": None}, {"id": 7}, {"id": "t-00000000000b"}],
+        ids=["null-history", "number-history", "no-id", "number-id", "another-id"],
+    )
+    def test_a_citing_ticket_it_cannot_reopen_is_named_and_the_question_is_asked_again(
+        self, bgp, wrong
+    ):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            old = _determine(hold)
+        name = "t-00000000000a"
+        ticket = {
+            "id": name, "kind": "question", "text": "Q", "history": [],
+            "close": _close_citing(old.determination_id), **wrong,
+        }
+        if ticket["id"] is None:
+            del ticket["id"]
+        path = bgp.state_dir / "tickets" / f"{name}.yaml"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(yaml.safe_dump(ticket))
+        before = path.read_bytes()
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            tid = record_writer.withdraw(hold, old.determination_id, withdrawer="user", author="user")
+        assert hold.warnings == [
+            f"1 ticket file(s) unreadable or of a wrong shape, not reopened for {old.determination_id}: {name}.yaml"
+        ]
+        assert path.read_bytes() == before
+        assert {p.stem for p in path.parent.glob("*.yaml")} == {name, tid}
+        (target,) = _records(bgp, "determinations")
+        assert [entry["kind"] for entry in target["history"]] == ["withdrawal"]
+
+    @pytest.mark.parametrize("error", ["FileNotFoundError", "NotADirectoryError"])
+    def test_a_tickets_folder_it_cannot_list_refuses_before_anything_is_written(self, bgp, error):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            old = _determine(hold)
+        folder = bgp.state_dir / "tickets"
+        if error == "FileNotFoundError":
+            folder.symlink_to(bgp.state_dir / "gone")
+        else:
+            folder.write_text("a file, where the folder should be")
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            with pytest.raises(
+                record_writer.RecordRefused, match=rf"tickets folder of bgp not listed \({error}: "
+            ):
+                record_writer.withdraw(hold, old.determination_id, withdrawer="user", author="user")
+        (target,) = _records(bgp, "determinations")
+        assert target["history"] == []
 
 
 class TestACorrection:
@@ -629,6 +888,118 @@ class TestACorrection:
                 record_writer.correct_subject(
                     hold, old.determination_id, SUBJECT, corrector="user", author="user",
                 )
+
+
+class TestEverySubjectWriteIsPlaced:
+    """A subject's file is stored from the Workspace root by every write, and a correction re-stamps."""
+
+    MISROOTED = {"kind": "file_symbol", "value": "conn", "file": "bgp/conn.ivy"}
+    PLACED = {"kind": "file_symbol", "value": "conn", "file": "protocol-testing/bgp/conn.ivy"}
+
+    @pytest.fixture
+    def model_file(self, workspace: Path) -> Path:
+        _git(workspace, "init", "-q")
+        _git(workspace, "config", "user.email", "t@example.com")
+        _git(workspace, "config", "user.name", "t")
+        path = workspace / "protocol-testing" / "bgp" / "conn.ivy"
+        path.write_text("#lang ivy1.7\n")
+        _git(workspace, "add", "-A")
+        _git(workspace, "commit", "-q", "-m", "x")
+        return path
+
+    def test_a_determination_and_its_gap_tickets_store_the_placed_file(self, bgp, model_file):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            _determine(hold, subject=self.MISROOTED, gaps=["which conn?"])
+        (record,) = _records(bgp, "determinations")
+        (ticket,) = _records(bgp, "tickets")
+        assert record["subject"] == self.PLACED
+        assert ticket["subject"] == self.PLACED
+
+    def test_a_ticket_stores_the_placed_file(self, bgp, model_file):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            record_writer.open_ticket(
+                hold, kind="question", text="open?", by="question_recorder", subject=self.MISROOTED,
+            )
+        (ticket,) = _records(bgp, "tickets")
+        assert ticket["subject"] == self.PLACED
+
+    def test_a_withdrawal_places_the_subject_of_the_question_it_opens(self, bgp, model_file):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            old = _determine(hold, decider="model")
+        # A record written before placing existed keeps its form on disk.
+        path = Path(bgp.protocol_dir) / ".panther-ivy" / "determinations" / f"{old.determination_id}.yaml"
+        record = yaml.safe_load(path.read_text())
+        record["subject"] = dict(self.MISROOTED)
+        path.write_text(yaml.safe_dump(record))
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            record_writer.withdraw(hold, old.determination_id, withdrawer="model", author=None)
+        (ticket,) = _records(bgp, "tickets")
+        assert ticket["subject"] == self.PLACED
+        assert _records(bgp, "determinations")[0]["subject"] == self.MISROOTED
+
+    def test_a_correction_places_the_new_file_and_stamps_it_again(self, workspace, bgp, model_file):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            old = _determine(hold)
+            gap = record_writer.correct_subject(
+                hold, old.determination_id, self.MISROOTED, corrector="user", author="user",
+                deadline=record_writer.Deadline(5),
+            )
+        assert gap is None
+        (record,) = _records(bgp, "determinations")
+        assert record["subject"] == self.PLACED
+        assert record["source_stamp"] == {
+            "commit": _git(workspace, "rev-parse", "HEAD"),
+            "path": "protocol-testing/bgp/conn.ivy",
+            "dirty": False,
+        }
+        (entry,) = record["history"]
+        assert entry["displaced"] == SUBJECT
+        assert entry["displaced_source_stamp"] == {"commit": None, "path": None, "dirty": None}
+
+    def test_a_correction_to_a_file_naming_nothing_is_a_null_stamp_and_a_gap(self, bgp, model_file):
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            old = _determine(hold, subject=self.PLACED,
+                             source_stamp={"commit": "c" * 40, "path": "protocol-testing/bgp/conn.ivy", "dirty": False})
+            gap = record_writer.correct_subject(
+                hold, old.determination_id, dict(self.MISROOTED, file="bgp/gone.ivy"),
+                corrector="user", author="user",
+            )
+        assert gap is not None and gap.startswith("source stamp not computed for ")
+        (record,) = _records(bgp, "determinations")
+        assert record["subject"]["file"] == "bgp/gone.ivy"
+        assert record["source_stamp"] == {"commit": None, "path": None, "dirty": None}
+        (entry,) = record["history"]
+        assert entry["displaced_source_stamp"]["commit"] == "c" * 40
+
+    def test_the_displaced_stamp_is_a_field_of_a_history_entry(self):
+        assert "displaced_source_stamp" in RECORD_SCHEMA["history_entry"]["optional"]
+
+    def test_a_file_citation_is_placed_through_the_resolver(self, bgp, model_file):
+        kept, _ = record_writer.check_citations(
+            [
+                {"kind": "file", "pointer": {"path": "bgp/conn.ivy"}},
+                {"kind": "file", "pointer": {"path": "protocol-testing/bgp/conn.ivy"}},
+                {"kind": "file", "pointer": {"path": "bgp/gone.ivy"}},
+            ],
+            attached_at=NOW, attached_by=SESSION,
+        )
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            notes = record_writer.place_file_citations(hold, kept, record_writer.Deadline(5))
+        assert [c["pointer"]["path"] for c in kept] == [
+            "protocol-testing/bgp/conn.ivy", "protocol-testing/bgp/conn.ivy", "bgp/gone.ivy",
+        ]
+        assert notes == ["citation 1 path placed from 'bgp/conn.ivy' as 'protocol-testing/bgp/conn.ivy'"]
+
+    def test_a_commit_pinned_citation_is_placed_at_its_commit(self, workspace, bgp, model_file):
+        head = _git(workspace, "rev-parse", "HEAD")
+        model_file.unlink()  # gone from disk, still in the commit
+        kept, _ = record_writer.check_citations(
+            [{"kind": "file", "pointer": {"path": "bgp/conn.ivy", "commit": head}}],
+            attached_at=NOW, attached_by=SESSION,
+        )
+        with record_writer.record_hold(bgp, session_id=SESSION) as hold:
+            record_writer.place_file_citations(hold, kept, record_writer.Deadline(5))
+        assert kept[0]["pointer"] == {"path": "protocol-testing/bgp/conn.ivy", "commit": head}
 
 
 class TestTheQuestionRowReader:

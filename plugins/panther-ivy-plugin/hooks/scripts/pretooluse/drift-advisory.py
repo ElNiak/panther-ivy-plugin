@@ -160,10 +160,16 @@ def _lines(
     index_subject = f"index:{protocol}"
     if worth_announcing(index_subject, index.verdict, announced):
         detail = f" ({index.detail})" if index.detail else ""
+        # Only other excluded folders make an index stale of which no file changed.
+        consequence = (
+            "describe a tree that has moved"
+            if index.changed
+            else "count other folders than the workspace does now"
+        )
         lines.append(
             f"Index for {protocol} is {index.verdict} -- {index.changed} of "
             f"{index.total} indexed files have changed{detail}. Results computed against it "
-            "describe a tree that has moved."
+            f"{consequence}."
         )
         announcing.append((index_subject, index.verdict))
 

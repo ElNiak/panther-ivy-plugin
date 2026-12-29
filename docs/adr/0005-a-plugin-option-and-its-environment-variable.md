@@ -68,10 +68,11 @@ can silently undo the other's deliberate choice.
 **The rule is asymmetric, and that is the point.** No source can veto a value off the default. A
 developer cannot turn a default-off option back off with the old variable while the stored option
 says on, and cannot turn observability back on with the old variable while the option says off.
-To undo a choice you change the source that made it. One consequence is outside this map: the
-optimisation harness's `PANTHER_IVY_ENABLE_SERENA: "0"` (`evals/optimize/schema.py:527`) cannot keep
+To undo a choice you change the source that made it. One consequence is outside this record: the
+optimisation harness, which is not part of the published plugin, sets
+`PANTHER_IVY_ENABLE_SERENA: "0"`, and that cannot keep
 Serena out of a probe once the user's stored option is `true`. It already could not, because
-`.mcp.json` substituted the option over the variable. The GEPA map owns that harness.
+`.mcp.json` substituted the option over the variable.
 
 **`force_reinstall` acts only on the local-source `uvx` branch.** Its description says so. A tree
 with its own `.venv` runs `.venv/bin/ivy_lsp` directly, and the remote git URL is never refetched

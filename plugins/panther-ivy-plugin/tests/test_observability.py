@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._hook_run import plugin_python, run_hook_script
+
 pytestmark = pytest.mark.unit
 
 
@@ -37,19 +39,14 @@ def _run_python_hook(
     event_type: str | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a Python hook script with JSON piped to stdin."""
-    run_env = os.environ.copy()
-    if env_extra:
-        run_env.update(env_extra)
-    cmd = ["python3", str(script)]
-    if event_type:
-        cmd.extend(["--event", event_type])
-    return subprocess.run(
-        cmd,
-        input=json.dumps(json_input),
-        capture_output=True,
-        text=True,
+    return run_hook_script(
+        script,
+        json_input,
+        argv=["--event", event_type] if event_type else [],
+        env={**os.environ, **(env_extra or {})},
+        inherit=False,
         timeout=10,
-        env=run_env,
+        raw=True,
     )
 
 
@@ -81,13 +78,13 @@ from lib.log_event import log_event
 def _drain():
     """Drain the warning buffer the code under test is writing to *right now*.
 
-    The same resolver as ``test_side_state.py::_io``. Fourteen files in this suite purge
-    ``lib.hook_utils*`` from ``sys.modules`` in a fixture teardown, and xdist puts an arbitrary
-    set of them in this worker ahead of this file. The unwritable-dir warning below is pushed by
-    ``lib.side_state._store._warn``, which imports ``push_warning`` lazily and so pushes into
-    whatever ``lib.hook_utils.io`` is current at call time; a module-level
-    ``from lib.hook_utils import drain_warnings`` kept draining the object current at
-    collection -- a buffer nobody writes to after such a purge. Measured 2026-09-18 (hook-review
+    The same resolver as ``test_side_state.py::_io``. Other test files, ``test_hook_utils.py``
+    among them, drop ``lib.hook_utils`` from ``sys.modules`` in a fixture teardown for good, and
+    xdist can put them in this worker ahead of this file. The unwritable-dir warning below is
+    pushed by ``lib.side_state._store._warn``, which imports ``push_warning`` lazily and so pushes
+    into whatever ``lib.hook_utils.io`` is current at call time; a module-level
+    ``from lib.hook_utils import drain_warnings`` kept draining the object current at collection
+    -- a buffer ``_warn`` does not write to after such a drop. Measured 2026-09-18 (hook-review
     ticket 22): behind ``test_hook_utils.py`` in one process the assertion read ``len([]) == 1``
     and failed; in isolation it passed. Resolving per call puts both sides on one object.
     """
@@ -101,9 +98,9 @@ def _drain_log_event_buffer():
     binds ``push_warning`` at **module import** (``lib/log_event.py``'s
     top-level ``from lib.hook_utils import push_warning``), while ``_drain``
     resolves ``lib.hook_utils.io`` fresh at call time. Those are one object in
-    isolation and two once any sibling file's teardown has purged
-    ``lib.hook_utils*`` from ``sys.modules`` -- fourteen files do, and xdist
-    decides which of them shares this worker. Measured on this very test
+    isolation and two once a sibling file's teardown has dropped
+    ``lib.hook_utils`` from ``sys.modules`` for good, as ``test_hook_utils.py``
+    does, and xdist decides whether it shares this worker. Measured on this very test
     (ticket 28): alone it read one warning, behind ``test_hook_utils.py`` it
     read zero.
 
@@ -318,7 +315,7 @@ class TestLogEvent:
         monkeypatch.setenv("TMPDIR", str(tmp_path))
         monkeypatch.setattr(tempfile, "tempdir", None)
         path = resolve_log_dir("sess-3", environ={})
-        assert path == str(tmp_path / "ivy-observability" / "sessions" / "sess-3")
+        assert path == str(tmp_path / f"ivy-observability-{os.getuid()}" / "sessions" / "sess-3")
         assert not path.startswith("/tmp/ivy-observability")
 
     def test_the_resolver_names_the_branch_that_gave_the_folder(
@@ -351,7 +348,7 @@ class TestLogEvent:
         monkeypatch.chdir(empty)
         monkeypatch.setenv("TMPDIR", str(tmp_path))
         monkeypatch.setattr(tempfile, "tempdir", None)
-        fallback = str(tmp_path / "ivy-observability" / "sessions" / "s")
+        fallback = str(tmp_path / f"ivy-observability-{os.getuid()}" / "sessions" / "s")
         assert resolve_log_dir_with_source("s", environ={}) == (
             fallback,
             LOG_DIR_FROM_TEMPDIR,
@@ -480,10 +477,7 @@ class TestObsHooksHappyPath:
     def event_type(self, request):
         return request.param
 
-    def test_happy_path_observe(self, tmp_path, has_python3, event_type):
-        if not has_python3:
-            pytest.skip("python3 required")
-
+    def test_happy_path_observe(self, tmp_path, event_type):
         sample_input, expected_keys = _OBSERVE_SPECS[event_type]
         result = _run_python_hook(
             _OBSERVE_SCRIPT,
@@ -513,12 +507,9 @@ class TestObsHooksGracefulFailure:
     def event_type(self, request):
         return request.param
 
-    def test_invalid_json(self, has_python3, event_type):
-        if not has_python3:
-            pytest.skip("python3 required")
-
+    def test_invalid_json(self, event_type):
         result = subprocess.run(
-            ["python3", str(_OBSERVE_SCRIPT), "--event", event_type],
+            [plugin_python(), str(_OBSERVE_SCRIPT), "--event", event_type],
             input="not valid json {{{",
             capture_output=True,
             text=True,
@@ -527,10 +518,7 @@ class TestObsHooksGracefulFailure:
         )
         assert result.returncode == 0
 
-    def test_missing_session_id(self, tmp_path, has_python3, event_type):
-        if not has_python3:
-            pytest.skip("python3 required")
-
+    def test_missing_session_id(self, tmp_path, event_type):
         result = _run_python_hook(
             _OBSERVE_SCRIPT,
             {"tool_name": "Bash"},
@@ -559,16 +547,12 @@ class TestObsPreToolUseSummarization:
         events_file = tmp_path / "sessions" / "sum-test" / "hook-events.jsonl"
         return _read_last_event(events_file)
 
-    def test_bash_command_truncated(self, tmp_path, has_python3):
-        if not has_python3:
-            pytest.skip("python3 required")
+    def test_bash_command_truncated(self, tmp_path):
         event = self._run(tmp_path, "Bash", {"command": "x" * 500})
         summary = event["payload"]["tool_summary"]
         assert len(summary["command"]) == 200
 
-    def test_write_shows_file_path_and_length(self, tmp_path, has_python3):
-        if not has_python3:
-            pytest.skip("python3 required")
+    def test_write_shows_file_path_and_length(self, tmp_path):
         event = self._run(
             tmp_path, "Write",
             {"file_path": "/tmp/test.py", "content": "hello world"},
@@ -577,9 +561,7 @@ class TestObsPreToolUseSummarization:
         assert summary["file_path"] == "/tmp/test.py"
         assert summary["content_length"] == 11
 
-    def test_mcp_tool_parsed(self, tmp_path, has_python3):
-        if not has_python3:
-            pytest.skip("python3 required")
+    def test_mcp_tool_parsed(self, tmp_path):
         event = self._run(
             tmp_path,
             "mcp__plugin_ivy__ivy_verify",
@@ -589,9 +571,7 @@ class TestObsPreToolUseSummarization:
         assert summary["mcp_server"] == "plugin_ivy"
         assert summary["mcp_tool"] == "ivy_verify"
 
-    def test_read_shows_file_path(self, tmp_path, has_python3):
-        if not has_python3:
-            pytest.skip("python3 required")
+    def test_read_shows_file_path(self, tmp_path):
         event = self._run(
             tmp_path, "Read",
             {"file_path": "/tmp/data.txt"},
@@ -599,9 +579,7 @@ class TestObsPreToolUseSummarization:
         summary = event["payload"]["tool_summary"]
         assert summary["file_path"] == "/tmp/data.txt"
 
-    def test_unknown_tool_shows_keys(self, tmp_path, has_python3):
-        if not has_python3:
-            pytest.skip("python3 required")
+    def test_unknown_tool_shows_keys(self, tmp_path):
         event = self._run(
             tmp_path, "CustomTool",
             {"alpha": 1, "beta": 2},
@@ -631,9 +609,7 @@ class TestObsPreToolUseActorIdentity:
         events = tmp_path / "sessions" / payload["session_id"] / "hook-events.jsonl"
         return _read_last_event(events)
 
-    def test_agent_identity_recorded_when_sent(self, tmp_path, has_python3):
-        if not has_python3:
-            pytest.skip("python3 required")
+    def test_agent_identity_recorded_when_sent(self, tmp_path):
         event = self._run(
             tmp_path,
             {
@@ -651,11 +627,7 @@ class TestObsPreToolUseActorIdentity:
             == "panther-ivy-plugin:ivy-reviewer-agent"
         )
 
-    def test_identity_keys_present_but_empty_when_not_sent(
-        self, tmp_path, has_python3
-    ):
-        if not has_python3:
-            pytest.skip("python3 required")
+    def test_identity_keys_present_but_empty_when_not_sent(self, tmp_path):
         event = self._run(
             tmp_path,
             {
@@ -668,11 +640,7 @@ class TestObsPreToolUseActorIdentity:
         assert event["payload"]["agent_id"] == ""
         assert event["payload"]["agent_type"] == ""
 
-    def test_raw_input_keys_are_not_recorded_by_default(
-        self, tmp_path, has_python3
-    ):
-        if not has_python3:
-            pytest.skip("python3 required")
+    def test_raw_input_keys_are_not_recorded_by_default(self, tmp_path):
         event = self._run(
             tmp_path,
             {
@@ -684,12 +652,8 @@ class TestObsPreToolUseActorIdentity:
         )
         assert "input_keys" not in event["payload"]
 
-    def test_raw_input_keys_distinguish_absent_from_empty(
-        self, tmp_path, has_python3
-    ):
+    def test_raw_input_keys_distinguish_absent_from_empty(self, tmp_path):
         """The whole point: an empty agent_type is ambiguous, input_keys is not."""
-        if not has_python3:
-            pytest.skip("python3 required")
         event = self._run(
             tmp_path,
             {

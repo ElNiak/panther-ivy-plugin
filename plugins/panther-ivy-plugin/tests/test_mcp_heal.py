@@ -1,10 +1,11 @@
 """``mcp/activity.py`` heals a recorded ``down`` once a newer server of this session is alive.
 
 Statusline Repair ticket 62, landing ticket 45's rulings R1, R4 and R5. After this session's MCP
-server dies, Claude Code starts a new one for the next ivy-tools call (a *relaunch*). PreToolUse
-``mcp/health.py`` runs before that reconnect, so it meets only the dead PID file, unlinks it and
-records ``down``; the call then succeeds on the new server, and nothing wrote ``mcp`` again. The
-bar read ``mcp:?`` (a live process beside a cached ``down``) until some later ivy-tools call.
+server dies in a headless session, Claude Code starts a new one for the next ivy-tools call (a
+*relaunch*). PreToolUse ``mcp/health.py`` runs before that reconnect, so it meets only the dead
+PID file, unlinks it and records ``down``; the call then succeeds on the new server, and nothing
+wrote ``mcp`` again. The bar read ``mcp:?`` (a live process beside a cached ``down``) until some
+later ivy-tools call.
 
 The rule is written once, ``lib/mcp_heal.py::heal_mcp_section``, so the turn-boundary heal
 (ticket 63) calls the same one: a cached ``down`` or ``unknown`` without the ``provisional`` marker
@@ -33,6 +34,8 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+
+from tests._statusline_files import door, session_file
 
 pytestmark = pytest.mark.unit
 
@@ -98,15 +101,13 @@ def ps(monkeypatch: pytest.MonkeyPatch) -> _Ps:
 
 
 def _seed_mcp(ws: Path, section: dict, stamp: str = STAMP) -> None:
-    outcome = sc.update_session_section(
-        str(ws), SID, "mcp", {**section, "last_checked_at": stamp}
-    )
+    outcome = door(ws, SID).write({"mcp": {**section, "last_checked_at": stamp}})
     assert outcome.written, outcome
 
 
 def _restamp(ws: Path, stamp: str | None) -> None:
     """Give the cached ``mcp`` a ``last_checked_at`` no writer would, or none at all."""
-    path = sc.session_path_for(str(ws), SID)
+    path = session_file(ws, SID)
     body = json.loads(path.read_text())
     if stamp is None:
         del body["mcp"]["last_checked_at"]
@@ -116,7 +117,7 @@ def _restamp(ws: Path, stamp: str | None) -> None:
 
 
 def _mcp(ws: Path) -> dict:
-    return json.loads(sc.session_path_for(str(ws), SID).read_text())["mcp"]
+    return json.loads(session_file(ws, SID).read_text())["mcp"]
 
 
 def _seed_server(
@@ -183,7 +184,7 @@ class TestARelaunchedServerIsRecorded:
         assert line == (
             _activity_line()
             + "; recorded mcp up (a server newer than the recorded down is alive) to "
-            + str(sc.session_path_for(str(ws), SID))
+            + str(session_file(ws, SID))
         )
 
     def test_a_recorded_unknown_heals_the_same_way(
@@ -228,7 +229,7 @@ class TestARelaunchedServerIsRecorded:
         assert line == (
             f"[ivy-activity] activity signal mcp:{IVY_TOOL} not recorded (side-state write failed)"
             "; recorded mcp up (a server newer than the recorded down is alive) to "
-            + str(sc.session_path_for(str(ws), SID))
+            + str(session_file(ws, SID))
         )
 
 
@@ -341,7 +342,7 @@ class TestTheHealthyPathSpendsNothing:
 
         line = _call(monkeypatch, capsys)
 
-        assert not sc.session_path_for(str(ws), SID).exists()
+        assert not session_file(ws, SID).exists()
         assert ps.asked == []
         assert line == _activity_line()
 
@@ -471,7 +472,7 @@ def test_the_carrier_is_on_posttooluse_for_ivy_tools_and_on_no_failed_call():
             group
             for group in hooks.get(event, [])
             if any(
-                hook["command"].endswith("/hooks/scripts/mcp/activity.py")
+                hook["command"].endswith('/hooks/scripts/mcp/activity.py"')
                 for hook in group["hooks"]
             )
         ]
@@ -532,10 +533,10 @@ class TestKeepDown:
         _seed_mcp(ws, _DOWN)
         unknown = {"status": "unknown"}
 
-        outcome = sc.update_session_section_from_hook(
-            SID, "mcp", unknown, skip_if=mcp_heal.keep_down(unknown)
+        outcome = sc.Statusline(SID).write(
+            {"mcp": unknown}, skip_if=mcp_heal.keep_down(unknown)
         )
 
         assert not outcome.written
         assert outcome.reason == sc.UNCHANGED
-        assert mcp_heal.records_down(outcome.previous)
+        assert mcp_heal.records_down(outcome.prior("mcp"))

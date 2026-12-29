@@ -21,15 +21,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import subprocess
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests._hook_run import run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -71,19 +70,20 @@ def _kept(home: Path) -> list[Path]:
 
 def _run(tmp_path: Path, payload: dict, event: str) -> dict:
     (tmp_path / "protocol-testing").mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    env["IVY_OBSERVABILITY_DIR"] = str(tmp_path / "obs")
-    env["TMPDIR"] = str(tmp_path)
-    proc = subprocess.run(
-        [sys.executable, str(HOOK), "--event", event],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=30,
+    env = {
+        "IVY_WORKSPACE_ROOT": str(tmp_path),
+        "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
+        "IVY_OBSERVABILITY_DIR": str(tmp_path / "obs"),
+        "TMPDIR": str(tmp_path),
+    }
+    proc = run_hook_script(
+        HOOK,
+        payload,
+        argv=["--event", event],
         env=env,
-        cwd=str(tmp_path),
+        cwd=tmp_path,
+        timeout=30,
+        raw=True,
     )
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)

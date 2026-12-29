@@ -8,17 +8,17 @@ the server has never sent, under bare tool names the runtime has never used,
 so they agreed with the hook and with nothing else.
 """
 
-import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 from tests import _parity
+from tests._hook_run import plugin_python
 from tests._reply import reply_blocks
+from tests._shared_helpers import run_verdict_line_hook as run_hook
 
 pytestmark = pytest.mark.unit
 
@@ -28,68 +28,6 @@ SCRIPT = str(
 PLUGIN_ROOT = str(Path(__file__).resolve().parent.parent)
 
 IVY_TOOLS = "mcp__plugin_panther-ivy-plugin_ivy-tools__"
-
-
-def run_hook(
-    tool_name: str,
-    tool_response: object,
-    workflow: str | None = None,
-    phase: str | None = None,
-    tmp_path: Path | None = None,
-    tool_input: dict | None = None,
-) -> dict | None:
-    """Run the hook with given tool result, return parsed JSON or None.
-
-    A dict ``tool_response`` is a result: it is sent as the reply the engine
-    writes for it, its reply header as a text block (``tests/_reply.py``).
-    Anything else is sent as given.
-
-    ``tool_input`` is the call's arguments, sent only when given: a per-action
-    line takes its isolate from it when the detail prefix cannot be read
-    (Engine Landing 67 R9).
-    """
-    if isinstance(tool_response, dict):
-        tool_response = reply_blocks(tool_response, tool=tool_name.rsplit("__", 1)[-1])
-    # session_id as the runtime always sends it: without one the outcome
-    # record's "not written" WARN leads the line (hook-review ticket 44).
-    body = {
-        "session_id": "render-tool-result-test",
-        "tool_name": tool_name,
-        "tool_response": tool_response,
-    }
-    if tool_input is not None:
-        body["tool_input"] = tool_input
-    input_data = json.dumps(body)
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = PLUGIN_ROOT
-
-    if workflow and tmp_path:
-        proto_dir = tmp_path / "protocol-testing"
-        proto_dir.mkdir(parents=True, exist_ok=True)
-        state_dir = proto_dir / ".panther-ivy"
-        state_dir.mkdir(exist_ok=True)
-        state = {"workflow": workflow}
-        if phase:
-            state["phase"] = phase
-        (state_dir / "active-workflow").write_text(yaml.safe_dump(state))
-        env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-    elif tmp_path:
-        proto_dir = tmp_path / "protocol-testing"
-        proto_dir.mkdir(parents=True, exist_ok=True)
-        env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-
-    result = subprocess.run(
-        [sys.executable, SCRIPT],
-        input=input_data,
-        capture_output=True,
-        text=True,
-        timeout=5,
-        env=env,
-    )
-    assert result.returncode == 0, f"Hook exited {result.returncode}: {result.stderr}"
-    if result.stdout.strip():
-        return json.loads(result.stdout)
-    return None
 
 
 def _is_noop(out: "dict | None") -> bool:
@@ -249,11 +187,10 @@ class TestIvyCompileFormatting:
         assert "unresolved symbol: hold_time" in ctx
 
     def test_compile_success_says_pass_not_success(self, posttooluse_seeds, tmp_path):
-        """One status, one token: the header's PASS, whatever the heading says.
+        """One status, one token: the header's PASS.
 
-        ``_format_ivy_compile`` heads a passing compile ``## Compilation:
-        SUCCESS``; the verdict line reads the reply header's ``**Outcome**``,
-        which the engine's ``_compile_outcome`` derives.
+        The verdict line reads the reply header's ``**Outcome**``, which the
+        engine's ``_compile_outcome`` derives. The body's heading says the same.
         """
         verification = _parity.import_engine("ivy_lsp.mcp.tools.verification")
         result = {
@@ -266,7 +203,7 @@ class TestIvyCompileFormatting:
         result["outcome"] = verification._compile_outcome(result)
         out = run_hook(
             f"{IVY_TOOLS}ivy_compile",
-            reply_blocks(result, "## Compilation: SUCCESS\n**Target**: `test`"),
+            reply_blocks(result, "## Compilation: PASS\n**Target**: `test`"),
             workflow="triage",
             tmp_path=tmp_path,
         )
@@ -419,7 +356,7 @@ class TestTheShapeTheRuntimeActuallyDelivers:
 class TestMalformedInput:
     def test_bad_json_exits_cleanly(self):
         result = subprocess.run(
-            [sys.executable, SCRIPT],
+            [plugin_python(), SCRIPT],
             input="not json",
             capture_output=True,
             text=True,
@@ -435,7 +372,7 @@ class TestMalformedInput:
 class TestTimeoutNamesTheIsolate:
     """A timed-out verify must name the isolate it stalled on.
 
-    ``run_ivy_check`` emits no top-level ``isolate`` key. The requested one is
+    A check emits no top-level ``isolate`` key. The requested one is
     carried at ``outcome.subject``, which the contract sets exactly on the
     paths where ``evidence`` cannot say what the caller asked about. A reader
     of the top-level key alone names every timeout ``unknown``; the reply
@@ -444,7 +381,7 @@ class TestTimeoutNamesTheIsolate:
 
     @staticmethod
     def _timed_out_payload(isolate: str) -> dict:
-        """A timed-out ``run_ivy_check`` result with its real outcome block.
+        """A timed-out check result with its real outcome block.
 
         Built through the vendored contract rather than hand-written, so this
         cannot drift from what the server sends.
@@ -538,7 +475,7 @@ class TestVerdictNamesTheEvaluatedIsolate:
         *,
         diagnostics: list[dict] | None = None,
     ) -> dict:
-        """A completed ``run_ivy_check`` result with its real outcome block.
+        """A completed check result with its real outcome block.
 
         Built through the vendored contract, as the timeout payloads above
         are, so it cannot drift from what the server sends.

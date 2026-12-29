@@ -10,6 +10,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from tests._hook_run import plugin_python
+
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 START_IVY_SERVER = PLUGIN_ROOT / "scripts" / "start-ivy-server.sh"
 START_SERENA = PLUGIN_ROOT / "scripts" / "start-serena.sh"
@@ -20,6 +22,31 @@ def stand_in(path: Path, record: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f'#!/bin/sh\nenv > "{record}"\n')
     path.chmod(0o755)
+
+
+def names_python(python: str | Path) -> str:
+    """The shell line with which a stand-in ``uv`` names *python* to ``start-python.sh``."""
+    return f"echo 'python:{python}'\n"
+
+
+def uv_naming(directory: Path, python: str | Path | None = None) -> Path:
+    """Write a ``uv`` that names *python*, which ``scripts/start-python.sh`` then starts.
+
+    A launcher under test has a ``PATH`` without the real ``uv`` and a ``HOME`` without its
+    cache.
+
+    Args:
+        directory: The folder that gets the program, made when it is missing.
+        python: The Python to name, or a stand-in for it. The hooks' own when not given.
+
+    Returns:
+        *directory*, to put on ``PATH``.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    program = directory / "uv"
+    program.write_text(f"#!/bin/sh\n{names_python(python or plugin_python())}")
+    program.chmod(0o755)
+    return directory
 
 
 def env_value(environment: str, name: str) -> str | None:
@@ -57,7 +84,7 @@ def ivy_server_launch(
     for sub in ("logs", "home", "obs"):
         (tmp_path / sub).mkdir()
     env = {
-        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin:{uv_naming(tmp_path / 'uv')}",
         "HOME": str(tmp_path / "home"),
         "IVY_WORKSPACE_ROOT": str(workspace),
         "IVY_LSP_LOG_DIR": str(tmp_path / "logs"),
@@ -108,7 +135,7 @@ def serena_launch(
     for sub in ("logs", "home", "obs"):
         (tmp_path / sub).mkdir()
     env = {
-        "PATH": "/usr/bin:/bin",
+        "PATH": f"/usr/bin:/bin:{uv_naming(tmp_path / 'uv')}",
         "HOME": str(tmp_path / "home"),
         "IVY_WORKSPACE_ROOT": str(workspace),
         "IVY_LSP_LOG_DIR": str(tmp_path / "logs"),

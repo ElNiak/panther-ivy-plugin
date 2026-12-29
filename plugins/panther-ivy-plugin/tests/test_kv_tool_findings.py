@@ -14,14 +14,20 @@ Now the FAIL journals in the tool's own words from ``FINDING_PHRASES`` with
 ``"finding": true``, and knowledge capture skips a row carrying that marker. The
 three tools' ERROR and INCOMPLETE are still tool failures and keep "MCP tool
 returned failure". A verdict tool's FAIL is unchanged and stays a candidate.
+
+Any tool's ERROR ``invalid_argument`` carries the marker too, under the words
+"MCP tool returned failure": the caller named a parameter or a value the tool does
+not take, and a slip in one call is nothing to learn from.
+
+One verdict tool's INCOMPLETE is a finding too: ``ivy_iut_test``'s ``aborted``, a
+run that ended without testing the implementation, in the words of
+``UNTESTED_IUT_PHRASE``. Its time-outs and cancellations stay tool failures, and
+so does another tool's ``aborted``.
 """
 
 from __future__ import annotations
 
 import json
-import os
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -29,6 +35,7 @@ from typing import Any
 import pytest
 import yaml
 
+from tests._hook_run import run_hook_script
 from tests._reply import reply_blocks
 
 pytestmark = pytest.mark.unit
@@ -116,25 +123,17 @@ def _error_payloads(tool: str, result: dict) -> "list[dict]":
                 }
             )
         )
-        env = os.environ.copy()
-        env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-        env["IVY_WORKSPACE_ROOT"] = tmpdir
-        run = subprocess.run(
-            [sys.executable, RECORD_WORKFLOW_ERROR],
-            input=json.dumps(
-                {
-                    "session_id": _SESSION_ID,
-                    "tool_name": _TOOL_PREFIX + tool,
-                    "tool_input": {"protocol": "bgp"},
-                    "tool_response": reply_blocks(result),
-                }
-            ),
-            capture_output=True,
-            text=True,
+        run_hook_script(
+            RECORD_WORKFLOW_ERROR,
+            {
+                "session_id": _SESSION_ID,
+                "tool_name": _TOOL_PREFIX + tool,
+                "tool_input": {"protocol": "bgp"},
+                "tool_response": reply_blocks(result),
+            },
+            env={"CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT), "IVY_WORKSPACE_ROOT": tmpdir},
             timeout=10,
-            env=env,
         )
-        assert run.returncode == 0, run.stderr
         journal = state_dir / "workflow-journal.yaml"
         entries = yaml.safe_load(journal.read_text()) if journal.exists() else []
         return [e["payload"] for e in entries or [] if e["type"] == "error"]
@@ -173,6 +172,7 @@ def test_the_journal_writer_reads_the_table(monkeypatch, parsed_tools):
     writer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(writer)
     assert writer.FINDING_PHRASES is parsed_tools.FINDING_PHRASES
+    assert writer.UNTESTED_IUT_PHRASE is parsed_tools.UNTESTED_IUT_PHRASE
 
 
 # ---------------------------------------------------------------- the journal
@@ -236,7 +236,6 @@ def test_a_finding_whose_detail_says_timed_out_is_still_a_finding():
     [
         ("ivy_quality", "ERROR", "no_files_matched",
          "no .ivy file under root /ws matches protocol-testing/bgp/ (discovery returned 0 files)"),
-        ("ivy_quality", "ERROR", "internal_error", "Unknown gate_level 'strict'"),
         ("ivy_diagnostics", "INCOMPLETE", "resolver_unavailable",
          "no include resolver in this process; 2 includes unchecked"),
         ("ivy_diagnostics", "INCOMPLETE", "still_computing", "the semantic model is still building"),
@@ -309,6 +308,100 @@ def test_a_verdict_tools_fail_is_unchanged_and_no_finding():
     ]
 
 
+# ---------------------------------------------------------------- a refused argument
+
+
+@pytest.mark.parametrize(
+    ("tool", "detail"),
+    [
+        ("ivy_quality", "Unknown gate_level 'strict'. Valid levels: ['minimal', 'standard']"),
+        ("ivy_verify", "Invalid 'isolate' 'nope': Ivy finds no isolate of that name."),
+        ("ivy_compile", "Invalid 'target' 'x': ivyc takes the target impl, gen or test."),
+        ("ivy_iut_test", "Invalid 'timeout': 0 s leaves ivy_iut_test no time to run."),
+        ("ivy_coverage", "Invalid 'relative_path': Path escapes workspace root: ../x"),
+        ("ivy_manifest", "rfc_source is required for mode='refresh'"),
+    ],
+)
+def test_a_refused_argument_is_journalled_and_is_no_lesson(tool, detail):
+    """The caller's own slip: the row stays, marked so that knowledge capture skips it.
+
+    One detail names ``timeout``, which the timed-out heuristic matches: a refused
+    ``timeout`` is a refusal, never a call that ran out of time.
+    """
+    result = _result(tool, "ERROR", "invalid_argument", detail, success=False)
+    assert _error_payloads(tool, result) == [
+        {
+            "pattern": f"MCP tool returned failure: {detail}",
+            "tool": tool,
+            "recoverable": True,
+            "finding": True,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tool", "reason", "detail"),
+    [
+        ("ivy_verify", "file_not_found", "File not found: protocol-testing/bgp/gone.ivy"),
+        ("ivy_verify", "ivy_crashed", "KeyError: 'bgp_open'"),
+        ("ivy_compile", "ivy_crashed", "RecursionError: maximum recursion depth exceeded"),
+        ("ivy_compile", "internal_error", "Internal error in ivy_compile: boom"),
+    ],
+)
+def test_a_missing_file_a_crash_and_a_server_fault_are_still_lessons(tool, reason, detail):
+    """Only the refused argument is set apart; the other ERROR rows stay candidates."""
+    assert _error_payloads(tool, _result(tool, "ERROR", reason, detail)) == [
+        {"pattern": f"MCP tool returned failure: {detail}", "tool": tool, "recoverable": True}
+    ]
+
+
+# ---------------------------------------------------------------- an untested run
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        "The tester was still running when graded",
+        "The tester exited 124 after test_completed: its run timeout cut it off",
+        "the implementation timed out before the tester's first message",
+    ],
+)
+def test_an_iut_run_that_tested_nothing_journals_a_finding(cause):
+    """A cause that mentions a time-out is still the run's cause, never the call's."""
+    result = _result("ivy_iut_test", "INCOMPLETE", "aborted", cause)
+    assert _error_payloads("ivy_iut_test", result) == [
+        {
+            "pattern": f"the run did not test the implementation: {cause}",
+            "tool": "ivy_iut_test",
+            "recoverable": True,
+            "finding": True,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tool", "status", "reason", "detail", "pattern"),
+    [
+        ("ivy_iut_test", "INCOMPLETE", "timeout", "Timeout exceeded",
+         "Operation timed out"),
+        ("ivy_iut_test", "INCOMPLETE", "cancelled", "cancelled by user",
+         "MCP tool returned failure: cancelled by user"),
+        ("ivy_iut_test", "ERROR", "internal_error", "no grade and no tester output",
+         "MCP tool returned failure: no grade and no tester output"),
+        ("ivy_iut_test", "FAIL", "check_failed", "t failed against frr_bgp",
+         "the run failed against the implementation: t failed against frr_bgp"),
+        ("ivy_compile", "INCOMPLETE", "aborted", "the compile died",
+         "MCP tool returned failure: the compile died"),
+    ],
+)
+def test_no_other_ending_is_an_untested_implementation(
+    tool, status, reason, detail, pattern
+):
+    assert _error_payloads(tool, _result(tool, status, reason, detail)) == [
+        {"pattern": pattern, "tool": tool, "recoverable": True}
+    ]
+
+
 # ---------------------------------------------------------------- knowledge capture
 
 
@@ -353,7 +446,7 @@ def test_a_row_without_the_marker_is_still_a_candidate(kc):
 
 
 def test_the_hooks_rows_reach_knowledge_capture_as_written(kc):
-    """End to end: the hook's findings are skipped, a verdict tool's FAIL is kept."""
+    """End to end: findings and a refused argument are skipped, a FAIL and a crash kept."""
     journal = [
         {"ts": f"2026-05-05T12:00:{10 + i}Z", "type": "error", "payload": payload}
         for i, payload in enumerate(
@@ -366,13 +459,28 @@ def test_the_hooks_rows_reach_knowledge_capture_as_written(kc):
                 _audit(False, 3, {"status": "FAIL", "reason": "diagnostic_error", "detail": AUDIT_DETAIL}),
             )
             + _error_payloads(
+                "ivy_iut_test",
+                _result("ivy_iut_test", "INCOMPLETE", "aborted", "The compile failed"),
+            )
+            + _error_payloads(
+                "ivy_verify",
+                _result("ivy_verify", "ERROR", "invalid_argument", "Invalid 'isolate' 'x'"),
+            )
+            + _error_payloads(
+                "ivy_verify",
+                _result("ivy_verify", "ERROR", "ivy_crashed", "KeyError: 'x'"),
+            )
+            + _error_payloads(
                 "ivy_compile",
                 _result("ivy_compile", "FAIL", "diagnostic_error", "x.ivy: line 1: error"),
             )
         )
     ]
     cands = kc.extract_candidates(journal, since_ts="", until_ts="2026-05-05T12:01:00Z")
-    assert [c["summary"] for c in cands] == ["compilation failed: x.ivy: line 1: error"]
+    assert [c["summary"] for c in cands] == [
+        "MCP tool returned failure: KeyError: 'x'",
+        "compilation failed: x.ivy: line 1: error",
+    ]
 
 
 # ---------------------------------------------------------------- the hook registration
@@ -386,7 +494,7 @@ def test_the_parsed_tools_matcher_runs_on_the_audit():
     (matcher,) = [
         entry["matcher"]
         for entry in entries
-        if any(h["command"].endswith("/record/workflow-error.py") for h in entry["hooks"])
+        if any(h["command"].endswith('/record/workflow-error.py"') for h in entry["hooks"])
     ]
     assert re.fullmatch(matcher, _TOOL_PREFIX + "ivy_assumptions")
     assert re.fullmatch(matcher, _TOOL_PREFIX + "ivy_compile")
@@ -397,25 +505,17 @@ def test_the_parsed_tools_matcher_runs_on_the_audit():
 
 def _digest(result: dict) -> "str | None":
     """Drive ``render/tool-result.py`` once and return its status line."""
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    run = subprocess.run(
-        [sys.executable, RENDER_TOOL_RESULT],
-        input=json.dumps(
-            {
-                "session_id": _SESSION_ID,
-                "tool_name": _TOOL_PREFIX + "ivy_assumptions",
-                "tool_input": {"relative_path": AUDIT_FILE, "mode": "audit"},
-                "tool_response": reply_blocks(result),
-            }
-        ),
-        capture_output=True,
-        text=True,
+    out = run_hook_script(
+        RENDER_TOOL_RESULT,
+        {
+            "session_id": _SESSION_ID,
+            "tool_name": _TOOL_PREFIX + "ivy_assumptions",
+            "tool_input": {"relative_path": AUDIT_FILE, "mode": "audit"},
+            "tool_response": reply_blocks(result),
+        },
+        env={"CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT)},
         timeout=10,
-        env=env,
     )
-    assert run.returncode == 0, run.stderr
-    out = json.loads(run.stdout) if run.stdout.strip() else {}
     return out.get("systemMessage")
 
 

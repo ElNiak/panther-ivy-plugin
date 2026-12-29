@@ -28,6 +28,6 @@ Protocol test generators (Ivy's `_generating` mode plus exported actions) need c
    ```
 4. Simplify `before` guards on message actions to reduce rejection rate.
 
-**Diagnosis:** Run wire validation after IUT test (see `verify` workflow, Post-IUT Wire Validation). Use tshark to count messages per direction and compare against iteration count.
+**Diagnosis:** The wire validation of an IUT run, which the experimenter makes: it counts the messages per direction with `tshark` and compares them with the iteration count (`skills/experiment-ops/references/iut-output-analysis.md` § "Wire validation").
 
-**Related:** ivy-syntax skill (load via `Skill(skill="panther-ivy-plugin:ivy-syntax")`), generator-mechanics reference; `verify` workflow > Post-IUT Wire Validation.
+**Related:** ivy-syntax skill (load via `Skill(skill="panther-ivy-plugin:ivy-syntax")`), generator-mechanics reference; the wire validation named above.

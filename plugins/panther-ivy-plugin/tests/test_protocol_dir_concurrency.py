@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._module_table import drop_modules
 from tests._selection import write_selection
 import yaml
 
@@ -39,9 +40,7 @@ def _mod():
     ``lib.workflow_state`` and left its submodules loaded. Dropping the package
     with every submodule first makes the import independent of what ran earlier.
     """
-    for name in list(sys.modules):
-        if name == "lib.workflow_state" or name.startswith("lib.workflow_state."):
-            del sys.modules[name]
+    drop_modules("lib.workflow_state")
     return importlib.import_module("lib.workflow_state.context")
 
 

@@ -13,8 +13,6 @@ same ``promptId``.
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -30,6 +28,7 @@ sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 
 from lib.workflow_state import stamp_workflow_session  # noqa: E402
 from tests._active_workflow import seed_active_workflow  # noqa: E402
+from tests._hook_run import run_hook_script  # noqa: E402
 
 SESSION = "dismissed-test-1"
 CALL = "toolu_dismissed_01"
@@ -159,17 +158,16 @@ def _payload(transcript: Path, event: str, session: str | None = SESSION) -> dic
 
 
 def _run(workspace: Path, payload: dict, event: str) -> tuple[dict, float]:
-    env = os.environ.copy()
-    env.setdefault("CLAUDE_PLUGIN_ROOT", str(PLUGIN_ROOT))
-    env["IVY_WORKSPACE_ROOT"] = str(workspace)
     started = time.monotonic()
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "--event", event],
-        input=json.dumps(payload), capture_output=True, text=True, timeout=30, cwd=str(workspace), env=env,
+    out = run_hook_script(
+        SCRIPT,
+        payload,
+        argv=["--event", event],
+        env={"IVY_WORKSPACE_ROOT": str(workspace)},
+        cwd=workspace,
+        timeout=30,
     )
-    elapsed = time.monotonic() - started
-    assert proc.returncode == 0, f"hook exited {proc.returncode}: stderr={proc.stderr!r}"
-    return (json.loads(proc.stdout) if proc.stdout.strip() else {}), elapsed
+    return out, time.monotonic() - started
 
 
 def _rows(tmp_path: Path) -> list[dict]:
@@ -449,5 +447,107 @@ def test_both_events_are_registered():
     def commands(event: str) -> list[str]:
         return [h["command"] for group in hooks.get(event, []) for h in group["hooks"]]
 
-    assert any(c.endswith("record/askuserquestion.py --event UserPromptSubmit") for c in commands("UserPromptSubmit"))
-    assert any(c.endswith("record/askuserquestion.py --event SessionEnd") for c in commands("SessionEnd"))
+    assert any(c.endswith('record/askuserquestion.py" --event UserPromptSubmit') for c in commands("UserPromptSubmit"))
+    assert any(c.endswith('record/askuserquestion.py" --event SessionEnd') for c in commands("SessionEnd"))
+
+
+class TestTheTicketsItLooksThrough:
+    """Before it opens a ticket for a dismissed question, the hook looks for one already open."""
+
+    def _folder(self, workspace: Path) -> Path:
+        return workspace / "protocol-testing" / "bgp" / ".panther-ivy" / "tickets"
+
+    def test_a_ticket_it_cannot_read_is_named_beside_the_one_it_opens(self, workspace, tmp_path):
+        self._folder(workspace).mkdir()
+        broken = self._folder(workspace) / "t-00000000000a.yaml"
+        broken.write_text("{not: [a list")
+        transcript = _dismissed_transcript(tmp_path, [COLLISION], _framing(_entry()))
+        out, _ = _run(workspace, _payload(transcript, "UserPromptSubmit"), "UserPromptSubmit")
+
+        broken.unlink()
+        (ticket,) = _tickets(workspace)
+        assert f"question 1: unanswered, question ticket {ticket['id']} in bgp" in _message(out)
+        named = (
+            "question 1: 1 ticket file(s) unreadable, so whether one already asks this question is "
+            "not known: t-00000000000a.yaml"
+        )
+        assert named in _message(out)
+
+        # The next run finds its ticket, so the unreadable one no longer leaves anything open.
+        broken.write_text("{not: [a list")
+        out, _ = _run(workspace, _payload(transcript, "SessionEnd"), "SessionEnd")
+        assert f"question ticket {ticket['id']} in bgp already open" in _message(out)
+        assert "unreadable" not in _message(out)
+
+    def test_a_ticket_it_cannot_read_is_named_when_the_new_one_cannot_be_written(self, workspace, tmp_path):
+        folder = self._folder(workspace)
+        folder.mkdir()
+        (folder / "t-00000000000a.yaml").write_text("{not: [a list")
+        transcript = _dismissed_transcript(tmp_path, [COLLISION], _framing(_entry()))
+        folder.chmod(0o555)
+        try:
+            out, _ = _run(workspace, _payload(transcript, "UserPromptSubmit"), "UserPromptSubmit")
+        finally:
+            folder.chmod(0o755)
+
+        assert "question 1 not recorded, or only in part: PermissionError: " in _message(out)
+        assert "question 1: 1 ticket file(s) unreadable" in _message(out)
+
+    @pytest.mark.parametrize(
+        ("error", "remedy"),
+        [
+            ("NotADirectoryError", "Move or remove the file in its place."),
+            ("FileNotFoundError", "Repair or remove the link."),
+            ("PermissionError", "{folder} cannot be read or entered. Change its permissions."),
+        ],
+    )
+    def test_a_folder_it_cannot_list_opens_no_ticket_and_says_why(
+        self, workspace, tmp_path, error, remedy
+    ):
+        folder = self._folder(workspace)
+        if error == "NotADirectoryError":
+            folder.write_text("a file, where the folder should be")
+        elif error == "FileNotFoundError":
+            folder.symlink_to(tmp_path / "gone")
+        else:
+            folder.mkdir(mode=0)
+        transcript = _dismissed_transcript(tmp_path, [COLLISION], _framing(_entry()))
+        try:
+            out, _ = _run(workspace, _payload(transcript, "UserPromptSubmit"), "UserPromptSubmit")
+        finally:
+            if error == "PermissionError":
+                folder.chmod(0o755)
+
+        assert [row["tool_use_id"] for row in _rows(tmp_path)] == [CALL]
+        assert f"[ivy-question] recorded dismissed call {CALL}" in _message(out)
+        assert f"question 1 not recorded: tickets folder of bgp not listed ({error}: " in _message(out)
+        remedy = remedy.format(folder=folder.resolve())
+        assert (
+            f"), so whether a ticket already asks this question is not known. {remedy}" in _message(out)
+        )
+        assert _context(out) == ""
+        if error == "PermissionError":
+            assert _tickets(workspace) == []
+
+    def test_the_marker_table_names_what_was_not_recorded_and_what_was_not_read(self):
+        table = (PLUGIN_ROOT / ".claude" / "rules" / "output-style.md").read_text(encoding="utf-8")
+        (row,) = [line for line in table.splitlines() if line.startswith("| `[ivy-question]` |")]
+        assert "or a tickets folder that cannot be listed)" in row
+        assert "`question N not recorded, or only in part: <error>`" in row
+        assert "a ticket file that could not be read while looking for one that already asks" in row
+
+
+@pytest.mark.parametrize(
+    "damage", [b'{"question": "caf\xe9"}', b"[" * 100_000], ids=["not-utf-8", "nested-too-deep"]
+)
+def test_a_damaged_line_of_the_question_record_hides_no_other_row(workspace, tmp_path, damage):
+    transcript = _dismissed_transcript(tmp_path, [FILLER], None)
+    _run(workspace, _payload(transcript, "UserPromptSubmit"), "UserPromptSubmit")
+    log = tmp_path / "observability" / "sessions" / SESSION / "questions.jsonl"
+    log.write_bytes(damage + b"\n" + log.read_bytes())
+    before = log.read_bytes()
+
+    out, _ = _run(workspace, _payload(transcript, "SessionEnd"), "SessionEnd")
+
+    assert f"dismissed call {CALL} already recorded" in _message(out)
+    assert log.read_bytes() == before

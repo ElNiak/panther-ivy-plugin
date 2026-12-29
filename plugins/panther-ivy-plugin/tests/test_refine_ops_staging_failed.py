@@ -5,7 +5,8 @@ the test's workspace puts it in a layer the server has no layer folder linking i
 for yet, or linking fails -- the compile is refused as ERROR ``staging_failed``:
 the compiler never ran and nothing in the model is wrong. The refiner says so and
 recompiles once the server is ready; it never sends that result to the diagnose
-branch. The tool catalog's ``ivy_compile`` entry names the reason.
+branch. When the cause repeats it hands the question back, since it cannot ask.
+The tool catalog's ``ivy_compile`` entry names the reason.
 """
 
 from __future__ import annotations
@@ -60,6 +61,18 @@ def test_the_branch_never_sends_the_result_to_the_diagnose_branch() -> None:
     assert "does not count against the Phase 7 attempt counter" in branch
     other = " ".join(_between(_phase_3(), HOST_HEADER, COMPILE_FAIL).split())
     assert "An ERROR `staging_failed` never takes it" in other
+
+
+def test_a_cause_that_repeats_goes_back_as_a_question_the_terminal_state_lists() -> None:
+    hint = "`ask the user: rebuild the index for <test_file>?`"
+    branch = _branch()
+    assert f"If the same cause repeats, stop at Phase 3 (\"Stopping at Phase 3\" below) with the hint {hint}" in branch
+    assert "ask the user to" not in branch
+    skill = SKILL.read_text(encoding="utf-8")
+    assert f"- {hint} (Phase 3" in _between(skill, "## Terminal state", "## Failure recovery")
+    overlay = (PLUGIN_ROOT / "styles" / "overlays" / "refine.md").read_text(encoding="utf-8")
+    (row,) = [line for line in overlay.splitlines() if line.startswith("| Phase 3 stopped on a compile folder")]
+    assert "| nobody until the user answers |" in row
 
 
 def test_the_catalog_names_error_staging_failed_for_ivy_compile() -> None:

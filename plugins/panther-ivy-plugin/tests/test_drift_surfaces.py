@@ -27,6 +27,7 @@ _HOOK_SCRIPTS_DIR = str(PLUGIN_ROOT / "hooks" / "scripts")
 if _HOOK_SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _HOOK_SCRIPTS_DIR)
 
+from lib.freshness import INDEX_FORMAT_VERSION  # noqa: E402
 from lib.side_state import DRIFT_ANNOUNCED, side_state  # noqa: E402
 
 
@@ -404,6 +405,12 @@ class TestTheAdvisoryDedup:
         announced = {"index:bgp": "stale_major"}
         assert mod.worth_announcing("index:bgp", "stale_minor", announced) is False
 
+    @pytest.mark.parametrize("previous", ["fresh", "absent"])
+    def test_a_stale_verdict_is_worse_than_fresh_and_than_no_verdict(self, previous):
+        mod = self._mod()
+        for verdict in ("stale_minor", "stale_major"):
+            assert mod.worth_announcing("index:bgp", verdict, {"index:bgp": previous}) is True
+
     def test_fresh_and_absent_are_never_announced(self):
         """`absent` means there is no verdict to be stale -- not a deterioration."""
         mod = self._mod()
@@ -421,10 +428,51 @@ class TestTheAdvisoryDedup:
         assert mod.worth_announcing("index:quic", "stale_major", announced) is True
         assert mod.worth_announcing("result:bgp:conn.ivy", "stale_major", announced) is True
 
-    def test_the_severity_order_places_absent_at_the_bottom(self):
-        mod = self._mod()
-        assert mod._SEVERITY["absent"] < mod._SEVERITY["fresh"] < mod._SEVERITY["stale_minor"]
-        assert mod._SEVERITY["stale_minor"] < mod._SEVERITY["stale_major"]
+
+class TestTheAdvisorysIndexSentence:
+    """It says what is wrong with the results: a moved tree, or other folders."""
+
+    @pytest.mark.parametrize(
+        ("edited", "consequence"),
+        [
+            (True, "Results computed against it describe a tree that has moved."),
+            (False, "Results computed against it count other folders than the workspace does now."),
+        ],
+    )
+    def test_it_names_what_changed(self, tmp_path, run_hook, edited, consequence):
+        workspace, protocol_dir, entry = _seed_workspace(tmp_path)
+        marker = {"version": 3, "workspace_groups": {"bgp": ["bgp"]}}
+        (workspace / ".ivyworkspace").write_text(json.dumps(marker), encoding="utf-8")
+        files = {
+            path.name: {
+                "mtime": path.stat().st_mtime,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+            for path in protocol_dir.glob("*.ivy")
+        }
+        if edited:
+            files[entry.name] = {"mtime": 1.0, "sha256": "0" * 64}
+        manifest = {
+            "version": INDEX_FORMAT_VERSION,
+            "protocol": "bgp",
+            "exclude_paths": ["protocol-testing/bgp/old"],
+            "files": files,
+        }
+        path = protocol_dir / ".ivy-index" / "manifest.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        out = run_hook(
+            ADVISORY,
+            {"session_id": f"sess-drift-index-{edited}", "tool_input": {}},
+            env={"IVY_WORKSPACE_ROOT": str(workspace)},
+            cwd=tmp_path,
+        )
+
+        assert _context(out) == (
+            f"[IVY-DRIFT] Index for bgp is stale_major -- {int(edited)} of 21 indexed "
+            "files have changed (it was built with other excluded folders (no longer "
+            f"excluded: protocol-testing/bgp/old)). {consequence}"
+        )
 
 
 IVY_COMPILE = "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_compile"

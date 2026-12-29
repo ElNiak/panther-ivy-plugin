@@ -35,7 +35,7 @@ import os
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from lib.workflow_state.record_schema import RECORD_LOCK_NAME
 
@@ -57,7 +57,9 @@ def _held_paths() -> set[str]:
 
 
 @contextmanager
-def _flock(lock_path: Path) -> Iterator[None]:
+def _flock(
+    lock_path: Path, opener: Callable[[str, int], int] | None = None
+) -> Iterator[None]:
     """Hold an exclusive ``flock`` on ``lock_path``, noted for this thread."""
     held = _held_paths()
     key = os.path.realpath(lock_path)
@@ -65,7 +67,7 @@ def _flock(lock_path: Path) -> Iterator[None]:
         raise LockOrderError(
             f"lock is not re-entrant: this thread already holds {lock_path}"
         )
-    with open(lock_path, "a") as lockf:
+    with open(lock_path, "a", opener=opener) as lockf:
         fcntl.flock(lockf.fileno(), fcntl.LOCK_EX)
         held.add(key)
         try:
@@ -76,7 +78,9 @@ def _flock(lock_path: Path) -> Iterator[None]:
 
 
 @contextmanager
-def journal_lock(journal_path: Path) -> Iterator[None]:
+def journal_lock(
+    journal_path: Path, *, opener: Callable[[str, int], int] | None = None
+) -> Iterator[None]:
     """Hold an exclusive lock covering one journal read-modify-write.
 
     Not re-entrant: a second take of the same lock by the thread that holds it
@@ -87,6 +91,9 @@ def journal_lock(journal_path: Path) -> Iterator[None]:
             sibling ``<name>.lock`` rather than on the journal itself, because
             ``dump_entries`` replaces the journal inode via ``os.replace``; a
             lock held on the old inode would protect nothing.
+        opener: What opens the sidecar, as ``open`` takes it. A file of a Session
+            folder passes ``private_opener``, so that only its owner can read the
+            sidecar; a journal passes none, and its sidecar gets the usual mode.
 
     Yields:
         None, with the lock held. Released on exit, including on exception.
@@ -96,7 +103,7 @@ def journal_lock(journal_path: Path) -> Iterator[None]:
     """
     journal_path = Path(journal_path)
     journal_path.parent.mkdir(parents=True, exist_ok=True)
-    with _flock(journal_path.with_name(journal_path.name + ".lock")):
+    with _flock(journal_path.with_name(journal_path.name + ".lock"), opener):
         yield
 
 

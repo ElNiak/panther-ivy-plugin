@@ -5,8 +5,13 @@
 it), so its rules are a second implementation of
 ``ivy_lsp/core/structural_lint.py::check_structural_issues``. One table,
 ``tests/fixtures/ivy_structure_cases.json``, holds them together: each case is
-read through the hook here, and through the engine, found the way
+written to a file and the hook run on it here, as for a subagent's write, and it
+is read through the engine, found the way
 ``tests/_parity.py`` finds it.
+
+The session summary's ``render/summary/helpers.py::check_lint`` is the third
+reader of the table. It takes the header rule and the non-code pattern from the
+hook, so it must give the hook's header and brace verdicts, in its own words.
 
 A case's ``header`` and ``braces`` say whether the hook reports a missing header
 and a brace imbalance. The engine must agree, except on the check a case names
@@ -40,17 +45,41 @@ def _ids(case: dict[str, Any]) -> str:
 
 
 @pytest.fixture
-def hook_check(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.syspath_prepend(str(PLUGIN_ROOT / "hooks" / "scripts"))
-    from posttooluse.lint.ivy import _check
+def hook_check(run_hook, tmp_path: Path):
+    """The findings the hook reports on a subagent's write of a text."""
+    hook = PLUGIN_ROOT / "hooks" / "scripts" / "posttooluse" / "lint" / "ivy.py"
+    written = tmp_path / "case.ivy"
 
-    return _check
+    def check(text: str) -> list[str]:
+        written.write_text(text, encoding="utf-8", newline="")
+        out = run_hook(hook, {
+            "session_id": "ivy-structure-parity",
+            "agent_id": "a50c0ffee50c0ffee",
+            "agent_type": "panther-ivy-plugin:ivy-builder-agent",
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(written)},
+        })
+        context = (out.get("hookSpecificOutput") or {}).get("additionalContext")
+        if context is None:
+            assert "case.ivy structurally clean" in out["systemMessage"], out
+            return []
+        return [line[2:] for line in context.splitlines() if line.startswith("- ")]
+
+    return check
 
 
 @pytest.fixture
 def engine_check(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.syspath_prepend(str(_parity.require_engine()))
     return _parity.import_engine("ivy_lsp.core.structural_lint").check_structural_issues
+
+
+@pytest.fixture
+def summary_check(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(PLUGIN_ROOT / "hooks" / "scripts"))
+    from render.summary.helpers import check_lint
+
+    return check_lint
 
 
 def _hook_verdict(findings: list[str]) -> dict[str, bool]:
@@ -75,6 +104,21 @@ def test_the_engine_reads_each_case_as_the_table_says(case: dict[str, Any], engi
     if differs:
         expected[differs["check"]] = not expected[differs["check"]]
     assert verdict == expected, (differs or {}).get("reason", case["text"])
+
+
+def _summary_verdict(issues: list[str]) -> dict[str, bool]:
+    return {
+        "header": any(i.startswith("missing #lang") for i in issues),
+        "braces": any(i.startswith("unbalanced braces") for i in issues),
+    }
+
+
+@pytest.mark.parametrize("case", CASES, ids=_ids)
+def test_the_summary_reads_each_case_as_the_table_says(
+    case: dict[str, Any], summary_check
+) -> None:
+    verdict = _summary_verdict(summary_check(case["text"]))
+    assert verdict == {"header": case["header"], "braces": case["braces"]}, case["text"]
 
 
 def test_the_table_holds_cases() -> None:

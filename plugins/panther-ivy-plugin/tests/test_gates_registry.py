@@ -35,6 +35,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._hook_run import plugin_python
+
 #: The per-test redirects ``conftest.py``'s autouse fixtures set on
 #: ``os.environ``: where a spawned hook's outcome record and side-state land.
 _REDIRECTS = ("IVY_OBSERVABILITY_DIR",)
@@ -175,7 +177,7 @@ def test_run_gate_argparse_rejects_unknown_id(bad):
     and it broke the moment the list form needed a custom parser.
     """
     result = subprocess.run(
-        [sys.executable, str(RUN_GATE), "--id", bad],
+        [plugin_python(), str(RUN_GATE), "--id", bad],
         capture_output=True,
         text=True,
         timeout=5,
@@ -190,7 +192,7 @@ def test_run_gate_argparse_rejects_unknown_id(bad):
 def test_run_gate_accepts_a_comma_separated_gate_list():
     """`--id g2,g3` is accepted: the two share a matcher and one process."""
     result = subprocess.run(
-        [sys.executable, str(RUN_GATE), "--id", "g2,g3"],
+        [plugin_python(), str(RUN_GATE), "--id", "g2,g3"],
         input="",
         capture_output=True,
         text=True,
@@ -269,7 +271,7 @@ def test_the_g2_and_g3_predicates_partition_every_path(path):
 
 @pytest.mark.parametrize("required,expected_calls", [(None, 0), (frozenset({"build"}), 1)])
 def test_the_workflow_context_is_read_only_by_a_gate_that_uses_it(
-    monkeypatch, required, expected_calls
+    monkeypatch, capsys, required, expected_calls
 ):
     """Hook-review ticket 30, site 16: ``WorkflowContext.current()`` was computed for
     every gate, and G0b and G5 -- no ``workflow_required`` -- threw it away.
@@ -292,8 +294,14 @@ def test_the_workflow_context_is_read_only_by_a_gate_that_uses_it(
         dispatch=lambda ctx: None,
     )
 
-    run_gate._dispatch_one(gate, {"tool_name": "Bash", "tool_input": {"command": "x"}})
+    monkeypatch.setitem(run_gate.GATES, "gx", gate)
+    monkeypatch.setattr(sys, "argv", ["run-gate.py", "--id", "gx"])
+    payload = {"tool_name": "Bash", "tool_input": {"command": "x"}}
+    monkeypatch.setattr(run_gate, "read_stdin", lambda: payload)
 
+    run_gate.main()
+
+    assert "gx skipped: predicate returned False" in capsys.readouterr().out
     assert len(calls) == expected_calls, calls
 
 
@@ -308,6 +316,6 @@ def test_g2_g3_is_the_only_registration_that_shares_a_process():
         for groups in manifest["hooks"].values()
         for group in groups
         for hook in group["hooks"]
-        if (m := re.search(r"run-gate\.py --id (\S+)", hook["command"])) and "," in m.group(1)
+        if (m := re.search(r'run-gate\.py" --id (\S+)', hook["command"])) and "," in m.group(1)
     )
     assert shared == ["g2,g3"], shared

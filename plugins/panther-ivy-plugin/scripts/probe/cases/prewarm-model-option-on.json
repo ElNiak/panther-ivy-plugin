@@ -1,0 +1,64 @@
+{
+  "description": "A stored enable_prewarm_model true reaches the ivy-tools MCP server through its ${user_config.*} placeholder and the launcher, and the model stage runs. Both options are off by default. The option is set to true through --settings pluginConfigs and nothing else -- no IVY_LSP_PREWARM_MODEL is set -- so the server can start its model stage only if Claude Code rendered the boolean into the server block's CLAUDE_PLUGIN_OPTION_ENABLE_PREWARM_MODEL, export_prewarm_stages read it and exported IVY_LSP_PREWARM_MODEL=1 before the exec, and the engine read that. The pre-warm thread logs its start line at once, so no tool call is needed. The status bar's session file records the model only when a prompt or a turn end refreshes it from the server's log (the startup wait's line is not checked: in a sandboxed run every SessionStart hook fails to create its session-env directory). With the startup wait dead, nothing holds the first prompt until the server has logged, and the first turn can end before it does; so the case sleeps 30 s and sends a second message, whose refreshes read the log after the sleep. WHAT THE CHECKS SAY: the session's MCP log carries the model stage's [INDEX-PREWARM] start line and never [INDEX-MODEL-SKIPPED], and it carries [INDEX-GRAPH-SKIPPED], so enable_prewarm_graph, which this case does not store, left the graph stage at its default, off; the bar does not read the model off. The log is the server's, so its path globs the session folder. RED: on a plugin whose launcher exports nothing for a stored on (an export only of off), over the default-off engine, the server skips its model stage and the first two checks fail. Scratch holds protocol-testing/, so it is a Workspace root; the server's logs, runtime directory and statusline cache are kept in scratch, and the harness passes on no inherited IVY_SESSION_ID. A haiku main thread with every tool denied; two messages 30 s apart, no tool call.",
+  "messages": [
+    "Reply with the single word OK and nothing else. Do not call any tool.",
+    "SLEEP:30",
+    "Reply with the single word OK and nothing else. Do not call any tool."
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_LOG_DIR": "{scratch}"
+  },
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/.keep": ""
+    }
+  },
+  "settings": {
+    "model": "haiku",
+    "permissions": {
+      "deny": [
+        "Agent",
+        "Task",
+        "Bash",
+        "Read",
+        "Grep",
+        "Glob",
+        "Write",
+        "Edit",
+        "NotebookEdit",
+        "WebFetch",
+        "WebSearch"
+      ]
+    },
+    "pluginConfigs": {
+      "{plugin}": {
+        "options": {
+          "enable_prewarm_model": true
+        }
+      }
+    }
+  },
+  "expect": {
+    "scored_by": "checks",
+    "files": [
+      {
+        "path": "{obs}/sessions/*/ivy-mcp-*.log",
+        "contains": "[INDEX-PREWARM] Starting model pre-warm"
+      },
+      {
+        "path": "{obs}/sessions/*/ivy-mcp-*.log",
+        "lacks": "[INDEX-MODEL-SKIPPED]"
+      },
+      {
+        "path": "{obs}/sessions/*/ivy-mcp-*.log",
+        "contains": "[INDEX-GRAPH-SKIPPED]"
+      },
+      {
+        "path": "{obs}/sessions/*/statusline-session.json",
+        "lacks": "\"model\":{\"status\":\"off\""
+      }
+    ]
+  },
+  "max_turns": 4
+}

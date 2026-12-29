@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """PreToolUse hook: warn when an ivy-tools call carries a parameter the tool does not declare.
 
-The engine's argument model ignores unknown keys and Claude Code does not
-validate a call against the tool's ``inputSchema`` before sending it, so an
-undeclared parameter reaches the server, is dropped, and the tool runs with
-its defaults as if the parameter had never been given. Measured on the wire
-2026-09-10 (wire probe ``unknown-key-20260910-124020``): an ``ivy_workspace``
-call whose input was ``{"action": "get", "protocol": "minip"}`` was sent
-intact and answered PASS on the workspace it already had. The cases that
-matter are the silent
-ones -- a legacy ``target=`` on ``ivy_workspace``, a mistyped ``isolate=`` on
-``ivy_verify`` that turns a narrowed check into a 900 s whole-file run.
+Claude Code does not validate a call against the tool's ``inputSchema`` before
+sending it (wire probe ``unknown-key-20260910-124020``), so an undeclared
+parameter reaches the server. The server refuses the call, with the declared
+names in its answer, and runs nothing. A server keeps the engine it was started
+with while this hook is read anew at each call, so one from before the refusal
+can still be running: it drops the parameter, and a mistyped ``isolate=`` on
+``ivy_verify`` turns a narrowed check into a 900 s whole-file run. Only this
+hook speaks up then, so it says what either server does. A server on a newer
+engine than this table can have the parameter.
 
 Warn, never deny (ticket 07 of the hook-tool-contract map, ruled 2026-09-10):
-the call proceeds unchanged, ``systemMessage`` names the dropped keys for the
+the call proceeds unchanged, ``systemMessage`` names the undeclared keys for the
 user, and ``additionalContext`` tells the model what the server will actually
 do and which declared parameter it probably meant. Nothing is rewritten --
 a rewrite would be invisible in the model's own transcript, which keeps the
@@ -58,13 +57,15 @@ def _card(tool: str, unknown: list[str]) -> str:
         unknown: The undeclared keys, in the order sent.
 
     Returns:
-        A short card naming the dropped keys, what the server does with
-        them, and the declared parameter each one most likely meant.
+        A short card naming the undeclared keys, what the server does with
+        such a call, and the declared parameter each one most likely meant.
     """
     lines = [
         f"[ivy-params] {tool} does not declare: {', '.join(unknown)}. "
-        "The server dropped it and ran with its defaults, as if the parameter "
-        "had never been given -- the result below does NOT reflect it."
+        "The server refuses such a call: it answers ERROR invalid_argument and runs "
+        "nothing. If a result comes back instead, the running engine is another version "
+        "than this plugin's: an older one dropped the parameter, and the result does NOT "
+        "reflect it; a newer one may have it."
     ]
     for key in unknown:
         hint = suggest_parameter(tool, key)
@@ -73,9 +74,14 @@ def _card(tool: str, unknown: list[str]) -> str:
     declared = TOOL_PARAMS.get(tool)
     if declared:
         lines.append(f"  declared: {', '.join(declared)}")
+    if tool == "ivy_index":
+        # A server started on an engine without `action` drops it, whatever its value.
+        lines.append(
+            "  A server whose ivy_index lists no action builds instead: /mcp comes first there."
+        )
     lines.append(
-        "  Re-issue the call with the declared parameter if the dropped one "
-        "carried the intent."
+        "  Re-issue the call with the declared parameter that carries the intent, or "
+        "without the undeclared one."
     )
     return "\n".join(lines)
 
@@ -106,7 +112,7 @@ def main() -> None:
         "PreToolUse",
         system_message=(
             f"[ivy-params] {tool}: undeclared parameter(s) "
-            f"{', '.join(unknown)} -- dropped by the server, not applied"
+            f"{', '.join(unknown)} -- the server refuses such a call"
         ),
         additional_context=_card(tool, unknown),
     )

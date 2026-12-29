@@ -13,8 +13,9 @@ grep-based guard catches and a human review does not.
 
 The parameter sets are the MCP tools' own, extracted by AST from
 ``ivy_lsp/mcp/tools/`` and covering **all 21 tools** in ``_TOOL_METADATA``. When
-a tool gains a parameter, add it here in the same change -- a rejected doc is a
-louder failure than a doc that silently teaches a broken call.
+a tool gains a parameter, add it to ``DOCUMENTED_TOOL_PARAMS``
+(``tests/_shared_helpers.py``) in the same change -- a rejected doc is a louder
+failure than a doc that silently teaches a broken call.
 
 The snapshot is committed so that the scan runs in every checkout, the engine's
 or not. ``tests/test_parity_guard.py`` holds it equal to the hooks' table
@@ -30,6 +31,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._shared_helpers import DOCUMENTED_TOOL_PARAMS
+
 pytestmark = pytest.mark.unit
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -39,8 +42,8 @@ from lib.workflow_state.context import _KNOWN_WORKFLOWS  # noqa: E402
 
 # Directories that are a historical record, or vendored third-party code, rather
 # than live instruction. `.venv` and `site-packages` matter since this guard began
-# scanning `*.py`: `evals/gepa_routing/.venv` is vendored into the tree, and
-# walking it took the scan from ~5 s to ~94 s while contributing no plugin doc.
+# scanning `*.py`: walking a vendored `.venv` took the scan from ~5 s to ~94 s
+# while contributing no plugin doc.
 _SKIP_DIRS = {
     ".harness-audit",
     ".backup",
@@ -51,119 +54,8 @@ _SKIP_DIRS = {
     "__pycache__",
 }
 
-_TOOL_PARAMS = {
-    "ivy_analysis": {"mode", "relative_path", "detail", "limit"},
-    "ivy_assumptions": {"relative_path", "mode"},
-    "ivy_compile": {"relative_path", "target", "isolate", "protocol"},
-    "ivy_coverage": {
-        "mode",
-        "relative_path",
-        "protocol",
-        "compact",
-        "max_items",
-    },
-    "ivy_diagnostics": {"relative_path", "mode", "layers", "min_severity"},
-    "ivy_extract_requirements": {
-        "rfc_text",
-        "mode",
-        "rfc_name",
-        "protocol",
-        "base_section",
-        "rfc_source",
-        "sections",
-    },
-    "ivy_index": {"protocol", "fast", "status", "force"},
-    "ivy_iut_test": {
-        "protocol",
-        "test_name",
-        "iut_name",
-        "version",
-        "timeout",
-        "extra_params",
-        "config_path",
-    },
-    "ivy_manifest": {"mode", "protocol", "rfc_source", "check_online"},
-    "ivy_model_info": {"relative_path", "isolate"},
-    "ivy_patterns": {
-        "protocol",
-        "mode",
-        "pattern",
-        "reference_protocol",
-        "wire_format",
-        "role_type",
-        "variant_names",
-        "roles",
-    },
-    "ivy_propagation": {"type_name", "mode", "change_type", "protocol"},
-    "ivy_quality": {
-        "mode",
-        "relative_path",
-        "line",
-        "protocol",
-        "gate_level",
-        "max_items",
-    },
-    "ivy_readback": {
-        "mode",
-        "relative_path",
-        "line",
-        "formula_text",
-        "kind",
-        "rendering",
-        "model",
-        "req_ids",
-        "protocol",
-    },
-    "ivy_rfc": {"mode", "number", "query", "format", "section", "analyze", "limit"},
-    "ivy_search": {"q", "protocol", "limit"},
-    "ivy_status": {"mode"},
-    # `fan_out` was missing here until Engine Landing 22, which also added
-    # `action` and `seed` (map #9's 33 ruling 6: the catalog documents them).
-    "ivy_verify": {
-        "relative_path",
-        "isolate",
-        "use_cache",
-        "compact",
-        "timeout",
-        "fan_out",
-        "protocol",
-        "action",
-        "seed",
-    },
-    "ivy_visualize": {
-        "mode",
-        "relative_path",
-        "protocol",
-        "include_state_vars",
-        "state_var_filter",
-        "group_by",
-        "max_items",
-        "sort_by",
-        "action_name",
-        "action_file",
-        "offset",
-        "limit",
-    },
-    "ivy_workflow_state": {
-        "action",
-        "workflow",
-        "phase",
-        "protocol",
-        "event_type",
-        "state",
-        "act",
-        "last_n",
-        "outcome",
-        "detail",
-        "effort_id",
-        "subject_prefix",
-        "limit",
-    },
-    "ivy_workspace": {"action", "group", "relative_path", "roles"},
-}
-
 _CALL_RE = {
-    tool: re.compile(rf"\b{tool}\s*\(", re.MULTILINE) for tool in _TOOL_PARAMS
+    tool: re.compile(rf"\b{tool}\s*\(", re.MULTILINE) for tool in DOCUMENTED_TOOL_PARAMS
 }
 _KWARG_RE = re.compile(r"(\w+)\s*=")
 
@@ -177,8 +69,8 @@ def _scanned_files():
     to make the call, so the broken invocation ships to the model from a ``.py``
     file that no markdown scan can see.
 
-    This file is skipped -- its ``_TOOL_PARAMS`` names every tool, and a snapshot
-    of valid parameters is not a documented call.
+    This file is skipped -- its docstring quotes the broken call the scan was
+    written for.
     """
     self_path = Path(__file__).resolve()
     for suffix in ("*.md", "*.py"):
@@ -217,9 +109,9 @@ def _call_bodies(text: str, pattern: re.Pattern):
         # running to end-of-file and reporting every later kwarg as this call's.
 
 
-@pytest.mark.parametrize("tool", sorted(_TOOL_PARAMS))
+@pytest.mark.parametrize("tool", sorted(DOCUMENTED_TOOL_PARAMS))
 def test_documented_calls_use_real_parameter_names(tool):
-    allowed = _TOOL_PARAMS[tool]
+    allowed = DOCUMENTED_TOOL_PARAMS[tool]
     offenders = []
     for path in _scanned_files():
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -246,9 +138,8 @@ _TARGET_WORKFLOW_VALUE_RE = re.compile(
     r"""\btarget_workflow\s*=\s*\\?["']([A-Za-z_-]+)\\?["']"""
 )
 
-# Not instruction: tests seed unknown names on purpose, and `evals/` holds
-# recorded runs and classifier data.
-_NOT_INSTRUCTION = {"tests", "evals"}
+# Not instruction: tests seed unknown names on purpose.
+_NOT_INSTRUCTION = {"tests"}
 
 _PROBE_CASES = _PLUGIN_ROOT / "scripts" / "probe" / "cases"
 _SEEDED_WORKFLOW_RE = re.compile(r"\bworkflow(?::| set to) ([a-z][a-z_-]*)")

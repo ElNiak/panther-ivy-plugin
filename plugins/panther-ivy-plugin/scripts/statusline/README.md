@@ -83,7 +83,7 @@ The segments are joined by ` · `, in this order:
 | Segment | Looks like | What it shows |
 |---|---|---|
 | protocol | `🐍 bgp` | This session's selected group, read from the `selection` section of its statusline file in its Session folder (the session's own choice, else the starting workspace). Hidden when nothing is selected. |
-| workflow | `wf:refine:4`, `wf:—` | The active workflow and its phase, the number of the last phase finished, as mirrored from the workflow flag. `wf:—` means no workflow is active. |
+| workflow | `wf:refine:4`, `wf:—` | The active workflow and its phase, the number of the last phase finished (or 3 for a builder an owed gate stopped in Phase 3), as mirrored from the workflow flag. `wf:—` means no workflow is active. |
 | specialist | `sp:refiner`, `sp:refiner▸`, `sp:builder▸ +1` | The specialist this session dispatched last, inside a workflow or not, `▸` while it runs, and ` +N` when N other specialists run. It also names the maintainer command's agent, `meta`. Hidden when the session dispatched none. |
 | session badge | `S:3ca0` | The last four characters of the session id, in one of six styles picked from its first byte, so you can tell your windows apart. Hidden when stdin carries no session id. |
 | ticket | `tk:route-audit/07`, `tk:route-audit/07 +2` | The ticket this session holds, as `<map>/<number>`, and ` +N` when it holds N more. The map name is truncated to 20 characters with `…`; the number is printed as stored. Hidden when the session holds none. |
@@ -138,7 +138,8 @@ The segments are joined by ` · `, in this order:
   - A dead process shows `down ⚠`, whatever the cache says.
   - A live process shows the cached readiness: `up` or `starting`. A cached `down` or `unknown`
     beside a live process shows `?` until the next writer runs, and so does any other value.
-    After a relaunch (Claude Code starting a new server once the previous one died) that writer
+    After a relaunch (Claude Code starting a new server once the previous one died, which it does
+    at the next ivy-tools call of a headless session and not in an interactive one) that writer
     is the PostToolUse of the same ivy-tools call: `mcp/activity.py` records `up` when the live
     server is newer than the recorded `down` (Statusline Repair 62). Until 62 the `?` stayed
     until some later ivy-tools call.
@@ -169,6 +170,7 @@ The segments are joined by ` · `, in this order:
     running. It ends at `ready` or `failed`.
   - `model:off` means the pre-warm finished without a model token: the model stage was not
     requested or never reached, and the model builds on the first tool call that needs it.
+    Model pre-warm is off by default, so a fresh session reads `model:off` until that call.
   - `model:starting` is a server whose log shows no pre-warm yet.
   - `model:?` means nothing was recorded, because no log of this session's server was readable.
   - The engine logs no token when a build starts, and none when a rebuild lands inside its
@@ -178,13 +180,22 @@ The segments are joined by ` · `, in this order:
   at `PANTHER_IVY_STATUSLINE_GLOBAL_TIMEOUT`. Apart from `model:building !`, no segment carries a
   `!`.
 - **`[ivy: initializing]`** appears when neither this session's file nor the group file exists
-  yet. One file is enough to render its own half.
+  yet. One file is enough to render its own half. A session start writes this session's file, and
+  the group file only when it has a workflow to record or clear. So a session with no id, or one
+  whose own file cannot be written, shows the token until something is recorded in `default/`.
 - **`[ivy: cache error]`** marks an unreadable file: corrupt, not a JSON object, or a `version`
   other than 1. The token stands where that file's first segment would be (`wf` for the group
-  file, `lsp` for the session file), and the file's other segments (`test`; `tk`, `mcp` and
-  `model`) are left out. When both files are unreadable, the token is all the Ivy half shows.
+  file, `lsp` for the session file). An unreadable session file also leaves out `tk`, `sp`, `mcp`
+  and `model`, and with it goes the session's selection: the bar names no protocol and reads
+  `default/` as the group file. An unreadable group file leaves out nothing more. When the session
+  file and the group file the bar then reads are both unreadable, the token is all the Ivy half
+  shows.
+  An unreadable group file keeps its token until the next write to it, which replaces it. That
+  holds for `default/` too, the group file when no workspace is selected: a session start that has
+  nothing new to record there leaves it as it is.
 - **`[ivy: jq missing]`** means `jq` is not on `PATH`.
-- **No session id on stdin** gives `lsp:? · mcp:? · model:?`, no badge, no `tk` and no per-session test file.
+- **No session id on stdin** gives `lsp:? · mcp:? · model:?`, no badge, no `tk` and no `test`.
+  With no `default/` file either, the bar is `[ivy: initializing]`.
 
 Two windows in one workspace show their own badge, `tk`, `lsp`, `mcp`, `model` and `test`, and
 share the protocol and `wf`.
@@ -228,8 +239,7 @@ root gets your global statusline only, and no hook writes for it.
 
 ```
 cache/<hash>/
-├── default/statusline.json               # workspace            (Workspace-wide section)
-└── <group>/statusline.json               # workflow, test_file  (Per-protocol sections)
+└── <group>/statusline.json               # workflow  (the Per-protocol section)
 
 <Session folder>/
 ├── statusline-session.json               # this session's mcp, lsp, model, claim, selection  (Session sections)
@@ -252,9 +262,10 @@ entry per group, `{"version": 1, "groups": {"<group>": {"test_file": {...}}}}`, 
 the bar shows the new group's test. Both files last as long as the Session folder.
 
 A render reads the selected group's file, this session's file and this session's current-test
-file, with one `jq` pass each. It reads no other partition. The `test` segment prefers this
-session's entry for its group and falls back to the group file's `test_file`. A current-test file
-that is corrupt, or whose `version` is not 1, counts as none, with no `[ivy: cache error]` token.
+file, with one `jq` pass each. It reads no other partition. The `test` segment shows this
+session's entry for its group, and is hidden when there is none: a `test_file` that an earlier
+version left in a group file is not read. A current-test file that is corrupt, or whose `version`
+is not 1, counts as none, with no `[ivy: cache error]` token.
 
 Sessions on an older plugin snapshot still write `<group>/sessions/<sid>/overlay.json` and
 `sessions/<sid>/session.json` in the cache. The renderer does not read them; the SessionStart sweep
@@ -264,8 +275,7 @@ drains them.
 
 | Hook | Event | Writes | File |
 |---|---|---|---|
-| `workspace/detect.py` | SessionStart | `workspace` (`root`, `detected_at`) | `default/` |
-| | | `selection` (`group`, `set_by`): this session's selection, its own choice else the starting workspace | session file |
+| `workspace/detect.py` | SessionStart | `selection` (`group`, `set_by`): this session's selection, its own choice else the starting workspace | session file |
 | | | a provisional `mcp: starting`, when this session's server is on its way | session file |
 | `mcp/indexing-wait.py` | SessionStart | the final `mcp`, `lsp` as this session's LSP log reads, and `model` as its MCP log reads | session file |
 | `statusline/sync.py` | SessionStart; PostToolUse `ivy_workflow_state` and `ivy_workspace` | `workflow`, mirrored from the active-workflow flag and cleared when there is none | the selected group's file |
@@ -278,11 +288,12 @@ drains them.
 | `mcp/health.py` | PreToolUse, every ivy-tools call | `mcp`: `up` with `latency_ms`, `down`, or `unknown` | session file |
 | `mcp/activity.py` | PostToolUse, every ivy-tools call | `mcp`: `up` over a recorded `down` or `unknown`, only when a live PID file of this session's is newer than that record (the heal after a relaunch); nothing otherwise | session file |
 | `mcp/indexing-ready.py` | PreToolUse, every ivy-tools call | `lsp`, as this session's LSP log reads (`ready`, `indexing` with `{phase, done, total}`, `starting`, `down`, `unknown`), and `model` beside it in the same write, as its MCP log reads (`ready`, `building` with `late` past the deadline, `failed`, `off`, `starting`) | session file |
-| `render/workflow-aware-annotation.py` | PostToolUse, a `Write` or `Edit` of a `.ivy` file | `test_file` (`basename`, `path`) | this session's entry for its group in the current-test file; the group file when the hook input names no session |
+| `render/workflow-aware-annotation.py` | PostToolUse, a `Write` or `Edit` of a `.ivy` file | `test_file` (`basename`, `path`) | this session's entry for its group in the current-test file; nothing when the hook input names no session |
 
 Every write goes through `hooks/scripts/lib/statusline_cache/`, under an `fcntl` lock on a sibling
-`.lock` file, and ends in an atomic replace. A section write replaces the whole section. The
-shared files refuse `mcp`, `lsp`, `model`, `claim` and `selection`, and the session file refuses everything else. No hook removes this session's two files. Each write
+`.lock` file, and ends in an atomic replace. A section write replaces the whole section. A
+hook names a section, never a file: `catalogue.py` in that package declares the file of each one, and a
+write of a section it does not declare is refused. No hook removes this session's two files. Each write
 returns what happened, and the calling hook's line says it, for example `recorded mcp status to
 <path>`, or `not recorded (no workspace root)`. A result the hook never reads puts
 `WARN: <sections> write result unread: …` on its line instead (ticket 39). At SessionStart, `workspace/detect.py` also removes

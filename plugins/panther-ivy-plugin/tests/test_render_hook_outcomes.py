@@ -29,6 +29,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._hook_run import plugin_python
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -46,7 +48,7 @@ def _load():
     mod = importlib.util.module_from_spec(spec)
     # Registered before execution: the script's dataclasses resolve their
     # (string, PEP 563) annotations through ``sys.modules[cls.__module__]``,
-    # and on 3.10 an unregistered module makes that lookup return None.
+    # and an unregistered module makes that lookup return None.
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     return mod
@@ -325,7 +327,7 @@ class TestResolveRecord:
 class TestMain:
     def test_file_and_manifest_render_the_fixture(self, manifest: Path):
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT), "--file", str(FIXTURE), "--manifest", str(manifest)],
+            [plugin_python(), str(SCRIPT), "--file", str(FIXTURE), "--manifest", str(manifest)],
             capture_output=True, text=True, timeout=30, env=os.environ.copy(),
         )
         assert proc.returncode == 0, proc.stderr
@@ -335,14 +337,14 @@ class TestMain:
 
     def test_a_missing_record_is_reported_not_an_error(self, tmp_path: Path):
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT), "--file", str(tmp_path / "absent.jsonl")],
+            [plugin_python(), str(SCRIPT), "--file", str(tmp_path / "absent.jsonl")],
             capture_output=True, text=True, timeout=30, env=os.environ.copy(),
         )
         assert proc.returncode == 0, proc.stderr
         assert "No outcome record" in proc.stdout
 
 
-def _run(inv, ts, event, hook, agent=None, end_ts=None, outcome="noop", warnings=None):
+def _run_rows(inv, ts, event, hook, agent=None, end_ts=None, outcome="noop", warnings=None):
     """A start row, and an end row unless ``end_ts`` is None, naming ``agent``.
 
     ``agent`` is ``(agent_id, agent_type)``; None writes neither key, the shape
@@ -377,16 +379,16 @@ def _agent_rows() -> list[dict]:
     """
     t = "2026-09-21T10:00:"
     return [
-        *_run("m1", t + "00.000Z", "PreToolUse", "mcp/health.py", MAIN, t + "00.010Z"),
-        *_run("e3", t + "01.000Z", "PostToolUse", _FMT, EXPLORE_2),
-        *_run("m2", t + "02.000Z", "UserPromptSubmit", "prompt/style.py", MAIN, t + "02.010Z"),
-        *_run("n1", t + "03.000Z", "Notification", "observability/observe.py", MAIN, t + "03.010Z"),
-        *_run("e1", t + "04.000Z", "PreToolUse", "mcp/health.py", EXPLORE_1, t + "04.010Z"),
-        *_run("e2", t + "05.000Z", "PreToolUse", "mcp/health.py", EXPLORE_2, t + "05.010Z"),
-        *_run("g1", t + "06.000Z", "PreToolUse", "mcp/health.py", GENERAL, t + "06.010Z"),
-        *_run("s1", t + "07.000Z", "SubagentStop", "record/agent-dispatch.py", STOP_ONLY, t + "07.010Z"),
-        *_run("k1", t + "08.000Z", "PreToolUse", "mcp/health.py", None, t + "08.010Z"),
-        *_run("m3", t + "30.000Z", "Stop", "record/turn-end.py", MAIN, t + "30.010Z"),
+        *_run_rows("m1", t + "00.000Z", "PreToolUse", "mcp/health.py", MAIN, t + "00.010Z"),
+        *_run_rows("e3", t + "01.000Z", "PostToolUse", _FMT, EXPLORE_2),
+        *_run_rows("m2", t + "02.000Z", "UserPromptSubmit", "prompt/style.py", MAIN, t + "02.010Z"),
+        *_run_rows("n1", t + "03.000Z", "Notification", "observability/observe.py", MAIN, t + "03.010Z"),
+        *_run_rows("e1", t + "04.000Z", "PreToolUse", "mcp/health.py", EXPLORE_1, t + "04.010Z"),
+        *_run_rows("e2", t + "05.000Z", "PreToolUse", "mcp/health.py", EXPLORE_2, t + "05.010Z"),
+        *_run_rows("g1", t + "06.000Z", "PreToolUse", "mcp/health.py", GENERAL, t + "06.010Z"),
+        *_run_rows("s1", t + "07.000Z", "SubagentStop", "record/agent-dispatch.py", STOP_ONLY, t + "07.010Z"),
+        *_run_rows("k1", t + "08.000Z", "PreToolUse", "mcp/health.py", None, t + "08.010Z"),
+        *_run_rows("m3", t + "30.000Z", "Stop", "record/turn-end.py", MAIN, t + "30.010Z"),
     ]
 
 
@@ -477,7 +479,7 @@ class TestTheAgents:
         record.write_text("".join(json.dumps(r) + "\n" for r in _agent_rows()))
         proc = subprocess.run(
             [
-                sys.executable, str(SCRIPT), "--file", str(record),
+                plugin_python(), str(SCRIPT), "--file", str(record),
                 "--manifest", str(manifest), "--agent", "general-purpose",
             ],
             capture_output=True, text=True, timeout=30, env=os.environ.copy(),
@@ -504,7 +506,7 @@ class TestTheWarnedRuns:
         """Two runs of one hook, one per agent, then one run of another hook."""
         t = "2026-09-21T10:00:"
         return [
-            *_run(
+            *_run_rows(
                 "w1",
                 t + "00.000Z",
                 "PostToolUse",
@@ -514,7 +516,7 @@ class TestTheWarnedRuns:
                 outcome="message",
                 warnings=first,
             ),
-            *_run(
+            *_run_rows(
                 "w2",
                 t + "01.000Z",
                 "PostToolUse",
@@ -524,7 +526,7 @@ class TestTheWarnedRuns:
                 outcome="message",
                 warnings=second,
             ),
-            *_run(
+            *_run_rows(
                 "w3", t + "02.000Z", "PreToolUse", "mcp/health.py", MAIN, t + "02.010Z"
             ),
         ]

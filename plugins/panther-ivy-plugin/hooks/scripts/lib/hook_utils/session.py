@@ -336,7 +336,7 @@ def resolve_session_id_with_source(
         hook_input: Parsed hook stdin, when the caller has it.
         claude_pid: The Claude Code process whose record step 5 reads; this
             process's parent when omitted. A launcher passes its own ``$PPID``,
-            because the ``python3`` it runs this in is its child, not Claude's.
+            because the Python it runs this in is its child, not Claude's.
 
     Returns:
         ``(id, source)``: the id and ``"payload"``, the environment variable's

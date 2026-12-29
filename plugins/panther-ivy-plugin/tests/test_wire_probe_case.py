@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._stand_in_claude import search_path, write_claude
+
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 PROBE = PLUGIN_ROOT / "scripts" / "probe"
 CASES = PROBE / "cases"
@@ -153,6 +155,33 @@ class TestACaseScoredByItsChecksIsResolved:
         case = {"prompt": "go", "expect": {"scored_by": "checks", "turns": [{"message": 1, "says": [item]}]}}
         with pytest.raises(CaseRefused, match="VOID.*turns"):
             _load(tmp_path, case)
+
+    @pytest.mark.parametrize("key", ["hook_says", "hook_lacks"])
+    @pytest.mark.parametrize(
+        "item",
+        [{"regex": "("}, {"regex": "a", "contains": "a"}, {}],
+        ids=["a regex that does not compile", "both a regex and a literal", "neither"],
+    )
+    def test_a_malformed_hook_line_item_is_refused(self, tmp_path, key, item):
+        # Workflow Navigation Landing 39: a hook's user line is read like the session's text.
+        case = {"prompt": "go", "expect": {"scored_by": "checks", "turns": [{"message": 1, key: [item]}]}}
+        with pytest.raises(CaseRefused, match="VOID.*turns"):
+            _load(tmp_path, case)
+
+    @pytest.mark.parametrize(
+        "item",
+        [{"check": "was"}, {}, {"check": "was_row", "before_first_tool_call": True}, "was_row"],
+        ids=["an unknown check", "no check", "a key the check does not read", "not a mapping"],
+    )
+    def test_a_malformed_block_item_is_refused(self, tmp_path, item):
+        case = {"prompt": "go", "expect": {"scored_by": "checks", "turns": [{"message": 1, "block": [item]}]}}
+        with pytest.raises(CaseRefused, match=r"VOID: expect\.turns\[1\]\.block"):
+            _load(tmp_path, case)
+
+    def test_the_two_block_checks_load(self, tmp_path):
+        block = [{"check": "was_row"}, {"check": "state_row"}]
+        case = {"prompt": "go", "expect": {"scored_by": "checks", "turns": [{"message": 1, "block": block}]}}
+        assert _load(tmp_path, case).as_spec()["expect"]["turns"][0]["block"] == block
 
     def test_a_turn_entry_must_name_its_message(self, tmp_path):
         case = {"prompt": "go", "expect": {"scored_by": "checks", "turns": [{"says": [{"contains": "x"}]}]}}
@@ -676,10 +705,7 @@ class Probe:
         shutil.copytree(PROBE, self.dir, ignore=shutil.ignore_patterns("cases", "__pycache__"))
         (self.dir / "cases").mkdir()
         self.bin = root / "bin"
-        self.bin.mkdir()
-        claude = self.bin / "claude"
-        claude.write_text(_STUB_CLAUDE)
-        claude.chmod(0o755)
+        write_claude(self.bin, _STUB_CLAUDE)
         self.work = root / "work"
         self.work.mkdir()
         self.out = root / "out"
@@ -688,7 +714,7 @@ class Probe:
         # No IVY_* or GIT_* variable reaches the child: an inherited GIT_DIR would point the
         # harness's repository lookup at another tree.
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("IVY_", "GIT_", "PYTHONPATH"))}
-        self.env["PATH"] = f"{self.bin}{os.pathsep}{self.env.get('PATH', '')}"
+        self.env["PATH"] = search_path(self.bin)
         self.env["TMPDIR"] = str(self.temp)
 
     def case(self, body: dict) -> None:

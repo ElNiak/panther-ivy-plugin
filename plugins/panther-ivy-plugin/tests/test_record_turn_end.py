@@ -18,11 +18,12 @@ from __future__ import annotations
 import importlib
 import json
 import os
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests._hook_run import plugin_python, run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -68,14 +69,13 @@ def _run_hook(
     so a run reads only the values its test sets: the shell that launches the
     suite may carry either name.
     """
-    env = os.environ.copy()
-    env.pop(_CAPTURE_OPTION_ENV, None)
-    env.pop(_CAPTURE_VARIABLE, None)
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    env["IVY_SESSION_ID"] = session_id
+    env = {
+        "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
+        "IVY_SESSION_ID": session_id,
+        "TMPDIR": str(tmp_path),
+    }
 
     flag_dir = tmp_path / "observability" / "sessions" / session_id
-    env["TMPDIR"] = str(tmp_path)
 
     if session_active:
         flag_dir.mkdir(parents=True, exist_ok=True)
@@ -97,24 +97,19 @@ def _run_hook(
         if seed_journal is not None and not journal.exists():
             journal.write_text(yaml.safe_dump(seed_journal))
 
-    import subprocess
-
     env.update(extra_env or {})
     named = session_id if payload_session is _SAME else payload_session
     payload: dict = {} if named is None else {"session_id": named}
     if stop_hook_active:
         payload["stop_hook_active"] = True
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=10,
+    return run_hook_script(
+        SCRIPT,
+        payload,
         env=env,
-        cwd=str(tmp_path),
+        unset=[_CAPTURE_OPTION_ENV, _CAPTURE_VARIABLE],
+        cwd=tmp_path,
+        timeout=10,
     )
-    assert proc.returncode == 0, f"Hook exited {proc.returncode}: {proc.stderr}"
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
 
 
 def _summary_file(tmp_path: Path, session_id: str = "test-session-42") -> Path:
@@ -374,8 +369,8 @@ class TestG6Record:
     journal, so it writes the record itself:
 
     * the batch is `apply_dedup(extract_candidates(journal, since, T))`, where
-      T is this turn's `turn_end` ts and `since` is the newest g6
-      `gate_verdict`'s ts, or "" (ruling 3);
+      T is this turn's `turn_end` ts and `since` is the ts of the newest g6
+      `gate_verdict` that supersedes none, or "" (ruling 3);
     * a non-empty batch writes `gate_dispatched{g6, candidate_count, since_ts,
       turn_end_ts}` at EVERY turn end -- refreshed, never deduplicated
       (ruling 2, which overrides the cross-map note);
@@ -496,6 +491,50 @@ class TestG6Record:
         (record,) = self._g6_records(self._events(tmp_path))
         assert record["payload"]["since_ts"] == verdict["ts"]
         assert record["payload"]["candidate_count"] == 1
+
+    def test_a_vote_closed_again_does_not_move_the_window(self, tmp_path):
+        """Its row answers the same request as the first, so the learnings recorded
+        between the two were never put to a vote."""
+        first = self._g6_verdict(120)
+        again = self._g6_verdict(60)
+        again["payload"]["supersedes"] = first["event_id"]
+        between = self._learning(90, "recorded between the two")
+        self._turn(tmp_path, seed=[self._learning(180), first, between, again])
+
+        (record,) = self._g6_records(self._events(tmp_path))
+        assert record["payload"]["since_ts"] == first["ts"]
+        assert record["payload"]["candidate_count"] == 1
+
+    def test_of_two_votes_the_newest_opens_the_window(self, tmp_path):
+        """Also when a late reply closed that one again."""
+        newest = self._g6_verdict(120)
+        again = self._g6_verdict(60)
+        again["payload"]["supersedes"] = newest["event_id"]
+        seed = [self._g6_verdict(180), self._learning(150), newest]
+        self._turn(tmp_path, seed=[*seed, self._learning(90, "b"), again])
+
+        (record,) = self._g6_records(self._events(tmp_path))
+        assert record["payload"]["since_ts"] == newest["ts"]
+        assert record["payload"]["candidate_count"] == 1
+
+    def test_what_is_recorded_during_the_vote_is_in_the_next_batch(self, tmp_path):
+        """The verdict names the record it answers, and that record says where its batch ended."""
+        ended = self._ago(150)
+        record = {
+            **self._learning(149),
+            "type": "gate_dispatched",
+            "payload": {"gate": "g6", "trigger": "t", "artifact": None, "turn_end_ts": ended},
+            "event_id": "g6r000000149",
+        }
+        verdict = self._g6_verdict(60)
+        verdict["payload"]["dispatch_event_id"] = record["event_id"]
+        seed = [self._learning(180), record, self._learning(90, "recorded during the vote"), verdict]
+        out = self._turn(tmp_path, seed=seed)
+
+        written = self._g6_records(self._events(tmp_path))[-1]
+        assert written["payload"]["since_ts"] == ended
+        assert written["payload"]["candidate_count"] == 1
+        assert f"1 fresh candidate(s) since {ended}" in out["systemMessage"]
 
     def test_g6s_own_unsound_verdict_is_not_a_candidate(self, tmp_path):
         """The verdict sits AT the window's inclusive lower bound.
@@ -846,7 +885,7 @@ class TestTheSessionSummaryAtATurnEnd:
             }
         )
         proc = subprocess.run(
-            [sys.executable, str(HOOK_SCRIPTS_DIR / "render" / "summary" / "main.py")],
+            [plugin_python(), str(HOOK_SCRIPTS_DIR / "render" / "summary" / "main.py")],
             input=json.dumps({"session_id": self.SID}),
             capture_output=True,
             text=True,
@@ -860,3 +899,105 @@ class TestTheSessionSummaryAtATurnEnd:
             f"[ivy-summary] recorded session summary (1 workflow section(s)) to {target}"
         )
         assert target.read_bytes() == at_turn_end
+
+
+class TestAStateFolderThatMayNotBeWritten:
+    """The turn end is refused: the line says so, and the rest of the run goes on."""
+
+    def test_the_line_claims_no_row_and_the_summary_is_still_written(self, tmp_path):
+        folder = tmp_path / "protocol-testing" / "bgp" / ".panther-ivy"
+        _run_hook(tmp_path, session_active=True, workflow="refine", phase="1")
+        journal = folder / "workflow-journal.yaml"
+        before = journal.read_bytes()
+        (folder / "workflow-journal.yaml.lock").unlink()
+        summary = _summary_file(tmp_path)
+        summary.unlink()
+        # A run that seeds no flag: the folder is closed to the helper as well.
+        folder.chmod(0o555)
+        try:
+            out = _run_hook(
+                tmp_path, session_active=True, extra_env={"IVY_WORKSPACE_ROOT": str(tmp_path)}
+            )
+        finally:
+            folder.chmod(0o755)
+
+        msg = out["systemMessage"]
+        assert "[ivy-hook] ERROR" not in msg, msg
+        assert f"[ivy-journal] turn_end not written to {journal}: PermissionError: " in msg, msg
+        assert (
+            "; turn_end append REJECTED (see warning); "
+            "G6: not counted (no turn_end row to bound the batch); "
+        ) in msg, msg
+        assert "appended to journal" not in msg, msg
+        assert journal.read_bytes() == before
+        assert summary.exists()
+
+    def test_a_row_of_another_type_does_not_cost_the_batch(self, tmp_path):
+        ts = "2026-01-01T10:00:00+00:00"
+        payload = {"kind": "candidate_learning", "summary": ["not", "text"]}
+        out = _run_hook(
+            tmp_path,
+            session_active=True,
+            workflow="refine",
+            phase="1",
+            seed_journal=[{"ts": ts, "type": "progress", "payload": payload}],
+        )
+        assert "G6: gate_dispatched g6 (1 fresh candidate(s)" in out["systemMessage"], out
+
+
+class TestARowThatCannotBeRead:
+    """A row that is not a mapping, or whose payload is not one, costs the turn end nothing."""
+
+    @pytest.mark.parametrize(
+        "damaged",
+        [
+            "bare text",
+            None,
+            ["a", "list"],
+            {"type": "gate_verdict", "payload": "text"},
+            {"type": "verify_result", "payload": ["PASS"]},
+        ],
+        ids=repr,
+    )
+    def test_the_batch_is_counted_and_the_summary_written(
+        self, tmp_path, damaged
+    ):
+        whole = {
+            "ts": "2026-01-01T10:00:00+00:00",
+            "type": "progress",
+            "workflow": "refine",
+            "payload": {"kind": "candidate_learning", "summary": "whole"},
+            "event_id": "0123456789ab",
+            "session_id": "test-session-42",
+        }
+        if isinstance(damaged, dict):
+            damaged = {**whole, "event_id": "ba9876543210", **damaged}
+        out = _run_hook(
+            tmp_path,
+            session_active=True,
+            workflow="refine",
+            phase="1",
+            seed_journal=[damaged, whole],
+        )
+        msg = out["systemMessage"]
+        assert "[ivy-hook] ERROR" not in msg, msg
+        assert "G6: gate_dispatched g6 (1 fresh candidate(s)" in msg, msg
+        assert "; recorded session summary (1 workflow section(s)) to " in msg, msg
+        journal = tmp_path / "protocol-testing" / "bgp" / ".panther-ivy" / "workflow-journal.yaml"
+        rows = yaml.safe_load(journal.read_text())
+        assert rows[:2] == [damaged, whole]
+        assert [row["type"] for row in rows[2:]] == ["turn_end", "gate_dispatched"]
+
+    def test_the_summary_still_counts_a_row_with_a_null_payload(self, tmp_path):
+        row = {
+            "ts": "2026-01-01T10:00:00+00:00",
+            "type": "error",
+            "workflow": "refine",
+            "payload": None,
+            "event_id": "0123456789ab",
+            "session_id": "test-session-42",
+        }
+        _run_hook(
+            tmp_path, session_active=True, workflow="refine", phase="1", seed_journal=[row]
+        )
+        assert "- Errors recorded: 1\n" in _summary_file(tmp_path).read_text()

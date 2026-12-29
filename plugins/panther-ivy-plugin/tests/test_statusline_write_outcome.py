@@ -22,21 +22,27 @@ from pathlib import Path
 
 import pytest
 
+from tests._statusline_files import (
+    current_test_file,
+    door,
+    group_file,
+    session_file,
+)
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 
 import lib.statusline_cache as sc  # noqa: E402
-import lib.statusline_cache.current_test as current_test_mod  # noqa: E402
-import lib.statusline_cache.shared as shared_mod  # noqa: E402
+import lib.statusline_cache.handle as handle_mod  # noqa: E402
 
 SESSION = "00893aaf-19fa-41d2-8238-13269b9b3ca0"
 
 
 @pytest.fixture
 def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A workspace the ``*_from_hook`` wrappers resolve through the env override."""
+    """A workspace the handle resolves through the env override."""
     root = tmp_path / "panther_ivy"
     (root / "protocol-testing").mkdir(parents=True)
     monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(root))
@@ -62,228 +68,208 @@ def read_only() -> Iterator[Callable[[Path], None]]:
 
 
 def _default_file(ws: Path) -> Path:
-    return sc.cache_path_for(str(ws), "default")
+    return group_file(ws)
 
 
 def _current_test_file(ws: Path) -> Path:
-    return sc.current_test_path_for(str(ws), SESSION)
+    return current_test_file(ws, SESSION)
 
 
-# Every write function, called so that it writes into the ``default``
-# partition of ``ws`` (or into the session's current-test file).
-_WRITERS: dict[str, Callable[[Path], object]] = {
-    "update_section": lambda ws: sc.update_section(
-        str(ws), "workflow", {"status": "up"}
+def _session_file(ws: Path) -> Path:
+    return session_file(ws, SESSION)
+
+
+# One write into each file the library keeps, and the file it must name.
+_WRITES: dict[str, tuple[dict[str, dict], Callable[[Path], Path]]] = {
+    "the group's cache": ({"workflow": {"status": "up"}}, _default_file),
+    "the session's file": ({"mcp": {"status": "up"}}, _session_file),
+    "two sections": (
+        {"mcp": {"status": "up"}, "lsp": {"status": "ready"}},
+        _session_file,
     ),
-    "update_sections": lambda ws: sc.update_sections(
-        str(ws), {"workflow": {"status": "up"}, "workspace": {"status": "ready"}}
-    ),
-    "update_from_hook": lambda ws: sc.update_from_hook("workflow", {"status": "up"}),
-    "update_sections_from_hook": lambda ws: sc.update_sections_from_hook(
-        {"workflow": {"status": "up"}, "workspace": {"protocol": "bgp"}}
-    ),
-    "update_current_test": lambda ws: sc.update_current_test(
-        str(ws), SESSION, {"test_file": {"basename": "a.ivy"}}
-    ),
-    "update_current_test_from_hook": lambda ws: sc.update_current_test_from_hook(
-        SESSION, {"test_file": {"basename": "a.ivy"}}, None
+    "the current-test file": (
+        {"test_file": {"basename": "a.ivy"}},
+        _current_test_file,
     ),
 }
-_CURRENT_TEST_WRITERS = frozenset(
-    {"update_current_test", "update_current_test_from_hook"}
-)
-
-
-def _target(name: str, ws: Path) -> Path:
-    return (
-        _current_test_file(ws) if name in _CURRENT_TEST_WRITERS else _default_file(ws)
-    )
 
 
 class TestEveryWriterReturnsAnOutcome:
-    @pytest.mark.parametrize("name", sorted(_WRITERS))
+
+    @pytest.mark.parametrize("name", sorted(_WRITES))
     def test_a_landed_write_names_its_file(self, ws: Path, name: str):
-        outcome = _WRITERS[name](ws)
+        sections, target = _WRITES[name]
+
+        outcome = sc.Statusline(SESSION).write(sections)
 
         assert isinstance(outcome, sc.WriteOutcome), outcome
         assert outcome.written is True
         assert outcome.reason is None
-        assert outcome.path == _target(name, ws)
+        assert outcome.path == target(ws)
         assert outcome.path.is_file()
         assert outcome.rebuilt is False
         assert outcome.sections_lost == 0
 
-    def test_clear_section_names_its_file_and_what_it_removed(self, ws: Path):
-        sc.update_section(str(ws), "workflow", {"name": "build"}, active_group="bgp")
+    def test_a_clear_names_its_file_and_what_it_removed(self, ws: Path):
+        door(ws, group="bgp").write({"workflow": {"name": "build"}})
 
-        outcome = sc.clear_section(str(ws), "workflow", active_group="bgp")
+        outcome = door(ws, group="bgp").clear("workflow")
 
         assert isinstance(outcome, sc.WriteOutcome)
         assert outcome.written is True
-        assert outcome.path == sc.cache_path_for(str(ws), "bgp")
-        assert outcome.previous == {"name": "build"}
+        assert outcome.path == group_file(ws, "bgp")
+        assert outcome.previous == {"workflow": {"name": "build"}}
+        assert outcome.prior("workflow") == {"name": "build"}
         assert "workflow" not in json.loads(outcome.path.read_text())
 
     def test_clearing_an_absent_section_writes_nothing_and_says_why(self, ws: Path):
-        sc.update_section(str(ws), "workflow", {"name": "build"}, active_group="bgp")
-        sc.clear_section(str(ws), "workflow", active_group="bgp")
+        door(ws, group="bgp").write({"workflow": {"name": "build"}})
+        door(ws, group="bgp").clear("workflow")
 
-        outcome = sc.clear_section(str(ws), "workflow", active_group="bgp")
+        outcome = door(ws, group="bgp").clear("workflow")
 
         assert outcome.written is False
         assert outcome.reason == "nothing to clear"
         assert outcome.previous is None
 
     def test_clearing_a_missing_file_writes_nothing_and_says_why(self, ws: Path):
-        outcome = sc.clear_section(str(ws), "workflow", active_group="bgp")
+        outcome = door(ws, group="bgp").clear("workflow")
 
         assert outcome.written is False
         assert outcome.reason == "nothing to clear"
-        assert outcome.path == sc.cache_path_for(str(ws), "bgp")
+        assert outcome.path == group_file(ws, "bgp")
         assert not outcome.path.exists()
 
 
 class TestPreviousIsReadUnderTheLock:
-    def test_a_single_section_write_returns_the_section_it_replaced(self, ws: Path):
-        first = sc.update_section(str(ws), "workspace", {"protocol": "bgp"})
-        second = sc.update_section(str(ws), "workspace", {"protocol": "quic"})
 
-        assert first.previous is None
-        assert second.previous == {"protocol": "bgp"}
+    def test_a_write_gives_the_value_it_replaced(self, ws: Path):
+        first = door(ws).write({"workflow": {"name": "build"}})
+        second = door(ws).write({"workflow": {"name": "review"}})
+
+        assert first.previous == {"workflow": None}
+        assert first.prior("workflow") is None
+        assert second.previous == {"workflow": {"name": "build"}}
+        assert second.prior("workflow") == {"name": "build"}
 
     def test_a_multi_section_write_maps_each_section_to_its_prior_value(self, ws: Path):
-        sc.update_section(str(ws), "workspace", {"protocol": "bgp"})
+        door(ws, SESSION).write({"claim": {"tickets": ["12"]}})
 
-        outcome = sc.update_sections(
-            str(ws), {"workspace": {"protocol": "quic"}, "workflow": {"status": "up"}}
+        outcome = door(ws, SESSION).write(
+            {"claim": {"tickets": []}, "selection": {"group": "bgp"}}
         )
 
-        assert outcome.previous == {"workspace": {"protocol": "bgp"}, "workflow": None}
+        assert outcome.previous == {"claim": {"tickets": ["12"]}, "selection": None}
 
-    def test_the_current_test_file_maps_each_section_to_its_prior_value(self, ws: Path):
-        sc.update_current_test(str(ws), SESSION, {"test_file": {"basename": "a.ivy"}})
+    def test_the_current_test_file_maps_its_section_to_its_prior_value(self, ws: Path):
+        door(ws, SESSION).write({"test_file": {"basename": "a.ivy"}})
 
-        outcome = sc.update_current_test(
-            str(ws), SESSION, {"test_file": {"basename": "b.ivy"}}
-        )
+        outcome = door(ws, SESSION).write({"test_file": {"basename": "b.ivy"}})
 
         assert outcome.previous == {"test_file": {"basename": "a.ivy"}}
 
+    def test_a_refused_write_has_no_prior_value(self, ws: Path):
+        """No file was looked at, and asking for the prior value must not raise."""
+        outcome = door(ws, "../escape").write({"mcp": {"status": "up"}})
+
+        assert outcome.previous is None
+        assert outcome.prior("mcp") is None
+
 
 class TestAFailedWriteIsReportedNotRaised:
-    @pytest.mark.parametrize("name", sorted(_WRITERS))
-    def test_an_unwritable_partition_is_a_permission_error(
+
+    @pytest.mark.parametrize("name", sorted(_WRITES))
+    def test_an_unwritable_folder_is_a_permission_error(
         self, ws: Path, read_only, name: str
     ):
-        read_only(_target(name, ws).parent)
+        sections, target = _WRITES[name]
+        read_only(target(ws).parent)
 
-        outcome = _WRITERS[name](ws)
+        outcome = sc.Statusline(SESSION).write(sections)
 
         assert outcome.written is False
         assert outcome.reason == "write failed: PermissionError", outcome.reason
-        assert outcome.path == _target(name, ws)
+        assert outcome.path == target(ws)
         assert outcome.rebuilt is False
 
-    def test_clear_section_in_an_unwritable_partition(self, ws: Path, read_only):
-        sc.update_section(str(ws), "workflow", {"name": "build"}, active_group="bgp")
-        read_only(sc.cache_path_for(str(ws), "bgp").parent)
+    def test_a_clear_in_an_unwritable_partition(self, ws: Path, read_only):
+        door(ws, group="bgp").write({"workflow": {"name": "build"}})
+        read_only(group_file(ws, "bgp").parent)
 
-        outcome = sc.clear_section(str(ws), "workflow", active_group="bgp")
+        outcome = door(ws, group="bgp").clear("workflow")
 
         assert outcome.written is False
         assert outcome.reason == "write failed: PermissionError"
 
-    @pytest.mark.parametrize("name", ["update_section", "update_current_test"])
+    @pytest.mark.parametrize("name", ["the group's cache", "the current-test file"])
     def test_an_unserialisable_value_leaves_no_temp_file(self, ws: Path, name: str):
-        """``_atomic_write`` caught ``OSError`` only, so a ``TypeError`` from
-        ``json.dump`` left a ``.statusline-*.json.tmp`` beside the cache.
-        """
-        if name == "update_section":
-            outcome = sc.update_section(str(ws), "workflow", {"status": object()})
-        else:
-            outcome = sc.update_current_test(
-                str(ws), SESSION, {"test_file": {"basename": object()}}
-            )
+        """``json.dump`` raises ``TypeError`` midway; the temp file goes with it."""
+        sections, target = _WRITES[name]
+        unserialisable = {section: {"value": object()} for section in sections}
+
+        outcome = door(ws, SESSION).write(unserialisable)
 
         assert outcome.written is False
         assert outcome.reason == "write failed: TypeError"
-        leftovers = list(_target(name, ws).parent.glob("*.tmp"))
+        leftovers = list(target(ws).parent.glob("*.tmp"))
         assert leftovers == [], leftovers
 
-    @pytest.mark.parametrize(
-        "call",
-        [
-            lambda: sc.update_from_hook("workflow", {"status": "up"}),
-            lambda: sc.update_sections_from_hook({"workflow": {"status": "up"}}),
-        ],
-        ids=["update_from_hook", "update_sections_from_hook"],
-    )
+    @pytest.mark.parametrize("name", sorted(_WRITES))
     def test_a_raising_root_resolver_is_an_outcome(
-        self, ws: Path, monkeypatch: pytest.MonkeyPatch, call
+        self, ws: Path, monkeypatch: pytest.MonkeyPatch, name: str
     ):
+        """The constructor keeps what the resolver raised, for each verb to say."""
+
         def _boom():
             raise RuntimeError("resolver broke")
 
-        monkeypatch.setattr(shared_mod, "launcher_workspace_root", _boom)
+        monkeypatch.setattr(handle_mod, "launcher_workspace_root", _boom)
+        sections, _target = _WRITES[name]
 
-        outcome = call()
+        statusline = sc.Statusline(SESSION)
 
-        assert outcome.written is False
-        assert outcome.reason == "write failed: RuntimeError"
-        assert outcome.path is None
+        for outcome in (
+            statusline.write(sections),
+            statusline.clear(next(iter(sections))),
+            statusline.start_launch(),
+        ):
+            assert outcome.written is False
+            assert outcome.reason == "write failed: RuntimeError"
+            assert outcome.path is None
+        assert statusline.read(next(iter(sections))) is None
 
-    def test_the_current_test_wrapper_catches_its_resolver(
-        self, ws: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("section", ["workflow", "test_file"])
+    def test_a_group_that_is_no_text_is_an_outcome_and_raises_nothing(
+        self, ws: Path, section: str
     ):
-        def _boom(*_a, **_k):
-            raise RuntimeError("resolver broke")
+        statusline = sc.Statusline(SESSION, ["bgp"])
 
-        monkeypatch.setattr(current_test_mod, "launcher_workspace_root", _boom)
-
-        outcome = sc.update_current_test_from_hook(
-            SESSION, {"test_file": {"basename": "a"}}, None
-        )
+        outcome = statusline.write({section: {"name": "x"}})
 
         assert outcome.written is False
-        assert outcome.reason == "write failed: RuntimeError"
-        assert outcome.path is None
+        assert outcome.reason == "write failed: TypeError"
+        assert statusline.read(section) is None
 
 
 class TestNoWorkspace:
 
-    @pytest.mark.parametrize(
-        "call",
-        [
-            lambda: sc.update_from_hook("workflow", {"status": "up"}),
-            lambda: sc.update_sections_from_hook({"workflow": {"status": "up"}}),
-            lambda: sc.update_current_test_from_hook(
-                SESSION, {"test_file": {"basename": "a"}}, None
-            ),
-        ],
-        ids=[
-            "update_from_hook",
-            "update_sections_from_hook",
-            "update_current_test_from_hook",
-        ],
-    )
+    @pytest.mark.parametrize("name", sorted(_WRITES))
     def test_no_root_is_no_workspace_and_no_path(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
     ):
         monkeypatch.delenv("IVY_WORKSPACE_ROOT", raising=False)
         empty = tmp_path / "empty"
         empty.mkdir()
         monkeypatch.chdir(empty)
 
-        outcome = call()
+        outcome = sc.Statusline(SESSION).write(_WRITES[name][0])
 
         assert outcome.written is False
         assert outcome.reason == "no workspace root"
         assert outcome.path is None
 
     def test_an_unsafe_session_id_is_named(self, ws: Path):
-        outcome = sc.update_current_test_from_hook(
-            "../escape", {"test_file": {"basename": "a"}}, None
-        )
+        outcome = sc.Statusline("../escape").write({"test_file": {"basename": "a"}})
 
         assert outcome.written is False
         assert outcome.reason == "unsafe session id"
@@ -337,13 +323,13 @@ class TestARebuildIsReported:
         body, lost = _CORRUPT_BODIES[case]
         _seed(_default_file(ws), body)
 
-        outcome = sc.update_section(str(ws), "workflow", {"status": "down"})
+        outcome = door(ws).write({"workflow": {"status": "down"}})
 
         assert outcome.written is True
         assert outcome.rebuilt is True
         assert outcome.sections_lost == lost
         healed = json.loads(outcome.path.read_text())
-        assert healed["version"] == sc.CACHE_VERSION
+        assert healed["version"] == 1
         assert healed["workflow"]["status"] == "down"
 
     @pytest.mark.parametrize("case", sorted(_CORRUPT_CURRENT_TEST_BODIES))
@@ -352,19 +338,17 @@ class TestARebuildIsReported:
         body, lost = _CORRUPT_CURRENT_TEST_BODIES[case]
         _seed(_current_test_file(ws), body)
 
-        outcome = sc.update_current_test(
-            str(ws), SESSION, {"test_file": {"basename": "a"}}
-        )
+        outcome = door(ws, SESSION).write({"test_file": {"basename": "a"}})
 
         assert outcome.written is True
         assert outcome.rebuilt is True
         assert outcome.sections_lost == lost
 
     def test_a_multi_section_write(self, ws: Path):
-        _seed(_default_file(ws), _CORRUPT_BODIES["wrong version"][0])
+        _seed(_session_file(ws), _CORRUPT_BODIES["wrong version"][0])
 
-        outcome = sc.update_sections_from_hook(
-            {"workflow": {"status": "up"}, "workspace": {"status": "ready"}}
+        outcome = sc.Statusline(SESSION).write(
+            {"mcp": {"status": "up"}, "lsp": {"status": "ready"}}
         )
 
         assert (outcome.written, outcome.rebuilt, outcome.sections_lost) == (True, True, 2)
@@ -376,35 +360,35 @@ class TestARebuildIsReported:
         carries the Workspace root stamp every write adds (Statusline Repair
         ticket 18, 09 Q3).
         """
-        path = sc.cache_path_for(str(ws), "bgp")
+        path = group_file(ws, "bgp")
         _seed(path, json.dumps({"version": 2, "workflow": {"name": "x"}}))
 
-        outcome = sc.clear_section(str(ws), "workflow", active_group="bgp")
+        outcome = door(ws, group="bgp").clear("workflow")
 
         assert (outcome.written, outcome.rebuilt, outcome.sections_lost) == (True, True, 1)
         assert json.loads(path.read_text()) == {
-            "version": sc.CACHE_VERSION,
+            "version": 1,
             "root": str(sc.workspace_root_for(str(ws))),
         }
 
     def test_a_missing_file_is_not_a_rebuild(self, ws: Path):
-        outcome = sc.update_section(str(ws), "workflow", {"status": "up"})
+        outcome = door(ws).write({"workflow": {"status": "up"}})
 
         assert (outcome.rebuilt, outcome.sections_lost) == (False, 0)
 
     def test_a_healthy_file_is_not_a_rebuild(self, ws: Path):
-        sc.update_section(str(ws), "workspace", {"status": "ready"})
+        door(ws, SESSION).write({"claim": {"tickets": []}})
 
-        outcome = sc.update_section(str(ws), "workflow", {"status": "up"})
+        outcome = door(ws, SESSION).write({"mcp": {"status": "up"}})
 
         assert (outcome.rebuilt, outcome.sections_lost) == (False, 0)
-        assert "workspace" in json.loads(outcome.path.read_text())
+        assert "claim" in json.loads(outcome.path.read_text())
 
     def test_a_rebuild_whose_write_failed_replaced_nothing(self, ws: Path, read_only):
         _seed(_default_file(ws), "not json")
         read_only(_default_file(ws).parent)
 
-        outcome = sc.update_section(str(ws), "workflow", {"status": "up"})
+        outcome = door(ws).write({"workflow": {"status": "up"}})
 
         assert (outcome.written, outcome.rebuilt) == (False, False)
         assert _default_file(ws).read_text() == "not json"
@@ -417,7 +401,7 @@ class TestARebuildIsReported:
         _seed(path, json.dumps({"version": 1, "workspace": {"status": "ready"}}))
         os.chmod(path, 0o200)
         try:
-            outcome = sc.update_section(str(ws), "workflow", {"status": "up"})
+            outcome = door(ws).write({"workflow": {"status": "up"}})
         finally:
             os.chmod(path, 0o600)
 
@@ -436,40 +420,52 @@ class TestSkipIfDecidesUnderTheLock:
     """
 
     def test_a_held_predicate_writes_nothing(self, ws: Path):
-        first = sc.update_section(str(ws), "workspace", {"protocol": "bgp"})
+        first = door(ws, SESSION).write({"selection": {"group": "bgp"}})
         before = first.path.read_bytes()
         seen: list[dict | None] = []
 
-        outcome = sc.update_section(
-            str(ws),
-            "workspace",
-            {"protocol": "bgp"},
+        outcome = door(ws, SESSION).write(
+            {"selection": {"group": "bgp"}},
             skip_if=lambda current: seen.append(current) or True,
         )
 
-        assert seen == [{"protocol": "bgp"}]
+        assert seen == [{"group": "bgp"}]
         assert outcome.written is False
         assert outcome.reason == sc.UNCHANGED == "unchanged"
-        assert outcome.previous == {"protocol": "bgp"}
+        assert outcome.prior("selection") == {"group": "bgp"}
         assert outcome.path == first.path
         assert first.path.read_bytes() == before
 
     def test_a_false_predicate_writes(self, ws: Path):
-        sc.update_section(str(ws), "workspace", {"protocol": "bgp"})
+        door(ws).write({"workflow": {"name": "build"}})
 
-        outcome = sc.update_from_hook(
-            "workspace", {"protocol": "quic"}, skip_if=lambda current: False
+        outcome = sc.Statusline("").write(
+            {"workflow": {"name": "review"}}, skip_if=lambda current: False
         )
 
         assert outcome.written is True
-        assert outcome.previous == {"protocol": "bgp"}
-        assert json.loads(outcome.path.read_text())["workspace"]["protocol"] == "quic"
+        assert outcome.prior("workflow") == {"name": "build"}
+        assert json.loads(outcome.path.read_text())["workflow"]["name"] == "review"
+
+    def test_each_section_is_asked_for_itself(self, ws: Path):
+        """The predicate sees one section's value, and holds that section back alone."""
+        door(ws, SESSION).write({"claim": {"n": 1}, "selection": {"n": 2}})
+
+        outcome = door(ws, SESSION).write(
+            {"claim": {"n": 8}, "selection": {"n": 9}},
+            skip_if=lambda current: current == {"n": 1},
+        )
+
+        assert outcome.written is True
+        assert outcome.previous == {"claim": {"n": 1}, "selection": {"n": 2}}
+        body = json.loads(outcome.path.read_text())
+        assert (body["claim"], body["selection"]) == ({"n": 1}, {"n": 9})
 
     def test_a_held_predicate_leaves_an_unreadable_file_alone(self, ws: Path):
         _seed(_default_file(ws), "not json")
 
-        outcome = sc.update_from_hook(
-            "workspace", {"protocol": ""}, skip_if=lambda current: current is None
+        outcome = sc.Statusline("").write(
+            {"workflow": {"name": "build"}}, skip_if=lambda current: current is None
         )
 
         assert outcome.reason == "unchanged"

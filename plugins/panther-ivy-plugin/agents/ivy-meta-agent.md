@@ -11,6 +11,10 @@ tools:
   - Write
   - Bash
   - Skill
+  - ToolSearch
+  - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_status
+  - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace
+  - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state
 disallowedTools: []
 skills:
   - meta-self-mod-ops
@@ -42,7 +46,7 @@ Return ≤ 800 words total. JSON shape:
 {
   "claim": "1-3 sentence verdict — what was attempted, outcome, gate state (≤ 60 words)",
   "evidence_paths": ["protocol-testing/<file>:<line>", "..."],   // ≤ 6 entries
-  "gate_status": "SOUND | UNSOUND | ABSTAIN | NOT_APPLICABLE",
+  "gate_status": "SOUND | UNSOUND | ABSTAIN | OWED | NOT_APPLICABLE",
   "next_dispatch_hint": "≤ 30 words; null if work is complete",
   "tool_invocations": 0   // integer count, no transcript
 }

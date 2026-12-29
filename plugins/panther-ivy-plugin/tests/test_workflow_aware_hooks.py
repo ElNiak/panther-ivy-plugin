@@ -1,14 +1,13 @@
-#!/usr/bin/env python3
 """Tests for workflow-aware hook scripts (post-write)."""
 
 import json
 import os
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 import yaml
+
+from tests._hook_run import run_hook_script
 
 POST_WRITE_SCRIPT = str(
     Path(__file__).resolve().parent.parent
@@ -37,52 +36,34 @@ def _make_workflow_env(tmpdir: str) -> dict:
     return env
 
 
+def _run_hook(payload: dict, env: dict | None) -> dict | None:
+    """Run the hook in an empty folder, with ``env`` as its whole environment."""
+    with tempfile.TemporaryDirectory() as isolated_cwd:
+        return run_hook_script(
+            POST_WRITE_SCRIPT, payload, env=env or os.environ,
+            inherit=False, cwd=isolated_cwd, timeout=5,
+        ) or None
+
+
 def _run_post_write(file_path: str, env: dict | None = None) -> dict | None:
     # With a session, as the runtime sends it: without one the outcome
     # record's "not written" WARN leads the line (hook-review ticket 44).
-    input_data = json.dumps(
-        {"session_id": "workflow-aware-test", "tool_input": {"file_path": file_path}}
+    return _run_hook(
+        {"session_id": "workflow-aware-test", "tool_input": {"file_path": file_path}}, env
     )
-    with tempfile.TemporaryDirectory() as isolated_cwd:
-        result = subprocess.run(
-            [sys.executable, POST_WRITE_SCRIPT],
-            input=input_data,
-            capture_output=True,
-            text=True,
-            timeout=5,
-            env=env or os.environ.copy(),
-            cwd=isolated_cwd,
-        )
-    assert result.returncode == 0, f"Hook exited {result.returncode}: {result.stderr}"
-    if result.stdout.strip():
-        return json.loads(result.stdout)
-    return None
 
 
 def _run_agent(subagent_type: str, env: dict | None = None) -> dict | None:
     """Invoke the hook's Agent branch and return the parsed envelope."""
-    input_data = json.dumps(
-        {
-            "tool_name": "Agent",
-            "tool_input": {
-                "subagent_type": subagent_type,
-                "prompt": "Verify protocol-testing/bgp/bgp_stack/bgp_connection.ivy",
-            },
-            "session_id": "11111111-2222-3333-4444-555555555555",
-        }
-    )
-    with tempfile.TemporaryDirectory() as isolated_cwd:
-        result = subprocess.run(
-            [sys.executable, POST_WRITE_SCRIPT],
-            input=input_data,
-            capture_output=True,
-            text=True,
-            timeout=5,
-            env=env or os.environ.copy(),
-            cwd=isolated_cwd,
-        )
-    assert result.returncode == 0, f"Hook exited {result.returncode}: {result.stderr}"
-    return json.loads(result.stdout) if result.stdout.strip() else None
+    payload = {
+        "tool_name": "Agent",
+        "tool_input": {
+            "subagent_type": subagent_type,
+            "prompt": "Verify protocol-testing/bgp/bgp_stack/bgp_connection.ivy",
+        },
+        "session_id": "11111111-2222-3333-4444-555555555555",
+    }
+    return _run_hook(payload, env)
 
 
 def test_agent_dispatch_writes_no_active_agent_section():
@@ -147,23 +128,3 @@ def test_post_write_non_ivy_file_silent():
     assert "hookSpecificOutput" not in output or (
         "additionalContext" not in output["hookSpecificOutput"]
     )
-
-
-if __name__ == "__main__":
-    tests = [
-        test_post_write_no_workflow_suggests_review,
-        test_post_write_active_workflow_suppresses_the_hint_not_the_report,
-        test_post_write_non_ivy_file_silent,
-    ]
-    passed = 0
-    failed = 0
-    for test in tests:
-        try:
-            test()
-            print(f"  PASS: {test.__name__}")
-            passed += 1
-        except Exception as e:
-            print(f"  FAIL: {test.__name__}: {e}")
-            failed += 1
-    print(f"\n{passed}/{passed + failed} tests passed")
-    sys.exit(1 if failed else 0)

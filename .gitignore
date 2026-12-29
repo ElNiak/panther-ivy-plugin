@@ -1,3 +1,10 @@
 
 # --- dev caches (untracked 2026-07-23) ---
 .pre-commit-cache/
+
+# --- the commit guard's environment ---
+.venv-guard
+
+# --- local working files (untracked 2026-11-04, kept on disk) ---
+docs/superpowers/
+plugins/panther-ivy-plugin/.harness-audit/

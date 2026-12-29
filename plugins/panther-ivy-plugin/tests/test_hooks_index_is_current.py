@@ -15,17 +15,18 @@ cannot drift for longer than one test run.
 If this fails after a hook change, the fix is to re-run the renderer, never to
 edit the INDEX by hand::
 
-    python3 scripts/render-hooks-index.py
+    scripts/start-python.sh scripts/render-hooks-index.py
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
+import subprocess
 from pathlib import Path
-from types import ModuleType
 
 import pytest
+
+from tests._hook_run import plugin_python
 
 pytestmark = pytest.mark.unit
 
@@ -35,23 +36,13 @@ INDEX = PLUGIN_ROOT / "hooks" / "scripts" / "INDEX.md"
 HOOKS_JSON = PLUGIN_ROOT / "hooks" / "hooks.json"
 
 
-def _load_renderer() -> ModuleType:
-    """Import the hyphenated script by path, as `test_readme_counts.py` does."""
-    spec = importlib.util.spec_from_file_location("render_hooks_index", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 @pytest.fixture(scope="module")
-def renderer() -> ModuleType:
-    return _load_renderer()
-
-
-@pytest.fixture(scope="module")
-def rendered(renderer: ModuleType) -> str:
-    return renderer.render(renderer._load_hooks())
+def rendered(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """What the script writes today, written beside the test and not over the INDEX."""
+    output = tmp_path_factory.mktemp("index") / "INDEX.md"
+    # The script reads no variable, so it gets none of the session's.
+    subprocess.run([plugin_python(), str(SCRIPT), "--output", str(output)], env={}, check=True)
+    return output.read_text(encoding="utf-8")
 
 
 def test_index_matches_a_fresh_render(rendered: str) -> None:
@@ -66,7 +57,7 @@ def test_index_matches_a_fresh_render(rendered: str) -> None:
     missing = [ln for ln in fresh_lines if ln not in on_disk_lines]
     raise AssertionError(
         "hooks/scripts/INDEX.md is out of date with hooks.json. "
-        "Re-run `python3 scripts/render-hooks-index.py` -- do not hand-edit.\n"
+        "Re-run `scripts/start-python.sh scripts/render-hooks-index.py` -- do not hand-edit.\n"
         f"  claims hooks.json does not support ({len(stale)}):\n    "
         + "\n    ".join(stale[:20])
         + f"\n  registrations it omits ({len(missing)}):\n    "
@@ -100,3 +91,10 @@ def test_the_renderer_actually_reads_hooks_json(rendered: str) -> None:
         f"rendered INDEX has {len(bullets)} entries for {registrations} "
         "registrations -- the renderer is dropping rows"
     )
+    # "By event" comes first and keeps the order of hooks.json.
+    assert [ln.split(" — ")[1] for ln in bullets[:registrations]] == [
+        f"`{block['matcher']}`" if block.get("matcher") else "(no matcher)"
+        for blocks in events.values()
+        for block in blocks
+        for _ in block.get("hooks", [])
+    ], "the rendered INDEX does not name the matcher each hook is registered on"

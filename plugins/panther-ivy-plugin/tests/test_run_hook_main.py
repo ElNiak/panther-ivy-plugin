@@ -34,6 +34,8 @@ import time
 
 import pytest
 
+from tests._hook_run import plugin_python, run_hook_script
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -109,14 +111,14 @@ def _run(
 ):
     """Write the throwaway hook, run it, return the completed process."""
     script = _script(body, tmp_path, argv_name, event, event_expr)
-    env = os.environ.copy()
-    if env_extra:
-        env.update(env_extra)
-    return subprocess.run(
-        [sys.executable, str(script)],
-        input=json.dumps(DEFAULT_PAYLOAD if payload is None else payload),
-        capture_output=True, text=True, timeout=30,
-        env=env, cwd=None if cwd is None else str(cwd),
+    return run_hook_script(
+        script,
+        DEFAULT_PAYLOAD if payload is None else payload,
+        env={**os.environ, **(env_extra or {})},
+        inherit=False,
+        cwd=cwd,
+        timeout=30,
+        raw=True,
     )
 
 
@@ -235,7 +237,7 @@ class TestGuardCannotItselfCrash:
             if __name__ == "__main__":
                 run_hook_main("NotARealEvent", main)
         """))
-        proc = subprocess.run([sys.executable, str(script)], input="{}",
+        proc = subprocess.run([plugin_python(), str(script)], input="{}",
                               capture_output=True, text=True, timeout=20,
                               env=os.environ.copy())
         assert proc.returncode == 0
@@ -755,7 +757,7 @@ class TestSigterm:
             tmp_path, argv_name="slow-hook.py",
         )
         proc = subprocess.Popen(
-            [sys.executable, str(script)],
+            [plugin_python(), str(script)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, env=os.environ.copy(),
         )

@@ -45,7 +45,8 @@ them had a live parent**. Two consequences for this file, both mechanical:
 The sandbox-safe half of the same rule -- the table-driven cases that inject a
 ``ps`` snapshot instead of spawning anything -- lives in
 ``test_cleanup_ownership.py``. These cases stay here because only a real
-process table can show that the rule reaches the real ``ps`` output.
+process table can show that the rule reaches the real ``ps`` output. They
+skip where ``ps`` cannot be read (:func:`tests._ps.require_ps`).
 
 Deliberate deviation from the B1c brief's suggested seeding technique
 ("seed a PID file for a non-existent pid"): a dead-pid-only seed only
@@ -67,6 +68,9 @@ import time
 from pathlib import Path
 
 import pytest
+
+from tests._hook_run import run_hook_script
+from tests._ps import require_ps
 
 pytestmark = pytest.mark.unit
 
@@ -128,16 +132,7 @@ def _seed_pid_file(workspace_hash: str, tag: str, pid: int) -> Path:
 
 
 def _run_hook(cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        input=json.dumps({}),
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(cwd),
-        env=env,
-        timeout=20,
-    )
+    return run_hook_script(SCRIPT, env=env, inherit=False, cwd=cwd, raw=True)
 
 
 # Spawns the real decoy, records its pid where the test can read it, and
@@ -267,6 +262,7 @@ def test_phase_two_kills_orphan_matching_resolved_workspace(tmp_path):
     clause: ticket 34 spares a candidate whose parent is alive, and a decoy
     spawned directly by pytest has one.
     """
+    require_ps()
     workspace_root = (
         tmp_path / "panther" / "plugins" / "services" / "testers" / "panther_ivy"
     )
@@ -326,6 +322,7 @@ def test_phase_two_ignores_embedded_non_word_boundary_match(tmp_path):
     ``test_cleanup_ownership.py``'s injected table, where every candidate's
     parentage is stated explicitly.
     """
+    require_ps()
     workspace_root = (
         tmp_path / "panther" / "plugins" / "services" / "testers" / "panther_ivy"
     )
@@ -384,6 +381,7 @@ def test_phase_two_never_kills_a_live_workers_child_process(tmp_path):
     it *uncounted*, since its parent being a live candidate would otherwise
     also make it "untracked but parented" and double-count it in the line.
     """
+    require_ps()
     workspace_root = (
         tmp_path / "panther" / "plugins" / "services" / "testers" / "panther_ivy"
     )
@@ -487,6 +485,7 @@ def test_phase_two_spares_a_tracked_live_process(tmp_path):
     in ``test_cleanup_ownership.py``, where a tracked candidate is given a
     dead parent and is still spared.
     """
+    require_ps()
     workspace_root = _seed_workspace(tmp_path)
     env = _base_env(tmp_path)
     _seed_dead_pid_file(workspace_root)
@@ -532,6 +531,7 @@ def test_phase_two_spares_a_process_whose_binary_lives_under_the_root(tmp_path):
     isolates the ``--workspace`` requirement on its own; the isolated form is
     in ``test_cleanup_ownership.py``.
     """
+    require_ps()
     workspace_root = _seed_workspace(tmp_path)
     env = _base_env(tmp_path)
     _seed_dead_pid_file(workspace_root)
@@ -565,6 +565,7 @@ def test_phase_two_spares_a_workspace_flag_naming_a_sibling_root(tmp_path):
     Ticket 34 adds a live parent here too (pytest's), so the sibling-root
     rule is no longer the only thing saving this decoy.
     """
+    require_ps()
     workspace_root = _seed_workspace(tmp_path)
     env = _base_env(tmp_path)
     _seed_dead_pid_file(workspace_root)
@@ -603,6 +604,7 @@ def test_phase_two_kills_orphan_with_equals_form_workspace_flag(tmp_path):
     exits at once: since ticket 34 a candidate with a live parent is spared,
     so a pytest-parented decoy could not reach the kill this case asserts.
     """
+    require_ps()
     workspace_root = _seed_workspace(tmp_path)
     env = _base_env(tmp_path)
     _seed_dead_pid_file(workspace_root)
@@ -910,8 +912,8 @@ class TestAKillOnlySweepIsReported:
     And the orphan sweep must run on a session whose sessions directory holds
     nothing yet: the PID-file walks read an absent directory as empty.
 
-    No `ps` anywhere in this class: `_kill_orphans` is patched, which is what
-    keeps it out of the sandbox's ``/bin/ps``-refused failure set.
+    No `ps` anywhere in this class: `_kill_orphans` is patched, so it runs
+    where ``ps`` cannot be read.
     """
 
     def test_a_kill_only_sweep_is_not_a_noop(self, tmp_path, monkeypatch, capsys):
@@ -998,6 +1000,29 @@ class TestPhaseOneJudgesThisRootsFilesOnly:
         assert asked == []
         assert "[ivy-noop]" in message, message
         assert "; 1 of another workspace root left)" in message, message
+
+    @pytest.mark.parametrize(("minutes", "kept"), [(0, True), (4, True), (6, False)])
+    def test_an_empty_file_is_kept_while_it_is_young(
+        self, tmp_path, monkeypatch, capsys, minutes, kept
+    ):
+        """A launcher makes its PID file a moment before the PID is in it, or ends in between."""
+        _prepare_env(tmp_path, monkeypatch)
+        empty = _seed_pid_file(_root_hash(tmp_path), "sess-own", 900101)
+        empty.write_text("")
+        unreadable = _seed_pid_file(_root_hash(tmp_path), "sess-own", 900102)
+        unreadable.write_text("not a pid\n")
+        for path in (empty, unreadable):
+            os.utime(path, (time.time() - 60 * minutes,) * 2)
+        mod = _load_module()
+        asked = self._dead_and_asked(monkeypatch, mod)
+
+        self._drive(monkeypatch, mod, tmp_path)
+
+        message = _emitted(capsys)
+        assert empty.exists() is kept
+        assert unreadable.exists(), "a file with bytes in it is not an abandoned one"
+        assert asked == []
+        assert ("[ivy-noop]" if kept else "1 stale PIDs cleared") in message, message
 
     def test_no_workspace_root_looks_at_no_file(self, tmp_path, monkeypatch):
         """Without a root no file can be told to be this root's, a dead one included."""

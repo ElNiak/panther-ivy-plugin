@@ -86,7 +86,6 @@ so a single script services every delivery path without duplication.
 
 from __future__ import annotations
 
-import json
 import re
 import sys
 from collections.abc import Callable
@@ -104,11 +103,7 @@ from lib.hook_utils import (  # noqa: E402
 )
 from lib.statusline_cache import (  # noqa: E402
     UNCHANGED,
-    NoWorkspaceRoot,
-    cache_path_for,
-    clear_section,
-    update_section,
-    update_session_section_from_hook,
+    Statusline,
 )
 from lib import server_evidence, ticket_claim  # noqa: E402
 from lib.hook_utils.session import payload_session_id  # noqa: E402
@@ -133,7 +128,8 @@ def _set_protocol(hook_input: dict) -> str | None:
         ``tool_input.protocol`` on a PostToolUse ``ivy_workflow_state`` set;
         ``None`` on every other event, tool, action or shape. An
         ``ivy_workspace`` set declares ``group``, not ``protocol``: a
-        ``protocol`` key there is undeclared, dropped by the server, and proves
+        ``protocol`` key there is undeclared. The server refuses such a call,
+        and one on an engine from before the refusal drops the key, so it proves
         nothing about which flag was written (ticket 17, when this hook began
         firing on ``ivy_workspace`` too).
     """
@@ -201,38 +197,6 @@ def _home_to_mirror(
     return homes[0] if len(homes) == 1 else None
 
 
-def _read_cache_workflow(
-    workspace_root: str,
-    active_group: str,
-) -> dict | None:
-    """Return the existing cache ``workflow`` section for this active_group.
-
-    The lookup is partition-scoped so a session in ``active_group=quic`` does
-    not see ``active_group=bgp``'s prior workflow value when computing the
-    ``(was: <prev>)`` chunk of the T3 banner.
-
-    A body that is not a JSON object reads as no section. It raised
-    ``AttributeError`` on ``[]`` into the crash guard until ticket 17 (found
-    landing 12); ``ValueError`` covers bytes that are not text as well as bad
-    JSON. A root with no Workspace root has no section to read (Statusline
-    Repair ticket 18): ``cache_path_for`` raises for it, and that must not
-    reach the crash guard.
-    """
-    try:
-        path = cache_path_for(workspace_root, active_group)
-    except NoWorkspaceRoot:
-        return None
-    if not path.exists():
-        return None
-    try:
-        with open(path) as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return None
-    section = data.get("workflow") if isinstance(data, dict) else None
-    return section if isinstance(section, dict) else None
-
-
 # The events at which this hook refreshes Session sections instead of mirroring the
 # workflow (Statusline Repair ticket 53, from 51's R3): every prompt and every turn end.
 _TURN_BOUNDARY_EVENTS = frozenset({"UserPromptSubmit", "Stop"})
@@ -295,9 +259,9 @@ _TURN_BOUNDARY_SECTIONS = (
 def _unchanged(value: dict) -> Callable[[dict | None], bool]:
     """A ``skip_if`` holding when the current section equals ``value``, ``last_checked_at`` aside.
 
-    Every write of a section in ``_SECTIONS_WITH_TIMESTAMP`` stamps it, so the stamp would make
-    every reading a change. Any other key counts: ``late: true`` appearing or going is one (52's
-    Comment on 53). The predicate runs under the session file's lock.
+    Every write of a section that the catalogue declares ``stamped`` stamps it, so the stamp would
+    make every reading a change. Any other key counts: ``late: true`` appearing or going is one
+    (52's Comment on 53). The predicate runs under the session file's lock.
     """
 
     def holds(current: dict | None) -> bool:
@@ -444,6 +408,7 @@ def _refresh_session_sections(event_name: str, hook_input: dict) -> None:
         emit_noop(event_name, f"no panther_ivy workspace detected; {names} not refreshed")
         return
 
+    statusline = Statusline(session_id)
     recorded: list[str] = []
     quiet: list[str] = []
     for name, read, unread in _TURN_BOUNDARY_READERS:
@@ -451,12 +416,10 @@ def _refresh_session_sections(event_name: str, hook_input: dict) -> None:
         if value is None:
             quiet.append(f"{name} not read ({unread}); nothing recorded")
             continue
-        outcome = update_session_section_from_hook(
-            session_id, name, value, skip_if=_unchanged(value)
-        )
+        outcome = statusline.write({name: value}, skip_if=_unchanged(value))
         if outcome.written:
             recorded.append(
-                f"{name}: {_describe(value)} (was: {_describe(outcome.previous)}) "
+                f"{name}: {_describe(value)} (was: {_describe(outcome.prior(name))}) "
                 f"recorded to {outcome.path}{outcome.rebuild_clause}"
             )
         elif outcome.reason == UNCHANGED:
@@ -550,7 +513,6 @@ def main() -> None:
             "no panther_ivy workspace detected; skipping statusline-cache mirror",
         )
         return
-    workspace_root = str(workspace_root)
 
     # Until hook-review ticket 39 (2026-09-22) a one-shot migration of the
     # pre-partitioning `<wsHash>/statusline.json` ran here on every call;
@@ -566,7 +528,7 @@ def main() -> None:
 
     # Resolve this session's selection once per hook fire so every cache
     # read/write below targets the same partition. A session with no group
-    # selected gets None, which the cache files under `_DEFAULT_GROUP`.
+    # selected gets None, which the library files under the `default` group.
     active_group = session_selection(hook_input).group or None
 
     # A reader (journal map ticket 06, ruling 8): sweep every home for a flag
@@ -581,7 +543,8 @@ def main() -> None:
         _set_protocol(hook_input),
     )
     active = get_active_workflow(protocol_dir) if protocol_dir else None
-    cache_workflow = _read_cache_workflow(workspace_root, active_group)
+    statusline = Statusline(payload_session_id(hook_input) or "", active_group)
+    cache_workflow = statusline.read("workflow")
 
     # Every line below that names a write claims it only when the library's
     # outcome says it landed, and names the file the library targeted
@@ -590,7 +553,7 @@ def main() -> None:
     if not active:
         if cache_workflow:
             prev_name = cache_workflow.get("name") or "<unknown>"
-            cleared = clear_section(workspace_root, "workflow", active_group=active_group)
+            cleared = statusline.clear("workflow")
             emit_hook_output(
                 event_name,
                 additional_context=(
@@ -642,7 +605,7 @@ def main() -> None:
             f"holds non-canonical name '{yaml_workflow}'."
         )
         if cache_workflow is not None:
-            cleared = clear_section(workspace_root, "workflow", active_group=active_group)
+            cleared = statusline.clear("workflow")
             emit_hook_output(
                 event_name,
                 additional_context=(
@@ -696,9 +659,7 @@ def main() -> None:
         )
         return
 
-    synced = update_section(
-        workspace_root, "workflow", new_payload, active_group=active_group
-    )
+    synced = statusline.write({"workflow": new_payload})
 
     if not cache_workflow:
         emit_hook_output(

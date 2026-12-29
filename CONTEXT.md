@@ -11,7 +11,8 @@ terms — how a gate's three critics are counted — are under "How a gate's cri
 layer template's terms are under "How a protocol model is laid out", and the terms for Ivy code in
 shipped text under "Ivy code in shipped text". What counts as shipped, and the two installs a
 user can run, are under "What ships, and to whom". What shipped text may contain is under "What
-shipped text may say".
+shipped text may say". What a commit to this repository must pass is under "What a commit to the plugin
+must pass".
 
 ## Language
 
@@ -43,10 +44,32 @@ The plugin's per-turn procedure: read the turn, classify the intent, route to a 
 gate the result, re-check. It runs every turn, including turns where nothing changes.
 _Avoid_: the orchestrator's workflow, the state machine, the dispatch pipeline.
 
+**Orchestrator entry**:
+The moment a session loads the orchestrator's body (`panther-ivy-plugin:ivy`) in its main thread,
+by a `Skill` call or by the user typing `/ivy`. The entry promise says it comes before the
+session's first ivy-tools call or `.ivy` edit, and again after a compaction. The hooks record it in
+the side-state slot `ORCHESTRATOR_ENTERED`; until it is recorded, each prompt carries the **prompt
+line** asking for it and the **backstop** denies a main-thread ivy-tools call or `.ivy` write. A
+scope command the user typed (`/set-workspace`, `/clear-workspace`) is not an entry and needs none.
+_Avoid_: activation (how the harness selects a skill is a different question), routing (what the
+loop does after entry), loading a skill (any skill loads; only this one is an entry).
+
+**Typed twin**:
+The typed form of a request made in prose, `/ivy <intent> <protocol>`: the command the user could
+have typed for what they asked. Since Workflow Navigation Landing 39 the model writes none; a prose
+turn's first ivy-tools call is its classification row, and a hook shows the twin it carries,
+`[ivy-twin] → /ivy <intent> <protocol>   (say "no" to change it)`, before any work starts. Only
+the five workflows' routes have one; a knowledge question, a change of workspace, a status or a
+stop asked in prose has none. A "no" corrects it.
+_Avoid_: echo (the hook's mechanism, not the thing shown), proposal (the line after a verdict that
+suggests the next step), suggestion.
+
 **Phase**:
-A specialist's own internal step, numbered 0 through 7. The number recorded is that of the last
-phase the specialist finished, written as a string; 0 means none is finished yet. Phases are a
-specialist's business; a user sees one only as progress, never as something to set.
+A specialist's own internal step, numbered 0 through 7. The number recorded is that of
+the last phase the specialist finished, written as a string; 0 means none is finished yet. One
+exception: a builder that an owed gate stops in Phase 3 records 3, and its terminal line calls
+that phase `INCOMPLETE`. Phases are a specialist's business; a user sees one only as progress,
+never as something to set.
 _Avoid_: step, stage, state.
 
 **Stage**:
@@ -86,6 +109,12 @@ A workflow overlay's list of which specialist the loop dispatches next, on which
 the loop's routing decision; it never makes it.
 _Avoid_: pending dispatch, routing rules, transition table.
 
+**Dispatch hint**:
+What a specialist returns when its work needs another agent or the user's answer, since it can call
+neither: `<intent>: <what to do>`, `ask the user: <question>`, or nothing. The orchestrator makes that
+dispatch or asks that question, then dispatches the specialist again when its work is not done.
+_Avoid_: return-and-ask, callback.
+
 **Teaching floor**:
 What the output style keeps whatever a workflow overlay says:
 - the state-by-state walkthrough of a counterexample;
@@ -109,6 +138,34 @@ last time when it ends: one section for each workflow the session ran, then a se
 which is the whole account when it ran none. Its file is named on the turn-end line. The model never
 sees it.
 _Avoid_: turn summary, stop summary, recap.
+
+**Recovered result**:
+An answer to a call of one of the 14 read-only ivy-tools taken from an earlier or concurrent run of
+the same call, because that run kept its result and nothing the result is dated by has changed
+since: the workspace's `.ivy` files and requirement manifests and the model's builds, or, for a
+verification, the files it checked. It is that run's result, verdict included, and its reply header
+names the run (**Recovered from**) and when it finished (**Completed at**). No work runs for it, so
+the engine writes no journal row for it. A recovered verification carries the run's journal row ids,
+and its warnings that a row was not journalled, only to a call of the run's own session and
+`protocol`; any other call gets it without them. It says which run it came from, never that an
+earlier reply was lost. With a `progress_retention` of 0 nothing is kept, so no answer is recovered.
+_Avoid_: cached result (the verification cache's own), retried result, `recovered` (a coverage
+diff's list of requirements newly covered).
+
+**Progress record**:
+One work item of the engine, as `ivy_status(mode="progress")` lists it: a tool call, by its call
+id, or a job, by a stable id (`semantic_model`, `requirement_graph`, `index:<protocol>` or
+`index:all` for a build of stored indexes, or a Language Server's own `compile:<file>`). It says
+where it runs (this server, or the Language Server it delegates to), a call's arguments, its
+phase from the closed set `queued`, `staging`, `running`, `reporting`, `done`, `failed` and
+`cancelled`, a free-text detail, how long it has run and how much of its deadline is
+left, and, in its notes, the facts it keeps beside them: the run a recovered call was answered from,
+the delegating call a Language Server's record runs for, a call that was not sent to its host, a
+compile cache hit, a superseded build, a build past its deadline, and how long a job waited before
+it ran. A finished one stays listed for `progress_retention` seconds, 900 by default. Its phase is
+not a specialist's **Phase**, and the record is not the workflow journal's `progress` row, which the
+model and the hooks append to the journal.
+_Avoid_: progress row (the journal's), task, in-flight entry; phase alone, for the record's.
 
 ### How a workflow ends, and how the journal says why
 
@@ -145,6 +202,17 @@ says nothing about the session ending. Named `session_end` until 2026-09-21: the
 written again, and a row already on disk under it is read back as written.
 _Avoid_: session end (that is the `SessionEnd` *hook event*, a different thing), stop.
 
+**IUT verdict**:
+What one run of a test against an implementation comes to, recorded on its `iut_result` journal row.
+One of a closed set: **NO_VIOLATION_FOUND**, **NON_COMPLIANT**, **TESTER_CRASH**, **IUT_CRASH** or
+**INCONCLUSIVE**. INCONCLUSIVE means this run did not test the implementation, and no violation or
+crash was seen first: for example the tester never finished, it stopped on its own generator limit,
+or it finished without exercising the behaviour under test. PANTHER's grade names the cause; the last
+case is judged from the trace. Always qualified: a bare *verdict* is a gate's, and a **probe
+verdict** has an INCONCLUSIVE of its own.
+_Avoid_: verdict alone, outcome (why a workflow ended), status (a tool's), ABSTAIN (a gate verdict: a
+trace review that cannot decide leaves the IUT verdict as it is).
+
 ### How a decision is recorded
 
 *(Ruled by the Decision Provenance map, tickets 04, 05, 06, 07, 08 and 11, 2026-10-05. Decided, not
@@ -172,8 +240,17 @@ journal field), context (the free text of a `decision` event written before the 
 **Subject**:
 What a determination is about: a requirement tag when there is one, otherwise a file and symbol,
 otherwise a plugin topic. It is data inside the determination and the key that joins determinations
-on one topic — never its address, which is its home.
+on one topic — never its address, which is its home. The file it names is stored relative to the
+Workspace root when it lies under it, absolute when it lies outside; every writer places a file given
+in another form (as given, from its last `protocol-testing/` segment, or under `protocol-testing/`),
+writes one it cannot place as given, and says which to the asker.
 _Avoid_: topic alone, target, destination (the home a row is filed in).
+
+**Source stamp**:
+The commit, the path within its repository and the dirty mark of the file a determination's subject
+names, taken when the determination settled or its subject was last corrected; null, with the reason,
+when that file cannot be found.
+_Avoid_: AI stamp (the models and versions that answered).
 
 **`decision` event**:
 The journal row that points at a determination: a one-line gist and the determination's id, as an
@@ -258,8 +335,10 @@ nothing).
 
 **Correction**:
 An amendment that fixes a determination's subject without touching its answer, keeping the subject it
-replaced. The subject is the only part a correction can reach, because it is the asker's text: what a
-hook computed stays as written, and so does a discrepancy the decider saw in the question.
+replaced. The subject is the only part a correction can reach, because it is the asker's text; the
+source stamp is taken again from the new subject's file, the stamp it displaced kept beside the
+displaced subject. Everything else a hook computed stays as written, and so does a discrepancy the
+decider saw in the question.
 _Avoid_: amendment (the general term), edit, fix.
 
 **Citation**:
@@ -502,20 +581,18 @@ checkout outside PANTHER and a start four or more levels below `protocol-testing
 protocol directory is the root.
 _Avoid_: project root, ivy root.
 
-**Partition**:
-One of a workspace's statusline cache files — `default`, holding the workspace-wide section, or
-one per selected group, holding the per-protocol sections. A session's own statusline files are
-not partitions and are not in the cache: they are in its Session folder (see **Session section**).
-An unreadable partition blanks only its own segments on the bar.
-_Avoid_: bucket, cache file.
+**Statusline section**:
+One named piece of what the status bar shows. A hook names a section; which file it is in, whether a
+write stamps it, whether it may be provisional and what a new launch does to it belong to the
+section's entry in the catalogue, never to the hook. The renderer keeps its own copy of the filing.
+_Avoid_: segment (what the bar draws from it), cache key, field.
 
-**Workspace-wide section**:
-A statusline cache section that describes the one root a workspace has — `workspace` — and so is
-filed in the `default` partition whatever workspace is selected. It names the root alone: which
-workspace a session has selected is that session's own, in its `selection` **Session section**.
-`mcp` and `lsp` were filed here too, on the premise of one server per workspace, until the session
-sections replaced them.
-_Avoid_: shared section, global section.
+**Partition**:
+One of a workspace's statusline cache files, where the per-protocol section is filed: one per
+selected group, and `default` for a session that has selected none. A session's own statusline files
+are not partitions and are not in the cache: they are in its Session folder (see **Session section**).
+While the session's own file is readable, an unreadable partition blanks only the workflow segment on the bar.
+_Avoid_: bucket, cache file.
 
 **Session section**:
 A statusline section that describes this session's own state, filed in the session's statusline
@@ -563,14 +640,14 @@ launcher's log names the failed call and its stand-in, then holds all of the cal
 _Avoid_: fallback (the type of a start directory with no workspace above it), bash fallback.
 
 **Per-protocol section**:
-A statusline cache section that follows the selected workspace — `workflow`, `test_file` — and
-is filed under that group's partition.
+A statusline cache section that follows the selected workspace and is filed under that group's
+partition. There is one, `workflow`.
 _Avoid_: group section, protocol section.
 
 **Current test file**:
 The .ivy file this session last wrote or edited in the selected workspace. The statusline marks it
 when the file no longer exists.
-_Avoid_: active test, focus file, test_file (the cache key).
+_Avoid_: active test, focus file, test_file (its key in the file that holds it).
 
 ### Methodologies
 
@@ -670,9 +747,11 @@ action, seed)` and *can* serve a result; "ledger" unqualified, which is the inje
 The two questions a drift card answers. *Index freshness* is whole-protocol — does `.ivy-index/`
 still describe this tree? *Result freshness* is per-file — is the last recorded result still about
 the bytes on disk? Both grade `fresh | stale_minor | stale_major | absent` on changed files over
-total at the engine's own 10% threshold, so a hook and `ivy_index(status=True)` cannot disagree
-about the same tree. A change to the verified file itself is always `stale_major`, whatever the
-ratio says.
+total at the engine's own 10% threshold, so a hook and `ivy_index(action="status")` cannot
+disagree about the same tree. A change to the verified file itself is always `stale_major`,
+whatever the ratio says. An index stored in another format or built for a protocol of another
+name, or one for which a folder that can hold its files is excluded since its build or no longer
+is, is `stale_major` whatever its files say.
 _Avoid_: "stale" as a bare adjective — it hides which of the two subjects is meant, and which
 grade. Never read `absent` as `fresh`: it means nothing was recorded, not that nothing changed.
 Freshness is also **not** a verdict — a `fresh` INCOMPLETE is a timeout whose bytes have not moved.
@@ -690,8 +769,9 @@ _Avoid_: unnamed agent, absent agent, unspecified agent.
 
 **Hand-back**:
 A subagent's final report delivered by its own hand-back call, not as the result of the dispatch that
-started it. The dispatch's result then carries only a pointer naming the subagent, and the report is
-kept in that subagent's transcript. A reader of a reply reads the hand-back, never the pointer. An
+started it. The dispatch's result then carries the whole report in `handbackReport.text` and, in its
+`content`, only a pointer naming the subagent; the report is also kept in that subagent's transcript.
+A reader of a reply reads the hand-back, never the pointer. An
 agent that ends without one, such as a fork or a named teammate, is read from its last message.
 _Avoid_: hand-off (a workflow passing to its next specialist), the pointer (the sentence in the
 result that says where the hand-back went), return (the reply however it arrived).
@@ -699,8 +779,10 @@ result that says where the hand-back went), return (the reply however it arrived
 **Resumption**:
 An agent that has already returned, sent a message and run again under the same agent id and the
 same transcript. It starts and stops again, and hands back again; the message's result carries the
-pointer, not the dispatch's. A resumed gate critic finishes the one vote it was dispatched to cast,
-so its verdict can fill only its own unreadable slot, never a slot that already read a verdict.
+pointer, not the dispatch's, and can come back while the agent still runs. A resumed gate critic
+finishes the one vote it was dispatched to cast: its readable verdict takes the place of its own
+unreadable vote, whether its round is still open or has closed, and never of a vote that already read
+a verdict. It is counted when the critic stops, or at the message's result when its round has closed.
 _Avoid_: retry and re-dispatch (a new dispatch, with a new agent id: a further voter), follow-up.
 
 ### What the hooks read from the engine's log
@@ -726,8 +808,13 @@ a sentinel; "log line", which is the prose around the token and is never matched
 A server building its semantic model and its requirement graph in the background at start, before
 any tool asks for them. Each is a *pre-warm stage*, not a methodology **Stage**; a pre-warm stage
 that was not requested logs that it was skipped, and is built at the first tool call that needs it.
-The plugin options `enable_prewarm_model` and `enable_prewarm_graph`, or `IVY_LSP_PREWARM_MODEL=0`
-and `IVY_LSP_PREWARM_GRAPH=0`, turn a stage off; only the MCP server has a graph stage.
+In the MCP server a pre-warm also covers the stored-index load: with no stage requested, the server
+reads every protocol's manifest at start, loads nothing more, and loads its stored indexes at the
+first call that needs them, unless a stored index is out of date or was built by another engine,
+which pre-warms both stages. Both stages are off by
+default; the plugin options `enable_prewarm_model` and `enable_prewarm_graph`, or
+`IVY_LSP_PREWARM_MODEL=1` and `IVY_LSP_PREWARM_GRAPH=1`, turn a stage on; only the MCP server has
+a graph stage.
 _Avoid_: warm-up, preload; a bare "stage".
 
 *(The four terms below were ruled by the hook-to-tool-contract effort, ticket 15, 2026-09-18; **Log owner**, the fifth, by its ticket 23 on 2026-09-23; **Log record**, the sixth, on 2026-10-29.)*
@@ -770,10 +857,12 @@ liveness that cannot be established is *undetermined* — not dead.
 _Avoid_: "ready" for a server that is merely up; "down" for one whose liveness could not be checked.
 
 **Relaunch**:
-Claude Code starting a new MCP server for this session, on the next call, after the previous one
-died. The session and its **Launch** are the same: nothing was resumed and nothing was cleared. It
-is also not the user's own `/mcp` restart, which the user asks for while a server may still be
-alive. A relaunch and a restart each leave a second PID file and a second MCP log for one session.
+Claude Code starting a new MCP server for this session, on the next ivy-tools call, after the
+previous one died. It does so in a headless session only: in an interactive one the tools are
+missing until the user's `/mcp`. The session and its **Launch** are the same: nothing was resumed
+and nothing was cleared. It is also not the user's own `/mcp` restart, which the user asks for while
+a server may still be alive. A relaunch and a restart each leave a second PID file and a second MCP
+log for one session.
 _Avoid_: restart (the user's `/mcp`); reconnect; a new launch.
 
 **Log owner**:
@@ -1166,11 +1255,14 @@ _Avoid_: whitelist, ignore list, suppression.
 **Gate fan-out**:
 The three critics dispatched for one gate in one turn, whose descriptions all name that gate. A
 hook counts each return into that gate's tally and, on the third, writes the gate's one verdict and
-tells both the user and the model the outcome and the next step. The fan-out is the unit of one
-vote; three critics dispatched for two gates are not one fan-out. For the five gates that judge how
-a protocol is specified or verified (exploration, modelling, test spec, verification and trace
-analysis), each return also keeps its verdict line, the critic's model and its whole reply, and the
-vote writes what it settled beside the verdict: a SOUND or UNSOUND vote is a determination the gate
+tells both the user and the model the outcome and the next step. A launch, the `Agent` result of a
+critic that runs in the background, is no return and no vote: that critic votes at its SubagentStop,
+and when it is the third, only the user is told and the model reads the verdict in the journal. The
+fan-out is the unit of one vote; three critics dispatched for two gates are not one fan-out. For the
+five gates that judge how a protocol is specified or verified (exploration, modelling, test spec,
+verification and trace analysis), each return also keeps its verdict line, its labelled reason, the critic's number and
+model and its whole reply, and the vote writes what it settled beside the verdict: a SOUND or
+UNSOUND vote is a determination the gate
 decided, about the file the dispatch judged, and an UNSOUND one also opens a work ticket for each
 distinct defect, a pattern at a place, that its replies cite; an ABSTAIN settles nothing and opens a
 question ticket. A tally's home is the home of the dispatch it answers: the fan-out of a gate whose
@@ -1180,29 +1272,37 @@ _Avoid_: "the vote" (the rule applied to a closed tally, not the dispatch), "the
 (which does not say they belong to one gate and one turn), review (a specialist's work).
 
 **Unreadable reply**:
-A critic reply the tally cannot read a verdict from: one with no `VERDICT_*` token, including an
-empty reply, a hand-back the reader could not find, a critic that did not complete, and a critic
-that errored. It is recorded as `UNREADABLE`, counts as ABSTAIN in the vote, and is journalled as
-a return-shape violation, so the fan-out still closes on its third return.
+A critic reply the tally cannot read a verdict from: one that gives no verdict of its own (a quoted
+one does not count), including an empty reply, an empty hand-back, a hand-back the reader could not
+find, a critic that did not complete, and a critic that errored; a launch is none of
+these, nor is a critic in the background that stops with no report: that one gives no vote and no
+violation, and its gate stays owed. The reply is recorded as `UNREADABLE`, counts as ABSTAIN in the vote, and is journalled as a
+return-shape violation, so a fan-out whose three dispatches the tally records still closes on its third return.
 _Avoid_: malformed reply (a malformed reply can still carry a token and be counted), missing vote
 (it is a vote — an ABSTAIN), failed critic (the critic may have run to completion).
 
 **Abandoned fan-out**:
-A gate fan-out still missing a reply when its turn is over, usually because the turn was
-interrupted. It is discarded at the next user prompt with no verdict, both the user and the model
-are told, and the gate stays owed — it is fanned out again from an empty tally.
-_Avoid_: stale tally, timed-out tally (no time limit exists; the next prompt is the only trigger),
-partial verdict (nothing is decided from it).
+A gate fan-out still missing a reply when nothing of it runs any more: its turn is over, usually
+because it was interrupted, and no critic of it runs in the background or after a resumption. It gives
+no verdict, and the gate stays owed; it is fanned out again from an empty tally. A prompt of the user
+discards it, and both the user and the model are told; when the gate is fanned out again before that,
+the new fan-out normally drops it. A fan-out with a critic that has not been seen to stop is not
+abandoned, and a prompt of the user keeps it. Not every critic's end can be seen, so it counts as
+abandoned at a prompt that finds no dispatch, resumption or vote of it in the last ten minutes. A
+notice that Claude Code delivers as a prompt never discards one.
+_Avoid_: stale tally, timed-out tally (time alone ends none: a prompt of the user or the gate's next
+fan-out does), partial verdict (nothing is decided from it).
 
 **Held gate**:
-A gate the loop drains (plan fidelity, exploration, modelling, test spec, verification, trace
-analysis) whose fan-out for this session did not vote SOUND, and whose question the user has not
-answered yet. It holds back specialist work on its protocol, and only there, until the user
-answers accept or fix; the answer is journalled as the gate's verdict with the vote `user`, and
-either answer releases the hold. A hold has no time limit. An UNSOUND vote's GAP tickets outlast
-the answer: while one is open and not deferred, the gate itself may not run again and its critics
-are refused; a ticket clears when it is closed after the repair fixed its finding, or when the user
-defers it.
+A gate on a protocol's work (plan fidelity, exploration, modelling, test spec, verification, trace
+analysis; never the two that judge triage) whose fan-out for this session did not vote SOUND, and
+whose question the user has not answered yet. It holds back specialist work on its protocol, and
+only there, until the user answers accept or fix; the answer is journalled as the gate's verdict
+with the vote `user`, and either answer releases the hold. A hold has no time limit. An UNSOUND
+vote's GAP tickets outlast the answer: while one is open and not deferred, the gate itself may not
+run again on the file it judged and its critics are refused; on another file it runs. A trace
+analysis waits on every file, since each judges a new run. A ticket clears when it is closed after
+the repair fixed its finding, or when the user defers it.
 _Avoid_: blocked gate (the protocol's specialist work waits, not the gate), failed gate (an
 ABSTAIN is not a failure), owed gate (an owed gate has not been fanned out yet).
 
@@ -1221,13 +1321,14 @@ _Avoid_: G6 for what the gate does (it is the gate's id, in journal rows and hoo
 
 **Read-back**:
 A plain-prose rendering of what one tagged assertion literally asserts, written by an auditor that
-sees only the comment-masked source and never the RFC sentence, then put to the user beside that
-sentence. The user's answer, *matches*, *does not match* or *unsure*, is kept with it. A covered
-requirement is *confirmed* when the user said every current read-back of its assertion sites
-matches, *disputed* when one does not, and *unconfirmed* otherwise. A read-back stops counting once
-its predicate is edited. It is a rendering, never a verdict, and it changes no coverage figure.
-*(Ruled by the Wiring Gaps map's ticket 38, 2026-10-08; not landed: the engine's landing is that
-map's ticket 43, and nothing runs a read-back yet.)*
+sees only the comment-masked source and the event the assertion watches, never the RFC sentence, then
+put to the user beside that sentence. The user's answer to that comparison, *matches*, *does not
+match* or *unsure*, is kept with it for that one requirement, and goes when a new rendering takes the
+place of this one. A covered requirement is *confirmed* when the user said that every current
+read-back of it matches, *disputed* when one does not, and *unconfirmed* otherwise. A read-back is
+held against the sources by keyword, predicate, the event it watches (`before send`) and the
+if/else/while tests around it: it stops counting once one of them changes or the assertion loses its
+tag. It is a rendering, never a verdict, and it changes no coverage figure.
 _Avoid_: judged (it counted renderings, not answers), verdict (a gate's), faithfulness check.
 
 ### How a live session is probed
@@ -1277,6 +1378,9 @@ _Avoid_: harness error (bare *harness* is the plugin's scaffolding), probe error
 
 ### Optimising the plugin's own text
 
+*(The optimisation harness is not part of the published plugin; its words are kept because other
+entries refer to them.)*
+
 *(Added by the GEPA context-optimisation effort at charting, 2026-09-11.)*
 
 **Surface**:
@@ -1305,6 +1409,22 @@ _Avoid_: eval (gepa's word for one judge call).
 Writing a candidate back into its surface's source through that surface's writer, on a branch,
 for a human to approve.
 _Avoid_: apply, deploy, merge.
+
+### What a commit to the plugin must pass
+
+**Commit guard**:
+The two git hooks and the command under `.githooks/` that let one branch move only to content that has
+passed the whole suite. The command (`group`) tests content beforehand and writes a **receipt** for it;
+the git hooks only look the receipt up. It is off until a repository's git configuration names the
+branch, so a user's copy never runs it. Always say "git hook" here: "hook" alone is a Claude Code hook.
+_Avoid_: pre-commit, commit check, gate (a gate is an adversarial review).
+
+**Receipt**:
+The file that says that one content passed the whole suite, with the numbers of tests run and skipped. It
+is named by the plugin's git tree and the engine's, not by a commit: a new message for the same content
+needs no second run, and an engine that moved needs one. The receipt of one commit's own checks is a
+different file: it never stands in for this one, and this one stands in for it.
+_Avoid_: stamp (a source stamp or an AI stamp), verdict, determination.
 
 ### How a user configures the plugin
 
@@ -1339,8 +1459,7 @@ network.
 
 ## Deliberate exceptions
 
-These are exceptions on purpose. Each was chosen over a cleaner alternative for a stated reason;
-`docs/adr/0001-two-layer-workflow-vocabulary.md` records why.
+These are exceptions on purpose: each was kept although a cleaner alternative was possible.
 
 - **`triage` is both a workflow and a specialist.** The one place the two layers share a word.
   Coining "triager" was rejected as not worth renaming the triage agent and its dispatch table.
@@ -1349,9 +1468,9 @@ These are exceptions on purpose. Each was chosen over a cleaner alternative for 
 - **`meta` is a reserved, non-routed value.** Plugin self-maintenance is stamped with it and is
   reachable by command, but it is not one of the five workflows a user can reach, and it is never
   offered as an intent.
-- **`scaffold` survives in unrelated senses** — the `scaffolds` workspace group, the pattern tool's
-  scaffold mode, and "scaffolding" as an act — none of which is a workflow or a specialist. The
-  *workflow* formerly called scaffold is **build**, and its specialist is **builder**.
+- **`scaffold` survives in unrelated senses** — the pattern tool's scaffold mode, and "scaffolding"
+  as an act — neither of which is a workflow or a specialist. The *workflow* formerly called
+  scaffold is **build**, and its specialist is **builder**.
 - **`mode` remains a parameter name on several MCP tools.** There it selects a tool's behaviour and
   has nothing to do with workflows. It is no longer a word for a workflow or a specialist anywhere
   else.

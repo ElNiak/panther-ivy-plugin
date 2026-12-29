@@ -7,25 +7,17 @@
 # `test:old.ivy✗` (08 Q5): one `[ -f ]` on the stored path, no spawn. A
 # section written before 17 carries no path and renders unmarked, as before.
 #
-# Prefers STC_SESSION_TEST_FILE (this session's entry for its group, in its
-# current-test file, populated by statusline_current_test_load) so two Claude
-# Code windows in the same workspace+protocol see their OWN last-edited file,
-# not whichever wrote most recently. Falls back to STC_TESTFILE
-# (workspace-shared cache populated by statusline_cache_load) when the session
-# has no entry — preserves behavior for sessions whose hook payload omits
-# session_id (offline / smoke-test paths). The path always comes from the same
-# source as the name: a per-session name is never marked by the shared cache's
-# path.
+# Reads STC_SESSION_TEST_FILE (this session's entry for its group, in its
+# current-test file, populated by statusline_current_test_load) and nothing
+# else, so two Claude Code windows in the same workspace+protocol see their OWN
+# last-edited file, not whichever wrote most recently. A session with no entry
+# for its group shows no segment.
 
 _STATUSLINE_TESTFILE_MAXLEN=20
 
 render_testfile() {
     local basename="${STC_SESSION_TEST_FILE:-}"
     local path="${STC_SESSION_TEST_FILE_PATH:-}"
-    if [ -z "$basename" ]; then
-        basename="${STC_TESTFILE:-}"
-        path="${STC_TESTFILE_PATH:-}"
-    fi
     [ -n "$basename" ] || return 0
 
     if [ "${#basename}" -gt "$_STATUSLINE_TESTFILE_MAXLEN" ]; then

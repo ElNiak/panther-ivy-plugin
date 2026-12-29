@@ -100,18 +100,25 @@ write_cache() {
     cat > "$path" <<EOF
 {
   "version": 1,
-  "workspace": {"root": "$FAKE_IVY", "detected_at": "$now_iso"},
   "selection": {"group": "bgp", "set_by": "explicit"},
   "workflow": {"name": "verify", "phase": "compile", "started": "2026-01-01T00:00:00+00:00"},
   "mcp": {"status": "up", "pid": 12345, "port": 58123, "last_error": null,
           "last_checked_at": "$now_iso", "latency_ms": 34},
   "lsp": {"status": "ready", "pid": 12346, "indexing": null,
           "last_checked_at": "$now_iso"},
-  "model": {"status": "ready", "last_checked_at": "$now_iso"},
-  "test_file": {"basename": "frr_open.ivy", "source": "workflow-focus"}
+  "model": {"status": "ready", "last_checked_at": "$now_iso"}
 }
 EOF
 }
+
+# write_current_test PATH TEST_FILE_JSON [GROUP]: a session's current-test file
+# whose entry for GROUP (default bgp) holds TEST_FILE_JSON.
+write_current_test() {
+    printf '{"version":1,"groups":{"%s":{"test_file":%s}}}' "${3:-bgp}" "$2" > "$1"
+}
+# The one every run_case session has, unless the case names another.
+write_current_test "$SCRATCH/current-test.json" \
+    '{"basename":"frr_open.ivy","source":"last-edited"}'
 
 # Global test state.
 PASS=0
@@ -140,15 +147,17 @@ stage_session() {
 #
 # One file plays every part: the CACHE_PATH override names it, and this
 # session's file in the case's Session folder is a link to it, so it is the
-# group file and this session's file at once. The stdin is $RUN_STDIN when
-# set, else this suite's session, sess-run-case.
+# group file and this session's file at once. Beside it the Session folder holds
+# the current-test file: $RUN_CURRENT_TEST when set, else current-test.json. The
+# stdin is $RUN_STDIN when set, else this suite's session, sess-run-case.
 run_case() {
     local name="$1" mode="$2" cache="$3" expect="$4" not_expect="${5:-}"
     local stdin="${RUN_STDIN:-$SCRATCH/stdin-run.json}"
     local output sid
     sid="$(jq -r '.session_id // ""' "$stdin")"
     if [ -n "$sid" ]; then
-        stage_session "$SCRATCH/obs-case" "$sid" "$cache"
+        stage_session "$SCRATCH/obs-case" "$sid" "$cache" \
+            "${RUN_CURRENT_TEST:-$SCRATCH/current-test.json}"
     else
         rm -rf "$SCRATCH/obs-case"
     fi
@@ -197,12 +206,10 @@ echo "# down and indexing states"
 NOW_ISO="$(iso_offset_now 0)"
 cat > "$SCRATCH/cache-mcp-down.json" <<EOF
 {"version":1,
- "workspace":{"root":"$FAKE_IVY","detected_at":"$NOW_ISO"},
  "selection":{"group":"bgp","set_by":"explicit"},
  "workflow":{"name":"workflow-verify","phase":"compile","started":"2026-01-01T00:00:00+00:00"},
  "mcp":{"status":"down","last_error":"notification","last_checked_at":"$NOW_ISO"},
- "lsp":{"status":"ready","last_checked_at":"$NOW_ISO"},
- "test_file":{"basename":"frr_open.ivy"}}
+ "lsp":{"status":"ready","last_checked_at":"$NOW_ISO"}}
 EOF
 # A cached `down` while this session's server is alive: the evidence disagrees,
 # so `?` until a writer runs (ticket 05 Q5, landed by 22). `down ⚠` comes from a
@@ -223,12 +230,10 @@ run_case "a cached degraded while this session's server lives renders ?" \
 # lsp indexing fixture
 cat > "$SCRATCH/cache-lsp-indexing.json" <<EOF
 {"version":1,
- "workspace":{"root":"$FAKE_IVY","detected_at":"$NOW_ISO"},
  "selection":{"group":"bgp","set_by":"explicit"},
  "workflow":{"name":"workflow-build","phase":"propagate","started":"2026-01-01T00:00:00+00:00"},
  "mcp":{"status":"up","latency_ms":18,"last_checked_at":"$NOW_ISO"},
- "lsp":{"status":"indexing","indexing":{"done":12,"total":40},"last_checked_at":"$NOW_ISO"},
- "test_file":null}
+ "lsp":{"status":"indexing","indexing":{"done":12,"total":40},"last_checked_at":"$NOW_ISO"}}
 EOF
 run_case "lsp indexing shows progress counts" \
     "ivy-only" "$SCRATCH/cache-lsp-indexing.json" \
@@ -249,7 +254,9 @@ sed 's/"phase":"merge"/"phase":"\\u001b[31mwire"/' "$SCRATCH/cache-lsp-indexing-
 run_case "an unknown phase word is not printed" \
     "ivy-only" "$SCRATCH/cache-lsp-indexing-badphase.json" \
     "lsp:idx 412/646" "wire"
-run_case "null test_file hides testfile segment" \
+write_current_test "$SCRATCH/current-test-null.json" null
+RUN_CURRENT_TEST="$SCRATCH/current-test-null.json" run_case \
+    "null test_file hides testfile segment" \
     "ivy-only" "$SCRATCH/cache-lsp-indexing.json" \
     "build:propagate" "test:"
 
@@ -257,7 +264,6 @@ run_case "null test_file hides testfile segment" \
 # state (ticket 22, from ticket 05 Q2).
 cat > "$SCRATCH/cache-lsp-down.json" <<EOF
 {"version":1,
- "workspace":{"root":"$FAKE_IVY","detected_at":"$NOW_ISO"},
  "selection":{"group":"bgp","set_by":"explicit"},
  "mcp":{"status":"up","latency_ms":18,"last_checked_at":"$NOW_ISO"},
  "lsp":{"status":"down","last_checked_at":"$NOW_ISO"}}
@@ -271,7 +277,6 @@ run_case "lsp down renders down" \
 # (Statusline Repair 61, the user's R8).
 cat > "$SCRATCH/cache-lsp-not-started.json" <<EOF
 {"version":1,
- "workspace":{"root":"$FAKE_IVY","detected_at":"$NOW_ISO"},
  "selection":{"group":"bgp","set_by":"explicit"},
  "mcp":{"status":"up","latency_ms":18,"last_checked_at":"$NOW_ISO"},
  "lsp":{"status":"not started","last_checked_at":"$NOW_ISO"}}
@@ -325,13 +330,11 @@ run_case "a model never written renders ?" \
 STALE_ISO="$(iso_offset_now -120)"
 cat > "$SCRATCH/cache-stale.json" <<EOF
 {"version":1,
- "workspace":{"root":"$FAKE_IVY","detected_at":"$NOW_ISO"},
  "selection":{"group":"bgp","set_by":"explicit"},
  "workflow":{"name":"workflow-verify","phase":"compile","started":"2026-01-01T00:00:00+00:00"},
  "mcp":{"status":"up","latency_ms":34,"last_checked_at":"$STALE_ISO"},
  "lsp":{"status":"ready","last_checked_at":"$STALE_ISO"},
- "model":{"status":"ready","last_checked_at":"$STALE_ISO"},
- "test_file":{"basename":"frr_open.ivy"}}
+ "model":{"status":"ready","last_checked_at":"$STALE_ISO"}}
 EOF
 run_case "an old last_checked_at renders lsp, mcp and model unmarked" \
     "ivy-only" "$SCRATCH/cache-stale.json" \
@@ -340,11 +343,9 @@ run_case "an old last_checked_at renders lsp, mcp and model unmarked" \
 # no-workflow fixture
 cat > "$SCRATCH/cache-no-workflow.json" <<EOF
 {"version":1,
- "workspace":{"root":"$FAKE_IVY","detected_at":"$NOW_ISO"},
  "selection":{"group":"bgp","set_by":"explicit"},
  "mcp":{"status":"up","latency_ms":34,"last_checked_at":"$NOW_ISO"},
- "lsp":{"status":"ready","last_checked_at":"$NOW_ISO"},
- "test_file":{"basename":"frr_open.ivy"}}
+ "lsp":{"status":"ready","last_checked_at":"$NOW_ISO"}}
 EOF
 run_case "missing workflow renders wf:— dash" \
     "ivy-only" "$SCRATCH/cache-no-workflow.json" \
@@ -361,22 +362,16 @@ run_case "corrupt cache shows cache-error token" \
     "[ivy: cache error]"
 
 # Long test filename → truncation
-write_cache "$SCRATCH/cache-longfile.json"
-"${TEST_PYTHON:-python3}" - "$SCRATCH/cache-longfile.json" <<'PY'
-import json, sys
-p = sys.argv[1]
-d = json.load(open(p))
-d["test_file"]["basename"] = "this_is_a_very_long_ivy_filename.ivy"
-json.dump(d, open(p, "w"))
-PY
-run_case "long test filenames are truncated with ellipsis" \
-    "ivy-only" "$SCRATCH/cache-longfile.json" \
+write_current_test "$SCRATCH/current-test-long.json" \
+    '{"basename":"this_is_a_very_long_ivy_filename.ivy"}'
+RUN_CURRENT_TEST="$SCRATCH/current-test-long.json" run_case \
+    "long test filenames are truncated with ellipsis" \
+    "ivy-only" "$SCRATCH/cache-healthy.json" \
     "test:this_is_a_very_long…"
 
 echo "# mcp:starting state renders"
 cat > "$SCRATCH/cache-mcp-starting.json" <<EOF
 {"version":1,
- "workspace":{"root":"$FAKE_IVY","detected_at":"$NOW_ISO"},
  "selection":{"group":"bgp","set_by":"explicit"},
  "workflow":{"name":"workflow-verify","phase":"compile","started":"2026-01-01T00:00:00+00:00"},
  "mcp":{"status":"starting","last_checked_at":"$NOW_ISO"},
@@ -481,55 +476,47 @@ export -fn kill
 unset -f kill
 
 echo "# concurrent writers race"
-# Regression test: 9 writers across 3 sections must all survive. Since
-# statusline-renderer map ticket 19 `mcp` and `lsp` are Session sections, which
-# the shared cache refuses, so the race runs over the three it still holds.
+# Regression test: 9 writers across 3 sections of the session file must all
+# survive, each through a handle of its own, as nine hooks would.
 #
 # Two things made this case vacuous until statusline-renderer map ticket 04
 # (site 7): STATUSLINE_HOOK_DIR was assigned on the line after the heredoc,
 # so python never saw it and imported from a cwd-relative path (the case only
-# ran from the plugin root); and the slow read was patched onto the package,
-# while the writers in `shared.py` call their own module-global
-# `_read_cache`, so the race window was never widened. With the lock bypassed
+# ran from the plugin root); and the slow read was patched where the writers did
+# not look it up, so the race window was never widened. It is `json.load` that is
+# slowed now, which every read of a cache file goes through. With the lock bypassed
 # this case must go red — that was checked by hand when it was fixed.
 #
-# The writers are handed the fake workspace, not a made-up path: since
+# The writers are started in the fake workspace, not a made-up path: since
 # statusline-renderer map ticket 18 a root with no `protocol-testing/` at or
 # above it has no Workspace root, and nothing is written for it.
-concurrency_cache="$SCRATCH/concurrency.json"
-rm -f "$concurrency_cache" "${concurrency_cache}.lock"
 concurrency_result="$(
-    PANTHER_IVY_STATUSLINE_CACHE_PATH="$concurrency_cache" \
+    IVY_OBSERVABILITY_DIR="$SCRATCH/obs-concurrency" \
     STATUSLINE_HOOK_DIR="$PLUGIN_ROOT/hooks/scripts" \
-    CONCURRENCY_WS="$FAKE_IVY" \
+    IVY_WORKSPACE_ROOT="$FAKE_IVY" \
     "${TEST_PYTHON:-python3}" - <<'PY'
-import json, os, sys, threading, time, pathlib
+import json, os, sys, threading, time
 sys.path.insert(0, os.environ["STATUSLINE_HOOK_DIR"])
-from lib.statusline_cache import update_section
-import lib.statusline_cache.shared as shared
-_orig = shared._read_cache
-def _slow(p):
-    d = _orig(p); time.sleep(0.02); return d
-shared._read_cache = _slow
+from lib.statusline_cache import Statusline
+_load = json.load
+def _slow(fh):
+    body = _load(fh); time.sleep(0.02); return body
+json.load = _slow
 
+handles = [Statusline("sess_race") for _ in range(9)]
 threads = [
-    threading.Thread(target=update_section,
-                     args=(os.environ["CONCURRENCY_WS"],
-                           ["workflow","workspace","test_file"][i % 3],
-                           {"status": f"v{i}"}))
-    for i in range(9)
+    threading.Thread(target=handle.write,
+                     args=({["mcp","lsp","model"][i % 3]: {"status": f"v{i}"}},))
+    for i, handle in enumerate(handles)
 ]
 for t in threads: t.start()
 for t in threads: t.join()
 
-cache = json.loads(pathlib.Path(os.environ["PANTHER_IVY_STATUSLINE_CACHE_PATH"]).read_text())
-# version and the root stamp (ticket 18) are keys of the file itself, not sections.
-sections = sorted(k for k in cache if k not in ("version", "root"))
-print(",".join(sections))
+path = handles[0].write({"claim": {"tickets": []}}).path
+print(",".join(sorted(k for k in json.loads(path.read_text()) if k != "version")))
 PY
 )" || concurrency_result=""
-rm -f "$concurrency_cache" "${concurrency_cache}.lock"
-if [ "$concurrency_result" = "test_file,workflow,workspace" ]; then
+if [ "$concurrency_result" = "claim,lsp,mcp,model" ]; then
     PASS=$((PASS + 1))
     echo "  ok   concurrent writers do not drop sections"
 else
@@ -539,23 +526,24 @@ else
 fi
 
 echo "# this session's current test file"
-# The session's entry for its group, in its current-test file, beats the
-# shared cache's test_file; no entry for the group falls through to the shared
-# value. The file keeps one entry per group under `groups`, so after a switch
-# the bar shows the new group's test, not the previous one's.
+# The segment shows the session's entry for its group, in its current-test file,
+# and nothing when there is none: the `test_file` the group file still holds from
+# an earlier version, another session's perhaps, is not read. The file keeps one
+# entry per group under `groups`, so after a switch the bar shows the new group's
+# test, not the previous one's.
 sed 's|}$|,"session_id":"sess_overlay"}|' "$SCRATCH/stdin.json" > "$SCRATCH/stdin-sid.json"
 printf '{"version":1,"groups":{"bgp":{"test_file":{"basename":"mine.ivy","source":"workflow-focus"}}}}' \
     > "$SCRATCH/current-test-mine.json"
 printf '{"version":1,"groups":{}}' > "$SCRATCH/current-test-empty.json"
-printf '{"version":1,"groups":{"quic":{"test_file":{"basename":"mine.ivy"}}}}' \
-    > "$SCRATCH/current-test-other-group.json"
+write_current_test "$SCRATCH/current-test-other-group.json" '{"basename":"mine.ivy"}' quic
 # A file whose `version` is not 1, absent included, is dropped like a missing
-# one: silently, the group file's value in its place, no token (06 Q6;
-# `read_current_test` drops it the same way).
+# one: silently, with no token (the writers' own read drops it the same way).
 printf '{"version":2,"groups":{"bgp":{"test_file":{"basename":"mine.ivy"}}}}' \
     > "$SCRATCH/current-test-v2.json"
 printf '{"groups":{"bgp":{"test_file":{"basename":"mine.ivy"}}}}' \
     > "$SCRATCH/current-test-noversion.json"
+jq '.test_file = {"basename":"frr_open.ivy","source":"last-edited"}' \
+    "$SCRATCH/cache-healthy.json" > "$SCRATCH/cache-old-test-file.json"
 # render_current_test CACHE_FILE CURRENT_TEST_FILE: an ivy-only render as
 # sess_overlay, whose Session folder holds CURRENT_TEST_FILE alone.
 render_current_test() {
@@ -567,72 +555,55 @@ render_current_test() {
     PANTHER_IVY_STATUSLINE_MODE="ivy-only" \
     bash "$MAIN" < "$SCRATCH/stdin-sid.json" 2>/dev/null | strip_ansi
 }
+# A corrupt file stays silent too. `current-test-missing.json` is never written.
+printf 'not json' > "$SCRATCH/current-test-corrupt.json"
 for ct_case in "current-test-mine.json|test:mine.ivy|frr_open" \
-               "current-test-empty.json|test:frr_open.ivy|mine.ivy" \
-               "current-test-other-group.json|test:frr_open.ivy|mine.ivy" \
-               "current-test-v2.json|test:frr_open.ivy|mine.ivy" \
-               "current-test-noversion.json|test:frr_open.ivy|mine.ivy"; do
+               "current-test-missing.json|wf:verify:compile|test:" \
+               "current-test-empty.json|wf:verify:compile|test:" \
+               "current-test-other-group.json|wf:verify:compile|test:" \
+               "current-test-v2.json|wf:verify:compile|test:" \
+               "current-test-noversion.json|wf:verify:compile|test:" \
+               "current-test-corrupt.json|wf:verify:compile|test:"; do
     IFS='|' read -r ct_file ct_expect ct_not <<< "$ct_case"
-    output_ct="$(render_current_test "$SCRATCH/cache-healthy.json" "$SCRATCH/$ct_file")"
-    if [[ "$output_ct" == *"$ct_expect"* ]] && [[ "$output_ct" != *"$ct_not"* ]]; then
+    output_ct="$(render_current_test "$SCRATCH/cache-old-test-file.json" "$SCRATCH/$ct_file")"
+    if [[ "$output_ct" == *"$ct_expect"* ]] && [[ "$output_ct" != *"$ct_not"* ]] \
+        && [[ "$output_ct" != *"cache error"* ]]; then
         PASS=$((PASS + 1))
-        echo "  ok   $ct_file renders $ct_expect"
+        echo "  ok   $ct_file renders $ct_expect without $ct_not"
     else
         FAIL=$((FAIL + 1))
-        echo "  FAIL $ct_file renders $ct_expect"
+        echo "  FAIL $ct_file renders $ct_expect without $ct_not"
         echo "    got: $output_ct"
     fi
 done
 
 echo "# the current test file"
-# 08 Q4/Q5 (landed by 17): the writer stores the file's path beside its
-# basename, and the segment marks a file that no longer exists with a dim `✗`
-# after the name -- one `[ -f ]`, no spawn. A section with no `path` (written
-# before 17) renders as it did, unmarked. The path goes with the basename it
-# was written with: a per-session basename is never marked by the shared path.
+# The writer stores the file's path beside its basename, and the segment marks a
+# file that no longer exists with a dim `✗` after the name -- one `[ -f ]`, no
+# spawn. An entry with no `path` renders unmarked.
 mkdir -p "$SCRATCH/tf"
 : > "$SCRATCH/tf/frr_open.ivy"
-write_testfile_cache() {  # write_testfile_cache PATH BASENAME TESTFILE_PATH
-    "${TEST_PYTHON:-python3}" - "$SCRATCH/cache-healthy.json" "$1" "$2" "$3" <<'PY'
-import json, sys
-src, dst, name, path = sys.argv[1:5]
-d = json.load(open(src))
-d["test_file"] = {"basename": name, "path": path, "source": "last-edited"}
-json.dump(d, open(dst, "w"))
-PY
-}
-write_testfile_cache "$SCRATCH/cache-tf-present.json" frr_open.ivy "$SCRATCH/tf/frr_open.ivy"
-write_testfile_cache "$SCRATCH/cache-tf-gone.json" frr_open.ivy "$SCRATCH/tf/gone.ivy"
-write_testfile_cache "$SCRATCH/cache-tf-long-gone.json" \
-    this_is_a_very_long_ivy_filename.ivy "$SCRATCH/tf/this_is_a_very_long_ivy_filename.ivy"
-run_case "a test file that exists renders unmarked" \
-    "ivy-only" "$SCRATCH/cache-tf-present.json" \
-    "test:frr_open.ivy" "✗"
-run_case "a test file that is gone is marked" \
-    "ivy-only" "$SCRATCH/cache-tf-gone.json" \
-    "test:frr_open.ivy✗"
-run_case "a truncated name that is gone is marked after the ellipsis" \
-    "ivy-only" "$SCRATCH/cache-tf-long-gone.json" \
-    "test:this_is_a_very_long…✗"
-run_case "a section with no path renders unmarked" \
+write_current_test "$SCRATCH/current-test-present.json" \
+    "{\"basename\":\"frr_open.ivy\",\"path\":\"$SCRATCH/tf/frr_open.ivy\"}"
+write_current_test "$SCRATCH/current-test-gone.json" \
+    "{\"basename\":\"frr_open.ivy\",\"path\":\"$SCRATCH/tf/gone.ivy\"}"
+write_current_test "$SCRATCH/current-test-long-gone.json" \
+    "{\"basename\":\"this_is_a_very_long_ivy_filename.ivy\",\"path\":\"$SCRATCH/tf/gone.ivy\"}"
+RUN_CURRENT_TEST="$SCRATCH/current-test-present.json" run_case \
+    "a test file that exists renders unmarked" \
     "ivy-only" "$SCRATCH/cache-healthy.json" \
     "test:frr_open.ivy" "✗"
-
-printf '{"version":1,"groups":{"bgp":{"test_file":{"basename":"mine.ivy","path":"%s"}}}}' \
-    "$SCRATCH/tf/mine-gone.ivy" > "$SCRATCH/current-test-mine-gone.json"
-for tf_case in "current-test-mine-gone.json|cache-healthy.json|test:mine.ivy✗|frr_open" \
-               "current-test-mine.json|cache-tf-gone.json|test:mine.ivy|✗"; do
-    IFS='|' read -r tf_current_test tf_cache tf_expect tf_not <<< "$tf_case"
-    output_tf="$(render_current_test "$SCRATCH/$tf_cache" "$SCRATCH/$tf_current_test")"
-    if [[ "$output_tf" == *"$tf_expect"* ]] && [[ "$output_tf" != *"$tf_not"* ]]; then
-        PASS=$((PASS + 1))
-        echo "  ok   $tf_current_test over $tf_cache renders $tf_expect"
-    else
-        FAIL=$((FAIL + 1))
-        echo "  FAIL $tf_current_test over $tf_cache renders $tf_expect"
-        echo "    got: $output_tf"
-    fi
-done
+RUN_CURRENT_TEST="$SCRATCH/current-test-gone.json" run_case \
+    "a test file that is gone is marked" \
+    "ivy-only" "$SCRATCH/cache-healthy.json" \
+    "test:frr_open.ivy✗"
+RUN_CURRENT_TEST="$SCRATCH/current-test-long-gone.json" run_case \
+    "a truncated name that is gone is marked after the ellipsis" \
+    "ivy-only" "$SCRATCH/cache-healthy.json" \
+    "test:this_is_a_very_long…✗"
+run_case "an entry with no path renders unmarked" \
+    "ivy-only" "$SCRATCH/cache-healthy.json" \
+    "test:frr_open.ivy" "✗"
 
 echo "# the protocol segment is the selection alone"
 # 08 Q7 (landed by 17): no selection, no protocol segment. A session file with
@@ -858,11 +829,12 @@ for key_group in default bgp; do
         env -u PANTHER_IVY_STATUSLINE_CACHE_PATH \
         PANTHER_IVY_STATUSLINE_CACHE_ROOT="$SCRATCH/cache-key-home" \
         STATUSLINE_HOOK_DIR="$PLUGIN_ROOT/hooks/scripts" \
-        "${TEST_PYTHON:-python3}" - "$CACHE_KEY_WS" "$key_group" <<'PY'
+        IVY_WORKSPACE_ROOT="$CACHE_KEY_WS" \
+        "${TEST_PYTHON:-python3}" - "$key_group" <<'PY'
 import os, sys
 sys.path.insert(0, os.environ["STATUSLINE_HOOK_DIR"])
-from lib.statusline_cache import cache_path_for
-print(cache_path_for(sys.argv[1], sys.argv[2]))
+from lib.statusline_cache import Statusline
+print(Statusline("", sys.argv[1]).write({"workflow": {"name": "build"}}).path)
 PY
     )"
     if [ -z "$sh_path" ] || [ "$sh_path" != "$py_path" ]; then
@@ -879,8 +851,8 @@ else
 fi
 
 # This session's two files: the renderer finds the Session folder from its
-# start directory by the launcher's root rule (workspace.sh), and the writers
-# are handed the launcher's root from the same start; both must name the same
+# start directory by the launcher's root rule (workspace.sh), and the handle
+# finds the launcher's root from the same start; both must name the same
 # files, with the observability override set and without it. The deeper pin,
 # against the records' own resolver across every start layout, is
 # tests/test_statusline_session_folder_parity.py.
@@ -903,10 +875,11 @@ for key_obs in "" "$SCRATCH/obs-key"; do
             "${TEST_PYTHON:-python3}" - <<'PY'
 import os, sys
 sys.path.insert(0, os.environ["STATUSLINE_HOOK_DIR"])
-from lib.statusline_cache import current_test_path_for, session_path_for
-from lib.workspace_root import launcher_workspace_root
-root = str(launcher_workspace_root())
-print(f"{session_path_for(root, 'sess_key')} {current_test_path_for(root, 'sess_key')}", end="")
+from lib.statusline_cache import Statusline
+statusline = Statusline("sess_key")
+session = statusline.write({"claim": {"tickets": []}}).path
+current_test = statusline.write({"test_file": {"basename": "a.ivy"}}).path
+print(f"{session} {current_test}", end="")
 PY
         )"
         if [ -z "$sh_path" ] || [ "$sh_path" != "$py_path" ]; then
@@ -964,12 +937,14 @@ for key_case in \
         env -u PANTHER_IVY_STATUSLINE_CACHE_PATH \
         PANTHER_IVY_STATUSLINE_CACHE_ROOT="$SCRATCH/cache-key-home" \
         STATUSLINE_HOOK_DIR="$PLUGIN_ROOT/hooks/scripts" \
+        IVY_WORKSPACE_ROOT="$key_start" \
         "${TEST_PYTHON:-python3}" - "$key_start" bgp <<'PY'
 import os, sys
 sys.path.insert(0, os.environ["STATUSLINE_HOOK_DIR"])
-from lib.statusline_cache import cache_path_for, workspace_root_for
+from lib.statusline_cache import Statusline, workspace_root_for
 key = workspace_root_for(sys.argv[1])
-print("none" if key is None else f"{key} {cache_path_for(str(key), sys.argv[2])}", end="")
+path = Statusline("", sys.argv[2]).write({"workflow": {"name": "build"}}).path
+print("none" if key is None and path is None else f"{key} {path}", end="")
 PY
     )"
     if [ "$key_want" = "found" ]; then
@@ -1016,17 +991,20 @@ else
 fi
 
 echo "# partitioned cache: two files, one bar"
-# `workflow` and `test_file` are per-protocol, filed in the selected group's
-# partition (hook-review ticket 39, R2). `mcp` and `lsp` describe this
+# `workflow` is per-protocol, filed in the selected group's partition. The
+# session's Current test file is in its own current-test file, so the `test_file`
+# in the group fixture below is what an earlier version left there, and must not
+# reach the bar. `mcp` and `lsp` describe this
 # session's own servers, filed in its Session folder's `statusline-session.json` whatever
 # group is selected (statusline-renderer map, ticket 19, from ticket 10 Q9);
 # until 19 they were workspace-wide, in `default/`. The renderer reads the group
 # file and this session's file, and a missing one leaves only its own segments
-# empty. `default/` keeps `workspace`, which no segment renders, so it is not
-# read: its fixture below still holds an `mcp` written before 19, which must
-# not reach the bar. These cases go through PANTHER_IVY_STATUSLINE_CACHE_ROOT
-# rather than the CACHE_PATH override the cases above use, because that
-# override collapses every file into one and so cannot see the split at all.
+# empty. `default/` is read only with no group selected: its fixture below is a
+# file an earlier version left, a `workspace` no segment renders and an `mcp`
+# that is not this session's, which must not reach the bar. These cases go through
+# PANTHER_IVY_STATUSLINE_CACHE_ROOT rather than the CACHE_PATH override the
+# cases above use, because that override collapses every file into one and so
+# cannot see the split at all.
 # Each root holds its own observability root, `<root>/obs`, for the session
 # files, which run_root_case hands the renderer.
 PART_ROOT="$SCRATCH/cache-partitioned"
@@ -1055,8 +1033,10 @@ EOF
 cat > "$PART_ROOT/$WS_HASH/bgp/statusline.json" <<EOF
 {"version":1,
  "workflow":{"name":"verify","phase":"compile","started":"2026-01-01T00:00:00+00:00"},
- "test_file":{"basename":"frr_open.ivy","source":"workflow-focus"}}
+ "test_file":{"basename":"left_over.ivy","source":"last-edited"}}
 EOF
+RUN_CURRENT_TEST_FILE="obs/sessions/sess-run-case/statusline-current-test.json"
+cp "$SCRATCH/current-test.json" "$PART_ROOT/$RUN_CURRENT_TEST_FILE"
 
 # run_root_case NAME MODE CACHE_ROOT EXPECTED_SUBSTRING [UNEXPECTED_SUBSTRING]
 # The stdin is $RUN_STDIN when set, else this suite's session, sess-run-case.
@@ -1140,7 +1120,7 @@ run_root_case "this session's file alone renders the server segments" \
     "mcp:up 34ms" "[ivy: initializing]"
 run_root_case "this session's file alone leaves the workflow segment empty" \
     "ivy-only" "$SESSION_ONLY_ROOT" \
-    "wf:—" "test:frr_open.ivy"
+    "wf:—" "test:"
 
 # Group file only: the workflow segments still render. With no session file
 # there is no selection, so the group file read is the default partition's.
@@ -1151,6 +1131,9 @@ cp "$PART_ROOT/$WS_HASH/bgp/statusline.json" \
 run_root_case "group file alone renders the workflow segments" \
     "ivy-only" "$GROUP_ONLY_ROOT" \
     "wf:verify:compile" "[ivy: initializing]"
+run_root_case "group file alone shows no test file" \
+    "ivy-only" "$GROUP_ONLY_ROOT" \
+    "wf:verify:compile" "test:"
 
 # Neither file: the cold-start visual, and only then.
 run_root_case "neither file shows the initializing token" \
@@ -1166,6 +1149,7 @@ make_root() {  # make_root NAME SESSION_BODY GROUP_BODY  ("-" = copy the healthy
     local root="$SCRATCH/$1"
     mkdir -p "$(dirname "$root/$RUN_SESSION")" "$root/$WS_HASH/bgp"
     cp "$PID_DIR"/*.pid "$(dirname "$root/$RUN_SESSION")/"
+    cp "$PART_ROOT/$RUN_CURRENT_TEST_FILE" "$root/$RUN_CURRENT_TEST_FILE"
     if [ "$2" = "-" ]; then
         cp "$PART_ROOT/$RUN_SESSION" "$root/$RUN_SESSION"
     else
@@ -1189,9 +1173,12 @@ run_root_case "a corrupt session file blanks the model segment too" \
     "ivy-only" "$CORRUPT_SESSION_ROOT" \
     "S:case · [ivy: cache error]" "model:"
 CORRUPT_GROUP_ROOT="$(make_root cache-corrupt-group - 'not json')"
-run_root_case "corrupt group file blanks only the workflow segments" \
+run_root_case "a corrupt group file puts the token in the workflow segment's place" \
     "ivy-only" "$CORRUPT_GROUP_ROOT" \
     "🐍 bgp · [ivy: cache error] · S:case · lsp:ready · mcp:up 34ms" "wf:"
+run_root_case "a corrupt group file leaves the test segment on the bar" \
+    "ivy-only" "$CORRUPT_GROUP_ROOT" \
+    "🐍 bgp · [ivy: cache error] · S:case · lsp:ready · mcp:up 34ms · model:ready · test:frr_open.ivy"
 CORRUPT_BOTH_ROOT="$(make_root cache-corrupt-both 'not json' 'not json')"
 # A corrupt session file selects nothing, so the group file read is default's.
 mkdir -p "$CORRUPT_BOTH_ROOT/$WS_HASH/default"
@@ -1199,6 +1186,9 @@ printf 'not json' > "$CORRUPT_BOTH_ROOT/$WS_HASH/default/statusline.json"
 run_root_case "both files corrupt show the single cache-error token" \
     "ivy-only" "$CORRUPT_BOTH_ROOT" \
     "[ivy: cache error]" "wf:"
+run_root_case "both files corrupt leave no test segment" \
+    "ivy-only" "$CORRUPT_BOTH_ROOT" \
+    "[ivy: cache error]" "test:"
 WRONG_VERSION_ROOT="$(make_root cache-wrong-version \
     "{\"version\":2,\"mcp\":{\"status\":\"up\",\"last_checked_at\":\"$NOW_ISO\"},\"lsp\":{\"status\":\"ready\",\"last_checked_at\":\"$NOW_ISO\"}}" -)"
 run_root_case "a wrong-version session file is unreadable too" \
@@ -1405,19 +1395,6 @@ printf '{"version":1,"workflow":{"name":"from-default","phase":"x"}}' \
 run_root_case "a selection named sessions reads the default partition" \
     "ivy-only" "$RESERVED_ROOT" \
     "wf:from-default:x" "🐍 sessions"
-
-# A corrupt current-test file stays silent (06 Q6): the segment falls back
-# to the shared test_file, no token.
-printf 'not json' > "$SCRATCH/current-test-corrupt.json"
-output_ctc="$(render_current_test "$SCRATCH/cache-healthy.json" "$SCRATCH/current-test-corrupt.json")"
-if [[ "$output_ctc" == *"test:frr_open.ivy"* ]] && [[ "$output_ctc" != *"cache error"* ]]; then
-    PASS=$((PASS + 1))
-    echo "  ok   a corrupt current-test file falls back silently"
-else
-    FAIL=$((FAIL + 1))
-    echo "  FAIL a corrupt current-test file falls back silently"
-    echo "    got: $output_ctc"
-fi
 
 echo "# spawn ratchet"
 # What a render costs is counted, not timed (statusline-renderer map, ticket 11
@@ -1631,7 +1608,8 @@ sed "s/$LIST_NAMES/$LIST_NAMES stub/" "$LIST_COPY/main.sh" > "$LIST_COPY/main.sh
 mv "$LIST_COPY/main.sh.new" "$LIST_COPY/main.sh"
 stub_lines="$(grep -c -- "$LIST_NAMES stub" "$LIST_COPY/main.sh")"
 write_cache "$SCRATCH/cache-list.json"
-stage_session "$SCRATCH/obs-case" sess-run-case "$SCRATCH/cache-list.json"
+stage_session "$SCRATCH/obs-case" sess-run-case "$SCRATCH/cache-list.json" \
+    "$SCRATCH/current-test.json"
 list_out="$(
     NO_COLOR=1 \
     PANTHER_IVY_STATUSLINE_CACHE_PATH="$SCRATCH/cache-list.json" \

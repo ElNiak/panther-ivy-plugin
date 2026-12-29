@@ -13,8 +13,7 @@ is journalled, and above all that an ambiguous attribution produces nothing.
 import hashlib
 import importlib
 import json
-import os
-import subprocess
+import re
 import sys
 from pathlib import Path
 
@@ -22,6 +21,8 @@ import pytest
 import yaml
 
 from tests._active_workflow import seed_active_workflow
+from tests._hook_run import run_hook_script
+from tests._module_table import drop_modules
 
 pytestmark = pytest.mark.unit
 
@@ -35,12 +36,9 @@ def _patch_sys_path():
     sys.path.insert(0, _HOOK_SCRIPTS_DIR)
     yield
     sys.path.remove(_HOOK_SCRIPTS_DIR)
-    sys.modules.pop("lib.gate_tally", None)
     # The package goes with every submodule: a submodule left loaded without
     # its parent package cannot be reloaded by the next test that tries.
-    for name in list(sys.modules):
-        if name == "lib.workflow_state" or name.startswith("lib.workflow_state."):
-            del sys.modules[name]
+    drop_modules("lib.gate_tally", "lib.workflow_state")
 
 
 @pytest.fixture
@@ -73,7 +71,8 @@ def _open(gate: str, payload: dict):
     ``open_gate`` to call any more: opening IS the slot's update, and writing
     it out here rather than wrapping it keeps the test honest about what the
     hook does. A gate that binds is bound to this session's one unpaired
-    dispatch row, found by the search (the description names no id here).
+    dispatch row, found by the search (the description names no id here). The
+    round's three calls are recorded at once, as ``toolu_1`` to ``toolu_3``.
     """
     from lib.gate_tally import BINDABLE_GATES, opened_tally
     from lib.side_state import GATE_TALLY, side_state
@@ -83,6 +82,7 @@ def _open(gate: str, payload: dict):
     if gate in BINDABLE_GATES:
         bound = bind_dispatch(gate, payload.get("session_id"))
         opening = opened_tally(bound, None) if isinstance(bound, dict) else opened_tally(None, bound)
+    opening["dispatched"] = {f"toolu_{n}": None for n in (1, 2, 3)}
     return side_state(payload).update(
         GATE_TALLY, lambda v: opening if v is None else v, key=gate
     )
@@ -111,6 +111,7 @@ class TestGateFromDescription:
         ("description", "expected"),
         [
             ("G0 critic", "g0"),
+            ("G0 critic 1", "g0"),
             ("G0b plan-fidelity critic", "g0b"),
             ("G6 knowledge critic", "g6"),
             ("g2 modeling critic", "g2"),
@@ -120,6 +121,32 @@ class TestGateFromDescription:
     )
     def test_extraction(self, description, expected):
         assert _mod().gate_from_description(description) == expected
+
+
+class TestCriticNumberFromDescription:
+    @pytest.mark.parametrize(
+        ("description", "expected"),
+        [
+            ("G4 critic 2 (dispatch 3f9a1c2b7d4e)", 2),
+            ("G0 critic 3", 3),
+            ("G5 trace critic 3 bgp update", 3),
+            ("g2 Critic #1", 1),
+            ("G0 critic round 2", None),
+            ("G4 critic (dispatch 3f9a1c2b7d4e)", None),
+            ("G0 plan-critic vote 2/3", None),
+            ("", None),
+        ],
+    )
+    def test_extraction(self, description, expected):
+        assert _mod().critic_number_from_description(description) == expected
+
+
+def test_the_g0_example_names_the_gate_and_numbers_its_critics():
+    """The orchestrator copies these calls; the tally reads both from them."""
+    shown = (_PLUGIN_ROOT / "skills/ivy/references/parallel-dispatch.md").read_text()
+    calls = re.findall(r'g-plan-critic", description="([^"]*)"', shown)
+    assert [_mod().gate_from_description(call) for call in calls] == ["g0"] * 3
+    assert [_mod().critic_number_from_description(call) for call in calls] == [1, 2, 3]
 
 
 class TestAggregate:
@@ -243,21 +270,40 @@ def _journal(protocol_dir):
     return (yaml.safe_load(path.read_text()) or []) if path.exists() else []
 
 
-def _agent_result(text=None, *, status="completed", content=None):
-    """The ``tool_response`` shape measured on the wire (ticket 42, Step 0.1).
+#: What an ``Agent`` result's ``content`` holds when the subagent handed its
+#: report back (hook-review ticket 48), verbatim but for the agent id.
+_HANDBACK_POINTER = (
+    'This agent\'s report was delivered to you as a message from "a1" '
+    "(its SubagentHandback call). Read it there; it is not repeated here."
+)
+
+
+def _agent_result(text=None, *, status="completed", content=None, handback=None):
+    """Build the ``tool_response`` shape measured on the wire.
 
     ``content`` is a LIST of blocks, not a string; the reply is the joined text
-    of the ``type == "text"`` blocks.
+    of the ``type == "text"`` blocks (ticket 42, Step 0.1).
+
+    *handback* builds the shape of a subagent that ended by calling
+    ``SubagentHandback`` (hook-review ticket 48, measured 2026-10-29 on nine
+    critic results): ``handback: "send"``, the whole report in
+    ``handbackReport.text``, and only the harness's pointer in ``content``.
     """
     if content is None:
+        if handback is not None and text is None:
+            text = _HANDBACK_POINTER
         content = [{"type": "text", "text": text}] if text is not None else []
-    return {
+    response = {
         "status": status,
         "content": content,
         "agentId": "a1",
         "agentType": "panther-ivy-plugin:g-plan-critic",
         "totalDurationMs": 1000,
     }
+    if handback is not None:
+        response["handback"] = "send"
+        response["handbackReport"] = {"text": handback}
+    return response
 
 
 class TestEndToEndThroughTheHook:
@@ -278,14 +324,18 @@ class TestEndToEndThroughTheHook:
         event="PostToolUse",
         extra=None,
     ):
-        env = os.environ.copy()
-        env["CLAUDE_PLUGIN_ROOT"] = str(_PLUGIN_ROOT)
-        env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-        env["TMPDIR"] = str(tmp_path)
+        env = {
+            "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_ROOT),
+            "IVY_WORKSPACE_ROOT": str(tmp_path),
+        }
+        # The next critic of the round that has not voted yet.
+        gate = _mod().gate_from_description(description)
+        voted = len(_tally_entries(gate)) if gate else 0
         payload = {
             "session_id": "s-e2e",
             "hook_event_name": event,
             "tool_name": "Agent",
+            "tool_use_id": f"toolu_{voted + 1}",
             "tool_input": {
                 "description": description,
                 "subagent_type": subagent_type,
@@ -295,16 +345,11 @@ class TestEndToEndThroughTheHook:
         if tool_response is not None:
             payload["tool_response"] = tool_response
         payload.update(extra or {})
-        result = subprocess.run(
-            [sys.executable, _HOOK, "--event", event],
-            input=json.dumps(payload),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            env=env,
+        proc = run_hook_script(
+            _HOOK, payload, argv=["--event", event], env=env, timeout=10, raw=True
         )
-        assert result.returncode == 0, result.stderr
-        return json.loads(result.stdout)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
 
     def _verdicts(self, protocol_dir):
         return [e for e in _journal(protocol_dir) if e.get("type") == "gate_verdict"]
@@ -593,6 +638,35 @@ class TestEndToEndThroughTheHook:
         )
         assert _tally_entries("g2") == []
 
+    @pytest.mark.parametrize(
+        ("call", "named"),
+        [
+            ({}, "general-purpose"),
+            ({"subagent_type": None}, "general-purpose"),
+            ({"subagent_type": "  "}, "general-purpose"),
+            ({"subagent_type": "Explore"}, "Explore"),
+            ({"subagent_type": "panther-ivy-plugin:gone"}, "panther-ivy-plugin:gone"),
+        ],
+        ids=["no-type", "null-type", "blank-type", "named", "off-the-roster"],
+    )
+    @pytest.mark.parametrize(
+        ("description", "clause"),
+        [("survey the layer", ", no gate in description"), ("G2 survey", "")],
+        ids=["no-gate", "gate"],
+    )
+    def test_the_noop_names_the_agent_the_call_starts(
+        self, sandbox, call, named, description, clause
+    ):
+        """A call with no type starts the default agent, so the line names that one."""
+        out = self._run(
+            sandbox,
+            _agent_result("done"),
+            extra={"tool_input": {"description": description, "prompt": "p", **call}},
+        )
+        assert out["systemMessage"] == (
+            f"[ivy-noop] not a gate critic return ({named}{clause})"
+        )
+
     def test_no_workflow_still_closes_the_gate_and_says_so(self, sandbox):
         _open("g0", {"session_id": "s-e2e"})
         for _ in range(2):
@@ -604,12 +678,438 @@ class TestEndToEndThroughTheHook:
         )
 
 
+class TestAHandedBackReportIsTheReply:
+    """A critic that ends with ``SubagentHandback`` is read from its report.
+
+    Hook-review ticket 48. The ``Agent`` result then carries ``handback:
+    "send"`` and the whole report in ``handbackReport.text``, while
+    ``content`` holds only a pointer to it. Reading ``content`` alone
+    tallied every critic of three live G0 fan-outs ``UNREADABLE``, while their
+    reports split UNSOUND/UNSOUND/SOUND, SOUND/SOUND/UNSOUND and UNSOUND x3.
+    """
+
+    def _run(self, sandbox, response, description="G2 modeling gate critic"):
+        return TestEndToEndThroughTheHook()._run(
+            sandbox, response, description=description
+        )
+
+    def test_the_report_is_tallied_and_kept_not_the_pointer(self, sandbox):
+        """Case (a): a pointer in ``content`` and a SOUND report give SOUND."""
+        protocol_dir = _seed_workflow(sandbox)
+        _dispatched(protocol_dir, "g2")
+        _open("g2", {"session_id": "s-e2e"})
+        report = (
+            'VERDICT_SOUND(#00, "runs as written", "plan")\n\n'
+            "JUSTIFICATION:\n- every citation holds\n"
+        )
+        out = self._run(sandbox, _agent_result(handback=report))
+
+        assert "G2 verdict 1 of 3 recorded (SOUND)" in out["systemMessage"]
+        (entry,) = _tally_entries("g2")
+        assert entry["verdict"] == "SOUND"
+        assert entry["line"] == 'VERDICT_SOUND(#00, "runs as written", "plan")'
+        # The report is what a determination cites, never the pointer.
+        digest = hashlib.sha256(report.encode()).hexdigest()
+        assert entry["reply"]["digest"] == digest
+
+    def test_a_verdict_in_content_never_outranks_the_reports(self, sandbox):
+        """Both places hold a verdict and they differ: the report is the reply."""
+        protocol_dir = _seed_workflow(sandbox)
+        _dispatched(protocol_dir, "g2")
+        _open("g2", {"session_id": "s-e2e"})
+        report = 'VERDICT_UNSOUND(#01, "no guard", "x.ivy:9")'
+        response = _agent_result(
+            'VERDICT_SOUND(#00, "ok", "x.ivy:1")', handback=report
+        )
+        out = self._run(sandbox, response)
+
+        assert "G2 verdict 1 of 3 recorded (UNSOUND)" in out["systemMessage"]
+        (entry,) = _tally_entries("g2")
+        assert entry["verdict"] == "UNSOUND"
+        assert entry["line"] == report
+
+    def test_a_live_g0_fan_out_closes_on_the_reports_split(self, sandbox):
+        """The first live fan-out's split; the second report opens in prose."""
+        protocol_dir = _seed_workflow(sandbox)
+        _open("g0", {"session_id": "s-e2e"})
+        reports = [
+            'VERDICT_UNSOUND(#01, "Task 1 writes the manifest by hand", "plan")',
+            'The plan is unsound on one gap.\n\nVERDICT_UNSOUND(#01, "no SUBSCRIBE")',
+            "VERDICT_SOUND\n\nI found no gap that would make the plan fail.",
+        ]
+        outs = [
+            self._run(sandbox, _agent_result(handback=r), description="G0 plan critic")
+            for r in reports
+        ]
+        assert outs[2]["systemMessage"].startswith("[ivy-gate] G0 UNSOUND by 2-of-3")
+        (verdict,) = [e for e in _journal(protocol_dir) if e["type"] == "gate_verdict"]
+        assert verdict["payload"]["tally"] == "UNSOUND/UNSOUND/SOUND"
+
+    def test_with_no_handback_key_the_reply_is_read_from_content(self, sandbox):
+        """Case (b): a result naming no hand-back is read as before."""
+        _seed_workflow(sandbox)
+        _open("g2", {"session_id": "s-e2e"})
+        response = _agent_result('VERDICT_UNSOUND(#01, "bad", "l.ivy:1")')
+        assert "handback" not in response
+        assert "handbackReport" not in response
+        out = self._run(sandbox, response)
+        assert "G2 verdict 1 of 3 recorded (UNSOUND)" in out["systemMessage"]
+
+    def test_an_empty_hand_back_is_unreadable_and_says_so(self, sandbox):
+        """Case (c): the pointer is no fallback; the reason names the hand-back."""
+        protocol_dir = _seed_workflow(sandbox)
+        _dispatched(protocol_dir, "g3")
+        _open("g3", {"session_id": "s-e2e"})
+        out = self._run(sandbox, _agent_result(handback=""), description="G3 critic")
+
+        line = out["systemMessage"]
+        assert "G3 verdict 1 of 3 recorded (UNREADABLE)" in line
+        assert [e["verdict"] for e in _tally_entries("g3")] == ["UNREADABLE"]
+        (error,) = [e for e in _journal(protocol_dir) if e["type"] == "error"]
+        (reason,) = error["payload"]["violations"]
+        assert "hand-back report is empty" in reason
+        assert "hand-back report is empty" in line
+
+
+class TestWhichVerdictOfAReportCounts:
+    """A report can hold several verdict tokens; one reading gives vote and line.
+
+    Only a verdict that starts a line or a table cell is read, or the first
+    token no quotation holds when none does. When those disagree the strictest
+    counts, and the line kept is one that gives it and names its finding, when
+    there is one, because the finding is parsed from it.
+    """
+
+    _SOUND = 'VERDICT_SOUND(#00, "holds", "x.ivy:1")'
+    _UNSOUND = 'VERDICT_UNSOUND(#07, "no guard", "x.ivy:9")'
+    _ABSTAIN = 'VERDICT_ABSTAIN(#02, "thin", "x.ivy:3")'
+
+    def _tally(self, sandbox, report):
+        _seed_workflow(sandbox)
+        _open("g0", {"session_id": "s-e2e"})
+        TestEndToEndThroughTheHook()._run(sandbox, _agent_result(handback=report))
+        (entry,) = _tally_entries("g0")
+        return entry
+
+    @pytest.mark.parametrize(
+        ("report", "verdict", "line", "disagreement"),
+        [
+            (f"Round 1 said {_SOUND}.\n\n{_UNSOUND}", "UNSOUND", _UNSOUND, None),
+            (f"{_SOUND}\n\nRound 1 gave {_UNSOUND}.", "SOUND", _SOUND, None),
+            (f"{_SOUND}\n{_UNSOUND}", "UNSOUND", _UNSOUND, ["UNSOUND", "SOUND"]),
+            (f"{_UNSOUND}\n{_SOUND}", "UNSOUND", _UNSOUND, ["UNSOUND", "SOUND"]),
+            (f"{_SOUND}\n{_ABSTAIN}", "ABSTAIN", _ABSTAIN, ["ABSTAIN", "SOUND"]),
+            (
+                f"{_ABSTAIN}\n{_SOUND}\n{_UNSOUND}",
+                "UNSOUND",
+                _UNSOUND,
+                ["UNSOUND", "ABSTAIN", "SOUND"],
+            ),
+            (
+                f"{_SOUND}\n  - **{_UNSOUND}**",
+                "UNSOUND",
+                f"- **{_UNSOUND}**",
+                ["UNSOUND", "SOUND"],
+            ),
+            (
+                f"{_SOUND}\n+ {_UNSOUND}",
+                "UNSOUND",
+                f"+ {_UNSOUND}",
+                ["UNSOUND", "SOUND"],
+            ),
+            (f"> {_UNSOUND}\n\n{_SOUND}", "SOUND", _SOUND, None),
+            (f"{_UNSOUND}\nVERDICT: UNSOUND", "UNSOUND", _UNSOUND, None),
+            ("* **VERDICT: ABSTAIN**", "ABSTAIN", "* **VERDICT: ABSTAIN**", None),
+            (
+                f"My verdict: {_SOUND}, not {_UNSOUND}",
+                "SOUND",
+                f"My verdict: {_SOUND}, not {_UNSOUND}",
+                None,
+            ),
+        ],
+        ids=[
+            "quoted-first",
+            "quoted-after",
+            "unsound-over-sound",
+            "whatever-the-order",
+            "abstain-over-sound",
+            "unsound-over-both",
+            "bold-bullet-starts-a-line",
+            "plus-bullet-starts-a-line",
+            "block-quote-does-not",
+            "agreeing-keeps-the-first-line",
+            "the-colon-form-is-read-in-bold",
+            "none-starts-a-line",
+        ],
+    )
+    def test_the_vote_and_the_line_come_from_one_reading(
+        self, sandbox, report, verdict, line, disagreement
+    ):
+        entry = self._tally(sandbox, report)
+        assert entry["verdict"] == verdict
+        assert entry["line"] == line
+        assert entry["disagreement"] == disagreement
+
+    @pytest.mark.parametrize(
+        "form",
+        [
+            "## {}",
+            "`{}`",
+            "```\n{}\n```",
+            "1. {}",
+            "1) {}",
+            "\u2022 {}",
+            "_{}_",
+            "- __{}__",
+            "Verdict: {}",
+            "**Verdict:** {}",
+            "**Verdict**: `{}`",
+            "### VERDICT: {}",
+            "Final verdict: {}",
+            "**Final verdict:** {}",
+            "**Final** verdict: `{}`",
+            "__FINAL VERDICT__: {}",
+            "| G4 | {} | high |",
+            "  | **Verdict** | **{}** |",
+            "| Final verdict: {} |",
+            "(1) {}",
+            "- (2) **{}**",
+            "- [x] {}",
+            "* [X] `{}`",
+        ],
+    )
+    def test_no_quoted_verdict_outvotes_one_in_these_forms(self, sandbox, form):
+        """The critic's own UNSOUND is marked up; a quoted SOUND starts a line."""
+        own = form.format(self._UNSOUND)
+        entry = self._tally(sandbox, f"{own}\n\nEarlier rounds:\n- {self._SOUND}")
+
+        assert entry["verdict"] == "UNSOUND"
+        assert entry["disagreement"] == ["UNSOUND", "SOUND"]
+        # The GAP ticket's pattern and place are parsed from the kept line.
+        parsed = _mod().parse_verdict_line(entry["line"])
+        assert (parsed.pattern, parsed.scope) == ("#07", "x.ivy:9")
+
+    def test_a_verdict_in_a_code_block_is_the_critics_own(self, sandbox):
+        report = f"```\n{self._UNSOUND}\n```\n\nRound 1:\n{self._SOUND}"
+        assert self._tally(sandbox, report)["verdict"] == "UNSOUND"
+
+    @pytest.mark.parametrize(
+        "own",
+        [
+            "**VERDICT:** UNSOUND",
+            "**VERDICT**: UNSOUND, on one gap.",
+            "Final VERDICT: UNSOUND, on one gap.",
+            "Verdict: UNSOUND",
+            "**Verdict:** Unsound.",
+            "**Verdict: UNSOUND.**",
+            "## Final verdict: unsound",
+            "- _Final verdict_: `UNSOUND`",
+            "Verdict: UNSOUND \t",
+            "**Verdict:** UNSOUND\r",
+        ],
+    )
+    def test_no_quoted_verdict_outvotes_one_in_ordinary_letters(self, sandbox, own):
+        """These lines name no pattern and no place, so no ticket is parsed."""
+        entry = self._tally(sandbox, f"{own}\n\nEarlier rounds:\n- {self._SOUND}")
+        assert (entry["verdict"], entry["line"]) == ("UNSOUND", own.strip())
+        assert entry["disagreement"] == ["UNSOUND", "SOUND"]
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            "Verdict: UNSOUND in round 1, since repaired.",
+            "The earlier verdict: UNSOUND",
+            "Verdict (round 1): UNSOUND",
+            "| Verdict: UNSOUND |",
+            "Final verdict on the plan: UNSOUND",
+            f'"{_UNSOUND}"',
+            f"\u201c{_UNSOUND}\u201d was round 1.",
+            f'| "{_UNSOUND}" |',
+            f"> {_UNSOUND}",
+            f"> | {_UNSOUND} |",
+            f"> - [x] {_UNSOUND}",
+            f"- > {_UNSOUND}",
+            "> Verdict: UNSOUND",
+            '"Verdict: UNSOUND"',
+            f"Round 1 said 'gap found: {_UNSOUND}'.",
+            f"\u00ab{_UNSOUND}\u00bb was round 1.",
+            f"- [ ] {_UNSOUND}",
+            f"cell | {_UNSOUND}",
+            f"| not a cell \\| {_UNSOUND} |",
+        ],
+    )
+    def test_these_lines_are_not_the_critics_verdict(self, sandbox, other):
+        """Prose about a verdict, a quotation, or an option left unticked."""
+        entry = self._tally(sandbox, f"{other}\n\n{self._SOUND}")
+        assert (entry["verdict"], entry["line"]) == ("SOUND", self._SOUND)
+        assert entry["disagreement"] is None
+
+    def test_each_cell_of_a_row_is_read_and_the_line_starts_at_the_counted_one(
+        self, sandbox
+    ):
+        """The finding is parsed from the first token of the kept line."""
+        entry = self._tally(sandbox, f"| 1 | {self._SOUND} | 2 | {self._UNSOUND} |")
+        assert entry["verdict"] == "UNSOUND"
+        assert entry["disagreement"] == ["UNSOUND", "SOUND"]
+        assert _mod().parse_verdict_line(entry["line"]).pattern == "#07"
+
+    @pytest.mark.parametrize(
+        "quoted",
+        [
+            f"> {_SOUND}",
+            f'Round 1 said "{_SOUND}".',
+            f"Round 1 said \u201cno gap: {_SOUND}\u201d.",
+            "Answer 'VERDICT_SOUND' when nothing fires.",
+            "Answer '**VERDICT_SOUND** when nothing fires.",
+            "round 1 said 'no gap, VERDICT_SOUND'",
+            f"Round 1 said 'the peer's guard holds: {_SOUND}'.",
+            f"Round 1 said '_no gap_: {_SOUND}'_.",
+            f"Round 1 said \u2018no gap: {_SOUND}\u2019.",
+            f"Round 1 said \u2018the peer\u2019s guard holds: {_SOUND}\u2019.",
+            f"Round 1 said \u00ab no gap: {_SOUND} \u00bb.",
+            f'Round 1 said "no \\" gap: {_SOUND}".',
+            "Round 1 said \"the 'idle' guard holds, VERDICT_SOUND\".",
+            'It printed="VERDICT_SOUND"; it read"VERDICT_SOUND" back.',
+            "It printed='VERDICT_SOUND'; it read'VERDICT_SOUND' back.",
+            f'Round 1 said "no gap: {_SOUND}, and then',
+            f"Round 1 said \u201cno gap: {_SOUND}, and then",
+        ],
+    )
+    def test_a_quoted_verdict_alone_is_no_vote(self, sandbox, quoted):
+        """A pass must not come from words the critic only quoted."""
+        protocol_dir = _seed_workflow(sandbox)
+        _open("g0", {"session_id": "s-e2e"})
+        report = f"I read the plan.\n\n{quoted}"
+        TestEndToEndThroughTheHook()._run(sandbox, _agent_result(handback=report))
+        (entry,) = _tally_entries("g0")
+        assert (entry["verdict"], entry["line"]) == ("UNREADABLE", None)
+        (error,) = [e for e in _journal(protocol_dir) if e["type"] == "error"]
+        assert "a quoted one does not count" in error["payload"]["violations"][0]
+
+    @pytest.mark.parametrize(
+        "before",
+        [
+            f'Round 1 said "{_SOUND}"; I say ',
+            f"Round 1 said \u201c{_SOUND}\u201d; I say ",
+            f"Round 1 said 'no gap: {_SOUND}'. Mine: ",
+            f"Round 1 said \u2018{_SOUND}\u2019; I say ",
+            f"Round 1 said \u00ab{_SOUND}\u00bb. Mine: ",
+            "The peers' guard isn't there, so ",
+            "The peers\u2019 guard isn\u2019t there, so ",
+            "'Tis plain that no guard is there, so ",
+            'The rule at 5" wide: ',
+            'The clause "a \\" b" holds, so ',
+            "- [ ] VERDICT_SOUND\n- [ ] VERDICT_ABSTAIN\nI pick ",
+            "Options: [ ] VERDICT_SOUND [x] ",
+        ],
+        ids=[
+            "double",
+            "curly-double",
+            "single",
+            "curly-single",
+            "guillemets",
+            "apostrophes",
+            "curly-apostrophes",
+            "a-leading-apostrophe",
+            "an-inch-mark",
+            "an-escaped-quote",
+            "unticked-boxes",
+            "a-ticked-box-after-an-unticked-one",
+        ],
+    )
+    def test_the_first_token_no_quotation_holds_is_read_when_none_starts_a_line(
+        self, sandbox, before
+    ):
+        entry = self._tally(sandbox, f"I read it.\n{before}{self._UNSOUND}.")
+        assert (entry["verdict"], entry["disagreement"]) == ("UNSOUND", None)
+        assert _mod().parse_verdict_line(entry["line"]).pattern == "#07"
+
+    def test_an_unticked_box_counts_when_the_report_gives_no_other_verdict(
+        self, sandbox
+    ):
+        assert self._tally(sandbox, f"- [ ] {self._UNSOUND}")["verdict"] == "UNSOUND"
+
+    @pytest.mark.parametrize(
+        "elsewhere",
+        [
+            f'Round 1 said "{_UNSOUND}".',
+            f"> {_UNSOUND}",
+            f"- [ ] {_UNSOUND}",
+            "So VERDICT_UNSOUND it is.",
+        ],
+        ids=["quoted", "block-quote", "unticked", "names-none"],
+    )
+    def test_the_heading_is_kept_when_nothing_of_the_critics_names_a_finding(
+        self, sandbox, elsewhere
+    ):
+        entry = self._tally(sandbox, f"## Verdict: UNSOUND\n\n{elsewhere}")
+        assert (entry["verdict"], entry["line"]) == ("UNSOUND", "## Verdict: UNSOUND")
+
+    def test_a_pattern_on_the_critics_own_line_is_kept_before_any_in_prose(
+        self, sandbox
+    ):
+        """The knowledge critic's finding names a pattern and no place."""
+        own = 'VERDICT_UNSOUND(#0X, "not general")'
+        entry = self._tally(sandbox, f"Round 1 gave {self._UNSOUND}.\n\n{own}")
+        assert entry["line"] == own
+
+    @pytest.mark.parametrize("report", [f"_{_UNSOUND}_", "_VERDICT: UNSOUND_"])
+    def test_an_underscored_verdict_alone_is_a_vote(self, sandbox, report):
+        """Read as UNREADABLE it would be an abstention, which can pass a gate."""
+        assert self._tally(sandbox, report)["verdict"] == "UNSOUND"
+
+    def test_a_longer_name_that_starts_like_a_verdict_is_none(self, sandbox):
+        report = (
+            f"VERDICT_UNSOUND_COUNT is 0.\nMY_VERDICT_UNSOUND is unset.\n{self._SOUND}"
+        )
+        entry = self._tally(sandbox, report)
+        assert (entry["verdict"], entry["disagreement"]) == ("SOUND", None)
+
+    def test_a_tally_an_older_hook_opened_still_closes(self, sandbox):
+        """Its entries hold no ``disagreement``; the fan-out was live then."""
+        from lib.gate_tally import with_entries
+        from lib.side_state import GATE_TALLY, side_state
+
+        protocol_dir = _seed_workflow(sandbox)
+        _open("g0", {"session_id": "s-e2e"})
+        old = {"verdict": "SOUND", "line": self._SOUND, "model": None}
+        side_state({"session_id": "s-e2e"}).update(
+            GATE_TALLY, lambda tally: with_entries(tally, [old, old]), key="g0"
+        )
+        TestEndToEndThroughTheHook()._run(sandbox, _agent_result(self._SOUND))
+
+        (row,) = [e for e in _journal(protocol_dir) if e["type"] == "gate_verdict"]
+        assert row["payload"]["tally"] == "SOUND/SOUND/SOUND"
+
+    def test_the_gate_verdict_row_names_the_critic_that_disagreed(self, sandbox):
+        """The vote counts the strictest, and its row says what was set aside."""
+        protocol_dir = _seed_workflow(sandbox)
+        _open("g0", {"session_id": "s-e2e"})
+        for report in (self._SOUND, f"{self._SOUND}\n{self._UNSOUND}", self._SOUND):
+            TestEndToEndThroughTheHook()._run(sandbox, _agent_result(handback=report))
+
+        (row,) = [e for e in _journal(protocol_dir) if e["type"] == "gate_verdict"]
+        assert row["payload"]["tally"] == "SOUND/UNSOUND/SOUND"
+        assert row["payload"]["disagreements"] == [
+            "critic 2 (agent a1) gave UNSOUND and SOUND; UNSOUND counted"
+        ]
+
+    def test_with_no_disagreement_the_row_has_no_such_field(self, sandbox):
+        protocol_dir = _seed_workflow(sandbox)
+        _open("g0", {"session_id": "s-e2e"})
+        for _ in range(3):
+            TestEndToEndThroughTheHook()._run(sandbox, _agent_result(self._SOUND))
+
+        (row,) = [e for e in _journal(protocol_dir) if e["type"] == "gate_verdict"]
+        assert "disagreements" not in row["payload"]
+
+
 class TestG0GateDispatched:
     """G0 had no `gate_dispatched` writer anywhere until record/agent-dispatch.py.
 
     posttooluse/gates/ writes g0b/g2/g3/g5 and record/workflow-error.py writes
     g4. G1 and G6 had no writer either: the orchestrator was told to write both
-    and never once did, until record/g1-blueprint-done.py and
+    and never once did, until record/phase-gates.py and
     record/turn-end.py became their writers (hook-review ticket 33). This
     docstring said "the orchestrator writes g6" until ticket 44. Without a
     writer the plan-gate, the one deciding whether an approved plan may
@@ -618,30 +1118,25 @@ class TestG0GateDispatched:
 
     def _dispatch(self, tmp_path, description):
         hook = str(_PLUGIN_ROOT / "hooks" / "scripts" / "record" / "agent-dispatch.py")
-        env = os.environ.copy()
-        env["CLAUDE_PLUGIN_ROOT"] = str(_PLUGIN_ROOT)
-        env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-        env["TMPDIR"] = str(tmp_path)
-        result = subprocess.run(
-            [sys.executable, hook, "--event", "PreToolUse"],
-            input=json.dumps(
-                {
-                    "session_id": "s-g0",
-                    "tool_name": "Agent",
-                    "tool_input": {
-                        "subagent_type": "panther-ivy-plugin:g-plan-critic",
-                        "description": description,
-                        "prompt": "<verbatim critic prompt>",
-                    },
-                }
-            ),
-            capture_output=True,
-            text=True,
+        run_hook_script(
+            hook,
+            {
+                "session_id": "s-g0",
+                "tool_name": "Agent",
+                "tool_use_id": f"toolu_{description}",
+                "tool_input": {
+                    "subagent_type": "panther-ivy-plugin:g-plan-critic",
+                    "description": description,
+                    "prompt": "<verbatim critic prompt>",
+                },
+            },
+            argv=["--event", "PreToolUse"],
+            env={
+                "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_ROOT),
+                "IVY_WORKSPACE_ROOT": str(tmp_path),
+            },
             timeout=10,
-            env=env,
         )
-        assert result.returncode == 0, result.stderr
-        return result.stdout
 
     def _entries(self, protocol_dir):
         return yaml.safe_load(
@@ -671,7 +1166,7 @@ class TestG0GateDispatched:
 
     def test_g0_fanout_journals_gate_dispatched_with_the_plan_file(self, sandbox):
         protocol_dir = self._seed(sandbox)
-        self._dispatch(sandbox, "G0 critic")
+        self._dispatch(sandbox, "G0 critic 1")
 
         dispatched = [
             e for e in self._entries(protocol_dir) if e.get("type") == "gate_dispatched"
@@ -683,8 +1178,8 @@ class TestG0GateDispatched:
     def test_only_the_first_of_the_three_critics_journals_it(self, sandbox):
         """All three Agent calls hit this path; the entry must appear once."""
         protocol_dir = self._seed(sandbox)
-        for _ in range(3):
-            self._dispatch(sandbox, "G0 critic")
+        for n in (1, 2, 3):
+            self._dispatch(sandbox, f"G0 critic {n}")
 
         dispatched = [
             e for e in self._entries(protocol_dir) if e.get("type") == "gate_dispatched"
@@ -722,7 +1217,7 @@ class TestTheTallyIsRegisteredOnTheAgentResult:
             for hook in group["hooks"]
         ]
         assert any(
-            c.endswith(f"record/return-shape.py --event {event}") for c in commands
+            c.endswith(f'record/return-shape.py" --event {event}') for c in commands
         ), commands
 
 
@@ -733,8 +1228,8 @@ class TestTheTailDependsOnTheGate:
     modelling call, so for the gates the orchestrator drains (G0b, G1 to G5)
     every outcome that is not SOUND ends the same way: the loop reads the
     dissent, says what it means for the model, and asks the user accept or
-    fix. No second round of critics. G0 and G6 keep their re-dispatch, and G7
-    and G8 route inside triage.
+    fix. No second round of critics. G0 and G6 keep their re-dispatch. G7 and
+    G8 are drained too, and each send triage out again.
     """
 
     _NOT_SOUND = [
@@ -760,7 +1255,28 @@ class TestTheTailDependsOnTheGate:
             "proceed",
         )
 
-    @pytest.mark.parametrize("gate", ["g0", "g6", "g7", "g8", None])
+    @pytest.mark.parametrize("gate", ["g7", "g8"])
+    @pytest.mark.parametrize("verdicts", _NOT_SOUND)
+    def test_a_triage_gate_sends_triage_out_again(self, gate, verdicts):
+        action = _mod().aggregate(verdicts, gate=gate)[1]
+        assert "dispatch triage again" in action
+        assert "held" not in action and "accept or fix" not in action
+
+    @pytest.mark.parametrize(
+        ("gate", "verdict", "said"),
+        [
+            ("g7", "UNSOUND", "do not ask the restart question"),
+            ("g7", "ABSTAIN", "diagnose with broader log capture"),
+            ("g8", "UNSOUND", "at its Reflection Gate"),
+            ("g8", "ABSTAIN", "run its recovery check three times"),
+        ],
+    )
+    def test_each_triage_vote_has_its_own_next_step(self, gate, verdict, said):
+        mod = _mod()
+        assert said in mod.aggregate([verdict] * 3, gate=gate)[1]
+        assert [key for key, text in mod.TRIAGE_ACTIONS.items() if said in text] == [(gate, verdict)]
+
+    @pytest.mark.parametrize("gate", ["g0", "g6", None])
     @pytest.mark.parametrize(
         ("verdicts", "action"),
         [
@@ -825,12 +1341,49 @@ class TestVerdictLineParser:
             # The tolerated colon form carries a token and nothing else.
             ("VERDICT: SOUND", ("SOUND", None, None, None)),
             ("VERDICT_ABSTAIN", ("ABSTAIN", None, None, None)),
+            # Emphasis around the token hides neither it nor its fields.
+            (
+                '_VERDICT_UNSOUND(#07, "no guard", "x.ivy:9")_',
+                ("UNSOUND", "#07", "no guard", "x.ivy:9"),
+            ),
+            (
+                '**VERDICT:** UNSOUND(#07, "no guard", "x.ivy:9")',
+                ("UNSOUND", "#07", "no guard", "x.ivy:9"),
+            ),
         ],
     )
     def test_fields(self, line, parsed):
         assert tuple(_mod().parse_verdict_line(line)) == parsed
 
-    @pytest.mark.parametrize("line", ["", "the plan looks fine", None])
+    @pytest.mark.parametrize(
+        "pattern", ["#G7-NN", "#G8-03", "#contract-divergence", "#0b1/#0b5"]
+    )
+    def test_a_pattern_of_joined_parts_is_kept_as_written(self, pattern):
+        line = f'VERDICT_UNSOUND({pattern}, "no guard", "x.ivy:9")'
+        parsed = _mod().parse_verdict_line(line)
+        assert tuple(parsed) == ("UNSOUND", pattern, "no guard", "x.ivy:9")
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "#200-249",
+            "#G7-",
+            "#G7--01",
+            "#0b1/0b5",
+            "#0b1/#0b5/#0b6",
+            "#G7-01/#G7-02",
+            "#contract_divergence",
+            "#NEW-not-in-#200-299-slice",
+        ],
+    )
+    def test_a_range_or_a_loose_join_is_no_pattern(self, text):
+        line = f'VERDICT_UNSOUND({text}, "no guard", "x.ivy:9")'
+        assert tuple(_mod().parse_verdict_line(line)) == ("UNSOUND", None, None, None)
+
+    @pytest.mark.parametrize(
+        "line",
+        ["", "the plan looks fine", None, "Verdict: UNSOUND", "MY_VERDICT_SOUND"],
+    )
     def test_no_verdict_is_none(self, line):
         assert _mod().parse_verdict_line(line) is None
 
@@ -898,7 +1451,8 @@ class TestTheCompletingReturnWritesTheGatesRecords:
 
         (det,) = _records(protocol_dir, "determinations")
         assert det["decider"] == "gate"
-        assert det["question"] == f"Is {artifact} sound under G2 (modeling)?"
+        # The judged file is named from the Workspace root (the sandbox), never as dispatched.
+        assert det["question"] == "Is layer.ivy sound under G2 (modeling)?"
         assert [a["text"] for a in det["alternatives"]] == ["SOUND", "UNSOUND", "ABSTAIN"]
         assert [a["argument"] for a in det["alternatives"]] == [
             "conforms; no gap", "no critic voted it", "thin",
@@ -906,7 +1460,7 @@ class TestTheCompletingReturnWritesTheGatesRecords:
         assert not any("recommended" in a for a in det["alternatives"])
         assert det["answer"] == "SOUND"
         assert det["rationale"] == "conforms; no gap"
-        assert det["subject"] == {"kind": "file_symbol", "value": artifact, "file": artifact}
+        assert det["subject"] == {"kind": "file_symbol", "value": "layer.ivy", "file": "layer.ivy"}
         assert det["session_id"] == "s-e2e"
         assert det["ai_stamp"]["models"] == ["model-0", "model-1"]
 
@@ -976,6 +1530,15 @@ class TestTheCompletingReturnWritesTheGatesRecords:
         ids = ", ".join(e["payload"]["ticket_id"] for e in opened)
         assert f"2 GAP ticket(s) ({ids})" in out["hookSpecificOutput"]["additionalContext"]
 
+    def test_a_finding_whose_pattern_has_a_hyphen_opens_its_ticket(self, sandbox):
+        protocol_dir, _ = self._seed(sandbox)
+        line = 'VERDICT_UNSOUND(#contract-divergence, "no such layer", "x.ivy:9")'
+        self._fan_out(sandbox, "g2", [line] * 3)
+        (ticket,) = _records(protocol_dir, "tickets")
+        assert ticket["text"] == (
+            "[GAP: #contract-divergence] no such layer at x.ivy:9 (G2 UNSOUND)"
+        )
+
     def test_an_abstain_writes_no_determination_and_one_question_ticket(self, sandbox):
         protocol_dir, artifact = self._seed(sandbox)
         out = self._fan_out(sandbox, "g2", [
@@ -988,7 +1551,8 @@ class TestTheCompletingReturnWritesTheGatesRecords:
         (ticket,) = _records(protocol_dir, "tickets")
         assert ticket["kind"] == "question"
         assert ticket["opened_by"] == "gate_tally_writer"
-        assert ticket["text"].startswith(f"Is {artifact} sound under G2 (modeling)?")
+        assert ticket["text"].startswith("Is layer.ivy sound under G2 (modeling)?")
+        assert ticket["subject"] == {"kind": "file_symbol", "value": "layer.ivy", "file": "layer.ivy"}
         assert "SOUND/SOUND/UNSOUND" in ticket["text"]
         assert ticket["opener"]["event_id"] == self._verdict_row(protocol_dir)["event_id"]
         assert f"question ticket {ticket['id']}" in out["systemMessage"]
@@ -1026,7 +1590,7 @@ class TestTheCompletingReturnWritesTheGatesRecords:
         )
         self._fan_out(sandbox, "g2", ['VERDICT_SOUND(#1, "ok", "a:1")'] * 3)
         (det,) = _records(protocol_dir, "determinations")
-        assert det["subject"]["value"] == artifact
+        assert det["subject"]["value"] == "layer.ivy"
 
     def test_a_dispatch_that_names_no_artifact_makes_the_subject_none_recorded(
         self, sandbox
@@ -1038,6 +1602,87 @@ class TestTheCompletingReturnWritesTheGatesRecords:
         (det,) = _records(protocol_dir, "determinations")
         assert det["subject"] is None
         assert det["question"] == "Is none recorded sound under G1 (exploration)?"
+
+    def test_an_absolute_judged_file_is_named_from_the_root_in_all_four_sites(self, sandbox):
+        protocol_dir = _seed_workflow(sandbox)
+        judged = sandbox / "protocol-testing" / "bgp" / "bgp_stack" / "bgp_connection.ivy"
+        judged.parent.mkdir(parents=True)
+        judged.write_text("#lang ivy1.7\n")
+        self._dispatch(protocol_dir, "g2", str(judged))
+        _open("g2", {"session_id": "s-e2e"})
+        self._fan_out(sandbox, "g2", ['VERDICT_SOUND(#1, "ok", "a:1")'] * 3)
+
+        rel = "protocol-testing/bgp/bgp_stack/bgp_connection.ivy"
+        (det,) = _records(protocol_dir, "determinations")
+        assert det["subject"] == {"kind": "file_symbol", "value": rel, "file": rel}
+        assert det["question"] == f"Is {rel} sound under G2 (modeling)?"
+        (decision,) = [e for e in _journal(protocol_dir) if e["type"] == "decision"]
+        assert decision["payload"]["summary"].startswith(f"G2 SOUND on {rel} ")
+        (dispatched,) = [e for e in _journal(protocol_dir) if e["type"] == "gate_dispatched"]
+        assert dispatched["payload"]["artifact"] == str(judged), "the critics' row stays absolute"
+
+    def test_a_judged_run_outside_the_root_stays_absolute(self, sandbox, tmp_path_factory):
+        protocol_dir = _seed_workflow(sandbox)
+        run_dir = tmp_path_factory.mktemp("outputs") / "run-1"
+        run_dir.mkdir()
+        self._dispatch(protocol_dir, "g5", str(run_dir))
+        _open("g5", {"session_id": "s-e2e"})
+        self._fan_out(sandbox, "g5", ['VERDICT_SOUND(#1, "ok", "a:1")'] * 3)
+        (det,) = _records(protocol_dir, "determinations")
+        assert det["subject"] == {"kind": "file_symbol", "value": str(run_dir), "file": str(run_dir)}
+
+    def test_a_gap_tickets_file_is_placed_and_its_value_keeps_the_line(self, sandbox):
+        protocol_dir, _ = self._seed(sandbox, "g3")
+        cited = sandbox / "protocol-testing" / "bgp" / "bgp_stack" / "x.ivy"
+        cited.parent.mkdir(parents=True)
+        cited.write_text("#lang ivy1.7\n")
+        self._fan_out(sandbox, "g3", ['VERDICT_UNSOUND(#212, "no guard", "bgp/bgp_stack/x.ivy:42")'] * 3)
+        (ticket,) = _records(protocol_dir, "tickets")
+        assert ticket["subject"] == {
+            "kind": "file_symbol",
+            "value": "protocol-testing/bgp/bgp_stack/x.ivy:42",
+            "file": "protocol-testing/bgp/bgp_stack/x.ivy",
+        }
+        assert ticket["text"] == "[GAP: #212] no guard at bgp/bgp_stack/x.ivy:42 (G3 UNSOUND)"
+
+    def _cited_in_three_forms(self, sandbox):
+        cited = sandbox / "protocol-testing" / "bgp" / "x.ivy"
+        cited.parent.mkdir(parents=True, exist_ok=True)
+        cited.write_text("#lang ivy1.7\n")
+        return "bgp/x.ivy", "protocol-testing/bgp/x.ivy", str(cited)
+
+    @pytest.mark.parametrize("first", [0, 1, 2], ids=["protocol", "root", "absolute"])
+    def test_one_defect_cited_in_three_path_forms_opens_one_ticket(self, sandbox, first):
+        """The ticket keeps the first critic's words, its place as that critic wrote it."""
+        protocol_dir, _ = self._seed(sandbox, "g3")
+        forms = self._cited_in_three_forms(sandbox)
+        forms = forms[first:] + forms[:first]
+        out = self._fan_out(sandbox, "g3", [
+            f'VERDICT_UNSOUND(#212, "reason {n}", "{form}:42")'
+            for n, form in enumerate(forms, start=1)
+        ])
+        (ticket,) = _records(protocol_dir, "tickets")
+        assert ticket["text"] == f"[GAP: #212] reason 1 at {forms[0]}:42 (G3 UNSOUND)"
+        assert ticket["subject"]["value"] == "protocol-testing/bgp/x.ivy:42"
+        assert "1 GAP ticket(s)" in out["hookSpecificOutput"]["additionalContext"]
+        (det,) = _records(protocol_dir, "determinations")
+        assert det["rationale"] == "reason 1; reason 2; reason 3"
+
+    def test_two_lines_or_two_patterns_of_one_file_still_open_two_tickets(self, sandbox):
+        protocol_dir, _ = self._seed(sandbox, "g3")
+        short, rooted, absolute = self._cited_in_three_forms(sandbox)
+        self._fan_out(sandbox, "g3", [
+            f'VERDICT_UNSOUND(#212, "a", "{short}:42")',
+            f'VERDICT_UNSOUND(#212, "b", "{rooted}:43")',
+            f'VERDICT_UNSOUND(#300, "c", "{absolute}:42")',
+        ])
+        tickets = _records(protocol_dir, "tickets")
+        place = "protocol-testing/bgp/x.ivy"
+        assert sorted((t["text"].split("]")[0], t["subject"]["value"]) for t in tickets) == [
+            ("[GAP: #212", f"{place}:42"),
+            ("[GAP: #212", f"{place}:43"),
+            ("[GAP: #300", f"{place}:42"),
+        ]
 
     def test_a_routing_gate_writes_no_record(self, sandbox):
         protocol_dir = _seed_workflow(sandbox)
@@ -1123,7 +1768,527 @@ class TestTheCompletingReturnWritesTheGatesRecords:
         )
         (det,) = _records(protocol_dir, "determinations")
         assert det["ai_stamp"]["models"] == ["m-x"]
-        assert "critic 2's model was not read" in out["systemMessage"]
+        assert "critic 2 (agent a-2)'s model was not read" in out["systemMessage"]
+
+
+#: Three G4 replies in the shapes critics return them: the citations stand after
+#: the justification, or before the verdict. Each is (number, agent, reply).
+_G4_REPLIES = (
+    (
+        2,
+        "a3333333333333333",
+        "VERDICT_SOUND\n"
+        "JUSTIFICATION: The file has no `assume` and no `isolate`. Every stub says "
+        "what it stands in for.\n\n"
+        'CITATION_PASS(the stubs touch no error state, q.ivy:57, "relation isup")\n\n'
+        "FINDINGS:\n- #403 | WARNING | confidence: medium | fsm.ivy:338 | open\n",
+    ),
+    (
+        3,
+        "a2222222222222222",
+        "VERDICT_SOUND\n"
+        "JUSTIFICATION: Both conjectures are discharged at init and preserved by all "
+        "four exported actions.\n\n"
+        "FINDINGS:\n- #407 | INFO | confidence: low | out.txt:12 | audit not run\n",
+    ),
+    (
+        1,
+        "a1111111111111111",
+        'CITATION_PASS(the invariant is the one checked, n.ivy:123, "invariant")\n\n'
+        "VERDICT_SOUND\n"
+        "JUSTIFICATION: The only assumptions are the requires on exported actions.\n\n"
+        "FINDINGS:\n- #206 | INFO | confidence: low | e.ivy:73 | abstraction only\n",
+    ),
+)
+
+
+class TestADeterminationSaysWhoVotedAndWhy:
+    """A gate determination names its critics, their own reasons and who answered.
+
+    The three replies come back in another order than they were dispatched in, so
+    a label by return order would name the wrong critic.
+    """
+
+    _CRITIC = "panther-ivy-plugin:g-fidelity-critic"
+    _SONNET = "claude-sonnet-5-5"
+    _FABLE = "claude-fable-5-1"
+    _OLD = 'VERDICT_UNSOUND(#07, "old gap", "o.ivy:1")'
+    _OWN = 'VERDICT_UNSOUND(#212, "no guard", "x.ivy:9")'
+    _TICKET = "[GAP: #212] no guard at x.ivy:9 (G3 UNSOUND)"
+    _WHY = "JUSTIFICATION: Mine."
+    _THEIRS = "JUSTIFICATION: Theirs."
+
+    def _transcript(self, sandbox, agent, *iterations):
+        """Write one critic's own transcript beside the session's, and name both."""
+        parent = sandbox / "projects" / "s-e2e.jsonl"
+        own = parent.parent / "s-e2e" / "subagents" / f"agent-{agent}.jsonl"
+        own.parent.mkdir(parents=True, exist_ok=True)
+        rows = [
+            # Offered, never consulted: an attachment and a field, no answer.
+            {
+                "type": "attachment",
+                "attachment": {"type": "advisor_tool", "model": self._FABLE},
+            },
+            {
+                "type": "assistant",
+                "advisorModel": self._FABLE,
+                "message": {
+                    "model": self._SONNET,
+                    "content": [{"type": "text", "text": "reading"}],
+                    "usage": {"iterations": [{"type": "message"}, *iterations]},
+                },
+            },
+            {"type": "user", "message": {"role": "user", "content": "go on"}},
+            {"type": "assistant", "message": {"model": self._SONNET, "content": []}},
+        ]
+        own.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return str(parent)
+
+    def _fan_out(self, sandbox, gate, replies, transcript=None, describe=None):
+        """Return each ``(number, agent, reply)`` in turn; give the last output."""
+        protocol_dir = _seed_workflow(sandbox)
+        _dispatched(protocol_dir, gate, "bgp/q.ivy")
+        _open(gate, {"session_id": "s-e2e"})
+        describe = describe or (lambda n: f"{gate.upper()} critic {n}")
+        for number, agent, reply in replies:
+            response = _agent_result(handback=reply)
+            response.update(agentId=agent, resolvedModel=self._SONNET)
+            out = TestEndToEndThroughTheHook()._run(
+                sandbox,
+                response,
+                description=describe(number),
+                subagent_type=self._CRITIC,
+                extra={"transcript_path": transcript} if transcript else None,
+            )
+        return protocol_dir, out["systemMessage"]
+
+    def _determination(self, protocol_dir):
+        (det,) = _records(protocol_dir, "determinations")
+        return det
+
+    def test_each_citation_names_the_critic_by_its_number_and_agent(self, sandbox):
+        protocol_dir, _ = self._fan_out(sandbox, "g4", _G4_REPLIES)
+        notes = [c.get("note") for c in self._determination(protocol_dir)["citations"]]
+        assert [n for n in notes if n.endswith(" reply")] == [
+            "critic 2 (agent a3333333333333333) SOUND reply",
+            "critic 3 (agent a2222222222222222) SOUND reply",
+            "critic 1 (agent a1111111111111111) SOUND reply",
+        ]
+        assert "critic 1 (agent a1111111111111111) SOUND dispatch prompt" in notes
+
+    def test_a_description_with_no_number_falls_back_to_the_return_order(self, sandbox):
+        """"critic round 2" counts rounds, not critics."""
+        protocol_dir, _ = self._fan_out(
+            sandbox, "g4", _G4_REPLIES, describe=lambda n: "G4 critic round 2"
+        )
+        notes = [c.get("note") for c in self._determination(protocol_dir)["citations"]]
+        assert [n[:18] for n in notes if n.endswith(" reply")] == [
+            "critic 1 (agent a3", "critic 2 (agent a2", "critic 3 (agent a1",
+        ]
+
+    def test_the_rationale_is_the_critics_labelled_text(self, sandbox):
+        """Not the citations and not the findings that follow it."""
+        protocol_dir, _ = self._fan_out(sandbox, "g4", _G4_REPLIES)
+        det = self._determination(protocol_dir)
+        assert det["rationale"] == (
+            "The file has no `assume` and no `isolate`. Every stub says what it "
+            "stands in for.; Both conjectures are discharged at init and preserved by "
+            "all four exported actions.; The only assumptions are the requires on "
+            "exported actions."
+        )
+        assert det["alternatives"][0]["argument"] == det["rationale"]
+
+    def test_an_unsounds_inline_reason_still_names_its_gap_ticket(self, sandbox):
+        reply = (
+            'VERDICT_UNSOUND(#212, "no guard", "x.ivy:9")\n'
+            "JUSTIFICATION: The require at line 9 lets a closed peer send.\n"
+        )
+        replies = [(n, f"a{n}", reply) for n in (1, 2, 3)]
+        protocol_dir, _ = self._fan_out(sandbox, "g3", replies)
+        assert self._determination(protocol_dir)["rationale"].startswith(
+            "The require at line 9 lets a closed peer send.; "
+        )
+        (ticket,) = _records(protocol_dir, "tickets")
+        assert ticket["text"] == "[GAP: #212] no guard at x.ivy:9 (G3 UNSOUND)"
+
+    @pytest.mark.parametrize(
+        "head",
+        [
+            "## Verdict: UNSOUND",
+            "**Final verdict: UNSOUND**",
+            "Final verdict: VERDICT_UNSOUND",
+            "| G3 | VERDICT_UNSOUND |",
+            "### VERDICT: UNSOUND",
+            'VERDICT_UNSOUND(#212, "no guard")',
+        ],
+        ids=["heading", "final", "final-token", "row", "token-heading", "no-place"],
+    )
+    def test_no_verdict_above_the_full_line_hides_the_gap_ticket(self, sandbox, head):
+        """The finding is read from the line that names it, wherever it stands."""
+        reply = (
+            f"{head}\n\nJUSTIFICATION: A closed peer can send.\n\n"
+            'VERDICT_UNSOUND(#212, "no guard", "x.ivy:9")\n'
+        )
+        replies = [(n, f"a{n}", reply) for n in (1, 2, 3)]
+        protocol_dir, _ = self._fan_out(sandbox, "g3", replies)
+        (ticket,) = _records(protocol_dir, "tickets")
+        assert ticket["text"] == "[GAP: #212] no guard at x.ivy:9 (G3 UNSOUND)"
+        # The reason stands above the kept line, and it is not lost either.
+        assert self._determination(protocol_dir)["rationale"].startswith(
+            "A closed peer can send.; "
+        )
+
+    @pytest.mark.parametrize(
+        "head",
+        [
+            "## Verdict: UNSOUND",
+            "| G3 | VERDICT_UNSOUND |",
+            '## Verdict: UNSOUND\n\nIn short, VERDICT_UNSOUND(#212, "no guard").',
+        ],
+        ids=["heading", "row", "a-token-with-no-place-between"],
+    )
+    def test_nor_does_one_above_a_full_verdict_in_mid_sentence(self, sandbox, head):
+        reply = f'{head}\n\nI return VERDICT_UNSOUND(#212, "no guard", "x.ivy:9").'
+        replies = [(n, f"a{n}", reply) for n in (1, 2, 3)]
+        protocol_dir, _ = self._fan_out(sandbox, "g3", replies)
+        (ticket,) = _records(protocol_dir, "tickets")
+        assert ticket["text"] == "[GAP: #212] no guard at x.ivy:9 (G3 UNSOUND)"
+
+    @pytest.mark.parametrize(
+        ("own", "tickets"),
+        [
+            ('VERDICT_UNSOUND(#212, "no guard")', []),
+            (
+                'VERDICT_UNSOUND(#212, "no guard", "x.ivy:9")',
+                ["[GAP: #212] no guard at x.ivy:9 (G3 UNSOUND)"],
+            ),
+        ],
+        ids=["no-place", "full"],
+    )
+    @pytest.mark.parametrize(
+        "earlier",
+        [
+            '- VERDICT_UNSOUND(#07, "old gap", "o.ivy:1")',
+            '| 1 | VERDICT_UNSOUND(#07, "old gap", "o.ivy:1") |',
+        ],
+        ids=["list-item", "table-row"],
+    )
+    def test_an_earlier_rounds_finding_does_not_replace_the_critics_own(
+        self, sandbox, own, tickets, earlier
+    ):
+        reply = f"{own}\n\nRound 1 was:\n{earlier}"
+        replies = [(n, f"a{n}", reply) for n in (1, 2, 3)]
+        protocol_dir, _ = self._fan_out(sandbox, "g3", replies)
+        assert [t["text"] for t in _records(protocol_dir, "tickets")] == tickets
+        rationale = self._determination(protocol_dir)["rationale"]
+        assert rationale.startswith("no guard") and "old gap" not in rationale
+
+    @pytest.mark.parametrize(
+        ("reply", "tickets", "rationale"),
+        [
+            (f"| 1 | {_OLD} |\n\n{_OWN}", [_TICKET], "no guard"),
+            (f"| 1 | {_OLD} |\n\nVERDICT_UNSOUND\n{_WHY}", [], "Mine."),
+            (f"VERDICT_UNSOUND\n\n{_WHY}\n\nRound 1 gave {_OLD}.", [], "Mine."),
+            (
+                'VERDICT_UNSOUND(#212, "no guard")\n\nRound 1 was:\n'
+                '- VERDICT_UNSOUND(#212, "old gap", "o.ivy:1")',
+                [],
+                "no guard",
+            ),
+            (f"VERDICT_UNSOUND\n\n{_WHY}\n\n- {_OWN}\n{_THEIRS}", [_TICKET], "Mine."),
+        ],
+        ids=[
+            "a-table-above",
+            "a-table-above-a-bare-token",
+            "a-sentence-below-a-bare-token",
+            "the-same-pattern-for-another-reason",
+            "the-first-lines-reason-is-taken",
+        ],
+    )
+    def test_the_finding_and_the_reason_are_the_critics_own(
+        self, sandbox, reply, tickets, rationale
+    ):
+        replies = [(n, f"a{n}", reply) for n in (1, 2, 3)]
+        protocol_dir, _ = self._fan_out(sandbox, "g3", replies)
+        assert [t["text"] for t in _records(protocol_dir, "tickets")] == tickets
+        assert self._determination(protocol_dir)["rationale"].startswith(rationale)
+
+    @pytest.mark.parametrize(
+        "head",
+        [
+            "Final verdict: VERDICT_UNSOUND, see #212 below",
+            "**VERDICT:** UNSOUND (see the full line below)",
+            "- [x] VERDICT_UNSOUND (one gap)\n- [ ] VERDICT_SOUND",
+        ],
+        ids=["a-pattern-in-words", "in-parentheses", "a-ticked-box"],
+    )
+    def test_a_remark_after_the_verdict_does_not_hide_the_finding(self, sandbox, head):
+        replies = [(n, f"a{n}", f"{head}\n\n{self._OWN}") for n in (1, 2, 3)]
+        protocol_dir, _ = self._fan_out(sandbox, "g3", replies)
+        assert [t["text"] for t in _records(protocol_dir, "tickets")] == [self._TICKET]
+        assert self._determination(protocol_dir)["rationale"].startswith("no guard")
+
+    @pytest.mark.parametrize("earlier", [f"- {_OLD}", f"Round 1 gave {_OLD}."])
+    @pytest.mark.parametrize(
+        "own",
+        [
+            'VERDICT_UNSOUND (#212, "no guard", "x.ivy:9")',
+            '**VERDICT_UNSOUND**(#212, "no guard", "x.ivy:9")',
+            'VERDICT_UNSOUND(#212, "no "idle" guard", "x.ivy:9")',
+            "VERDICT_UNSOUND: #212, no guard at x.ivy:9",
+            'VERDICT_UNSOUND(\n#212, "no guard", "x.ivy:9")',
+        ],
+        ids=["space", "bold", "inner-quotes", "no-parenthesis", "wrapped"],
+    )
+    def test_a_finding_that_cannot_be_read_is_not_replaced(self, sandbox, own, earlier):
+        """No ticket is safer than one for a gap an earlier round found."""
+        replies = [(n, f"a{n}", f"{own}\n\n{earlier}") for n in (1, 2, 3)]
+        protocol_dir, _ = self._fan_out(sandbox, "g3", replies)
+        assert not _records(protocol_dir, "tickets")
+        assert "old gap" not in self._determination(protocol_dir)["rationale"]
+
+    @pytest.mark.parametrize(
+        ("value", "label"), [("SOUND", "JUSTIFICATION"), ("ABSTAIN", "REASON")]
+    )
+    def test_a_bare_verdict_keeps_its_own_reason_beside_an_earlier_rounds(
+        self, sandbox, value, label
+    ):
+        entry = TestWhichVerdictOfAReportCounts()._tally(
+            sandbox,
+            f"VERDICT_{value}\n{label}: Mine.\n\n"
+            f'Round 1 gave VERDICT_{value}(#00, "old", "o.ivy:1").\n{label}: Theirs.',
+        )
+        assert (entry["line"], entry["reason"]) == (f"VERDICT_{value}", "Mine.")
+
+    def test_a_heading_does_not_hide_the_reason_of_a_sound_in_mid_sentence(
+        self, sandbox
+    ):
+        reply = (
+            "## Verdict: SOUND\n\n"
+            'I return VERDICT_SOUND(#00, "nothing fires", "x.ivy:1").'
+        )
+        replies = [(n, f"a{n}", reply) for n in (1, 2, 3)]
+        protocol_dir, _ = self._fan_out(sandbox, "g3", replies)
+        rationale = self._determination(protocol_dir)["rationale"]
+        assert rationale.startswith("nothing fires")
+
+    def test_an_abstains_question_names_each_critic_and_its_reason(self, sandbox):
+        replies = [
+            (3, "ac", "VERDICT_ABSTAIN\nREASON: The run directory is not there."),
+            (1, "aa", "VERDICT_SOUND\nJUSTIFICATION: Nothing fires."),
+            (2, "ab", "VERDICT_ABSTAIN"),
+        ]
+        protocol_dir, _ = self._fan_out(sandbox, "g4", replies)
+        (ticket,) = _records(protocol_dir, "tickets")
+        assert ticket["text"].endswith(
+            "critic 3 (agent ac) ABSTAIN: The run directory is not there.; "
+            "critic 1 (agent aa) SOUND: Nothing fires.; "
+            "critic 2 (agent ab) ABSTAIN: not given"
+        )
+
+    def test_an_advisor_that_answered_a_critic_is_among_the_models(self, sandbox):
+        answered = {"type": "advisor_message", "model": self._FABLE}
+        transcript = self._transcript(sandbox, "a3333333333333333")
+        self._transcript(sandbox, "a2222222222222222", answered)
+        self._transcript(sandbox, "a1111111111111111")
+        protocol_dir, line = self._fan_out(sandbox, "g4", _G4_REPLIES, transcript)
+        stamp = self._determination(protocol_dir)["ai_stamp"]
+        assert stamp["models"] == [self._SONNET, self._FABLE]
+        assert "transcript was not read" not in line
+
+    def test_an_advisor_that_was_only_offered_is_not(self, sandbox):
+        for _, agent, _reply in _G4_REPLIES:
+            transcript = self._transcript(sandbox, agent)
+        protocol_dir, _ = self._fan_out(sandbox, "g4", _G4_REPLIES, transcript)
+        stamp = self._determination(protocol_dir)["ai_stamp"]
+        assert stamp["models"] == [self._SONNET]
+
+    def test_a_critics_transcript_that_cannot_be_read_is_a_gap_on_the_line(
+        self, sandbox
+    ):
+        transcript = self._transcript(sandbox, "a3333333333333333")
+        self._transcript(sandbox, "a2222222222222222")
+        protocol_dir, line = self._fan_out(sandbox, "g4", _G4_REPLIES, transcript)
+        gap = "critic 1 (agent a1111111111111111)'s transcript was not read"
+        assert f"{gap} (FileNotFoundError)" in line
+        assert line.count("transcript was not read") == 1
+        assert self._determination(protocol_dir)["ai_stamp"]["models"] == [self._SONNET]
+
+    def test_a_critic_whose_result_names_no_agent_is_a_gap_too(self, sandbox):
+        """With no agent id the path would be the parent session's transcript."""
+        answered = {"type": "advisor_message", "model": self._FABLE}
+        transcript = self._transcript(sandbox, "of-the-session", answered)
+        folder = Path(transcript).parent / "s-e2e" / "subagents"
+        (folder / "agent-of-the-session.jsonl").rename(transcript)
+        for _, agent, _reply in _G4_REPLIES[:2]:
+            self._transcript(sandbox, agent)
+        replies = [*_G4_REPLIES[:2], (1, None, _G4_REPLIES[2][2])]
+        protocol_dir, line = self._fan_out(sandbox, "g4", replies, transcript)
+        assert "critic 1's transcript was not read (no agent id" in line
+        assert self._determination(protocol_dir)["ai_stamp"]["models"] == [self._SONNET]
+
+    def test_a_transcript_longer_than_the_read_is_a_gap_on_the_line(self, sandbox):
+        """The advisor stands before what the read holds, so it may be missing."""
+        ai_stamp = importlib.import_module("lib.ai_stamp")
+        answered = {"type": "advisor_message", "model": self._FABLE}
+        for _, agent, _reply in _G4_REPLIES:
+            transcript = self._transcript(sandbox, agent)
+        self._transcript(sandbox, "a2222222222222222", answered)
+        folder = Path(transcript).parent / "s-e2e" / "subagents"
+        with (folder / "agent-a2222222222222222.jsonl").open("a") as own:
+            own.write(json.dumps({"pad": "x" * ai_stamp.TAIL_CAP_BYTES}) + "\n")
+        protocol_dir, line = self._fan_out(sandbox, "g4", _G4_REPLIES, transcript)
+        assert line.count("transcript was read only at its end") == 1
+        assert (
+            "critic 3 (agent a2222222222222222)'s transcript was read only at its end"
+        ) in line
+        assert self._determination(protocol_dir)["ai_stamp"]["models"] == [self._SONNET]
+
+    def test_an_advisor_is_kept_when_its_critics_own_model_is_not_known(self, sandbox):
+        answered = {"type": "advisor_message", "model": self._FABLE}
+        transcript = self._transcript(sandbox, "a1", answered)
+        protocol_dir = _seed_workflow(sandbox)
+        _dispatched(protocol_dir, "g4", "bgp/q.ivy")
+        _open("g4", {"session_id": "s-e2e"})
+        for n in (1, 2, 3):
+            out = TestEndToEndThroughTheHook()._run(
+                sandbox,
+                _agent_result(handback="VERDICT_SOUND"),
+                description=f"G4 critic {n}",
+                subagent_type=self._CRITIC,
+                extra={"transcript_path": transcript},
+            )
+        assert "critic 3 (agent a1)'s model was not read" in out["systemMessage"]
+        assert self._determination(protocol_dir)["ai_stamp"]["models"] == [self._FABLE]
+
+    def test_without_a_session_id_no_transcript_is_taken_for_a_critics(self, sandbox):
+        """The path would be the parent session's transcript, with its own advisor."""
+        answered = {"type": "advisor_message", "model": self._FABLE}
+        transcript = self._transcript(sandbox, "of-the-session", answered)
+        folder = Path(transcript).parent / "s-e2e" / "subagents"
+        (folder / "agent-of-the-session.jsonl").rename(transcript)
+        protocol_dir = _seed_workflow(sandbox)
+        _dispatched(protocol_dir, "g4", "bgp/q.ivy")
+        owed_gates = importlib.import_module("lib.workflow_state.owed_gates")
+        gate_records = importlib.import_module("lib.workflow_state.gate_records")
+        entry = _entry("SOUND", "VERDICT_SOUND", model=self._SONNET, agent_id="a1")
+        line = gate_records.write_gate_records(
+            {"transcript_path": transcript},
+            "g4",
+            [entry] * 3,
+            "SOUND",
+            verdict_event_id="0" * 12,
+            verdict_payload={"gate": "g4"},
+            dispatch=owed_gates.bind_dispatch("g4", "s-e2e"),
+        )
+        assert "critic 1 (agent a1)'s transcript was not read (no agent id or" in line
+        assert self._determination(protocol_dir)["ai_stamp"]["models"] == [self._SONNET]
+
+
+class TestTheReasonBelongsToTheCountedVerdict:
+    """The kept reason is the labelled text after the verdict that counts."""
+
+    def _entry(self, sandbox, report):
+        _open("g0", {"session_id": "s-e2e"})
+        TestEndToEndThroughTheHook()._run(sandbox, _agent_result(handback=report))
+        (entry,) = _tally_entries("g0")
+        return entry
+
+    @pytest.mark.parametrize(
+        ("report", "reason"),
+        [
+            ("VERDICT_SOUND\n**JUSTIFICATION:** It holds.", "It holds."),
+            ("VERDICT_SOUND\n\n**JUSTIFICATION**: It holds.", "It holds."),
+            ("VERDICT_SOUND\n\n## JUSTIFICATION:\n\nIt holds.", "It holds."),
+            (
+                "VERDICT_SOUND\n\nJUSTIFICATION:\n- one\n- two\n\n"
+                "Recommendation (only on UNSOUND):\n- none",
+                "- one - two",
+            ),
+            ("VERDICT_SOUND\nJUSTIFICATION: It\nholds.\nFINDINGS:\n- #1", "It holds."),
+            (
+                "VERDICT_SOUND\nJUSTIFICATION: It\nholds.\n"
+                "**CITATION_PASS**(it holds, x.ivy:9, \"it\")",
+                "It holds.",
+            ),
+            (
+                "VERDICT_SOUND\nJUSTIFICATION: It\n"
+                "CITATION_PASS lines hold, so nothing fires.",
+                "It CITATION_PASS lines hold, so nothing fires.",
+            ),
+            ("VERDICT_SOUND\nJUSTIFICATION: It holds.\nVERDICT_SOUND", "It holds."),
+            ("```\nVERDICT_SOUND\nJUSTIFICATION: It holds.\n```", "It holds."),
+            (
+                "```text\nVERDICT_SOUND\nJUSTIFICATION: It\nholds.\n```\nI read it.",
+                "It holds.",
+            ),
+            ("~~~\nVERDICT_SOUND\nJUSTIFICATION: So.\n  ~~~~ \nMore.", "So."),
+            ("VERDICT_SOUND\nJUSTIFICATION: So:\n```ivy\nrequire x;\n```", "So:"),
+            ("VERDICT_SOUND\nJUSTIFICATION:\n```\nIt holds.\n```\nMore.", "It holds."),
+            ("VERDICT_ABSTAIN\nREASON: No file.", "No file."),
+            # The label the corrected template prints, on an ABSTAIN.
+            ("VERDICT_ABSTAIN\nJUSTIFICATION: No file.", "No file."),
+            (
+                "VERDICT_ABSTAIN\nJUSTIFICATION: Half read.\nREASON: No file.",
+                "No file.",
+            ),
+            ("VERDICT_UNSOUND\nREASON: One.\n\nREASON: Two.", "One."),
+            ("JUSTIFICATION: Before it.\n\nVERDICT_SOUND", None),
+            ("VERDICT_SOUND\nReasoning:\n- it holds", None),
+            ("VERDICT_SOUND\n> JUSTIFICATION: An earlier round's.", None),
+            ("VERDICT_SOUND\nJUSTIFICATION:\n\nFINDINGS:\n- #1", None),
+            (
+                "VERDICT_UNSOUND\nJUSTIFICATION: Mine.\n\nRound 1 said:\n"
+                "VERDICT_SOUND\nJUSTIFICATION: Theirs.",
+                "Mine.",
+            ),
+            (
+                "VERDICT_UNSOUND\n\nRound 1 said:\n"
+                "VERDICT_SOUND\nJUSTIFICATION: Theirs.",
+                None,
+            ),
+            (
+                "VERDICT_UNSOUND, in short.\n\n"
+                "VERDICT_UNSOUND\nJUSTIFICATION: Mine.",
+                "Mine.",
+            ),
+            (
+                "## Verdict: UNSOUND\n\nRound 1 said:\n"
+                "VERDICT_SOUND\nJUSTIFICATION: Theirs.\n\n"
+                'VERDICT_UNSOUND(#07, "no guard", "x.ivy:9")\nJUSTIFICATION: Mine.',
+                "Mine.",
+            ),
+        ],
+        ids=[
+            "bold-label",
+            "bold-word",
+            "heading-label-alone",
+            "evidence-list",
+            "stops-at-the-findings",
+            "stops-at-a-citation",
+            "a-wrapped-line-is-no-citation",
+            "stops-at-a-repeated-verdict",
+            "stops-at-the-closing-fence",
+            "takes-no-prose-after-the-fence",
+            "stops-at-a-fence-of-tildes",
+            "stops-at-an-opening-fence",
+            "a-fenced-reason-under-the-label",
+            "abstain",
+            "abstain-under-the-other-label",
+            "abstain-prefers-its-own-label",
+            "the-first-of-the-other-label",
+            "a-label-before-the-verdict-is-not-read",
+            "another-label-is-not-read",
+            "a-block-quote-is-not-read",
+            "an-empty-label",
+            "stops-at-a-verdict-that-disagrees",
+            "never-takes-another-verdicts-reason",
+            "an-agreeing-repeat-does-not-stop-it",
+            "the-one-after-the-kept-line-comes-first",
+        ],
+    )
+    def test_the_kept_reason(self, sandbox, report, reason):
+        assert self._entry(sandbox, report)["reason"] == reason
 
 
 class TestEachReturnIsKeptWhole:
@@ -1211,22 +2376,31 @@ class TestEachReturnIsKeptWhole:
         assert out["systemMessage"].startswith("[ivy-noop]")
 
 
+def _as_cited(scope):
+    """A place no file was found for: its subject keeps it as the critic wrote it."""
+    return {"value": scope}
+
+
 class TestFindingsAndReasons:
     def test_verdicts_of_reads_each_entry(self):
         entries = [_entry("SOUND"), _entry("UNREADABLE"), _entry("UNSOUND")]
         assert _mod().verdicts_of(entries) == ["SOUND", "UNREADABLE", "UNSOUND"]
 
-    def test_distinct_findings_dedup_exactly_as_parsed(self):
+    def test_distinct_findings_dedup_by_pattern_and_placed_scope(self):
         entries = [
             _entry("UNSOUND", 'VERDICT_UNSOUND(#212, "a", "f.ivy:4")'),
             _entry("UNSOUND", 'VERDICT_UNSOUND(#212, "b", "f.ivy:4")'),
             _entry("UNSOUND", 'VERDICT_UNSOUND(#212, "c", "F.ivy:4")'),
             _entry("SOUND", 'VERDICT_SOUND(#300, "ok", "g.ivy:1")'),
         ]
-        findings = _mod().distinct_findings(entries)
+        findings = _mod().distinct_findings(entries, _as_cited)
         assert [(f.pattern, f.scope, f.reason) for f in findings] == [
             ("#212", "f.ivy:4", "a"),
             ("#212", "F.ivy:4", "c"),
+        ]
+        placed = _mod().distinct_findings(entries, lambda scope: _as_cited(scope.lower()))
+        assert [tuple(f) for f in placed] == [
+            ("#212", "f.ivy:4", "a", {"value": "f.ivy:4"})
         ]
 
     def test_an_unsound_reply_without_a_pattern_and_scope_is_no_finding(self):
@@ -1235,7 +2409,7 @@ class TestFindingsAndReasons:
             _entry("UNSOUND", 'VERDICT_UNSOUND(#02, "batch only")'),
             _entry("UNSOUND", None),
         ]
-        assert _mod().distinct_findings(entries) == []
+        assert _mod().distinct_findings(entries, _as_cited) == []
 
     def test_majority_reasons_in_return_order_with_not_given(self):
         entries = [
@@ -1245,6 +2419,17 @@ class TestFindingsAndReasons:
         ]
         assert _mod().majority_reasons(entries, "UNSOUND") == ["first", "not given"]
         assert _mod().majority_reasons(entries, "ABSTAIN") == []
+
+    def test_the_labelled_reason_comes_before_the_inline_one(self):
+        line = 'VERDICT_UNSOUND(#1, "inline", "a:1")'
+        entries = [
+            _entry("UNSOUND", line, reason="The paragraph."),
+            _entry("UNSOUND", line, reason=None),
+        ]
+        reasons = _mod().majority_reasons(entries, "UNSOUND")
+        assert reasons == ["The paragraph.", "inline"]
+        findings = _mod().distinct_findings(entries, _as_cited)
+        assert [f.reason for f in findings] == ["inline"]
 
     def test_an_unreadable_reply_is_an_abstain_with_no_reason(self):
         entries = [_entry("SOUND", 'VERDICT_SOUND(#1, "ok", "a:1")'), _entry("UNREADABLE")]

@@ -20,9 +20,9 @@ it route to the owning workflow skill: `scaffold-ops`, `refine-ops`, `experiment
 into their specialist agent through the `skills:` frontmatter chain rather than being invoked
 directly.
 
-`/set-workspace` and `/clear-workspace` wrap `ivy_workspace`, which controls which protocol layers are
-in scope for `ivy_verify`, `ivy_diagnostics` and `ivy_coverage`. Note the kwarg is `group=` for a
-protocol-wide scope or `relative_path=` for a single test, never `protocol=` or `target=`. While a
+`/set-workspace` and `/clear-workspace` wrap `ivy_workspace`, which sets the protocol layers
+this session works on. Note the kwarg is `group=` for a
+protocol-wide scope or `relative_path=` for the group that holds one test, never `protocol=` or `target=`. While a
 workspace is active, edits outside it draw a warning from the `workspace/scope.py`
 PreToolUse hook, which never blocks (this said "are blocked" until 2026-09-22). These two are distinct from `ivy_workflow_state`, which owns
 `.panther-ivy/active-workflow` and the journal — clearing the workspace does not end a workflow.
@@ -31,10 +31,10 @@ PreToolUse hook, which never blocks (this said "are blocked" until 2026-09-22). 
 
 | Command | Description | Required Args | Optional Args |
 |---------|-------------|---------------|---------------|
-| `/nct-health` | Dispatch `ivy-triage-agent` to run the full 9-step LSP + MCP diagnostic runbook (content validation plus phase reviews) | (none) | (none) |
+| `/nct-health` | Dispatch `ivy-triage-agent` to run the full 9-step LSP + MCP diagnostic runbook (content validation), then a second one to review the run | (none) | (none) |
 | `/nct-iut-test` | Run a compiled Ivy test against a real Implementation Under Test via PANTHER's experiment pipeline (`ivy_iut_test`) | `protocol` — e.g. `bgp`, `quic`; `test_name` — Ivy test file name without the `.ivy` extension; `iut_name` — registered IUT plugin name, e.g. `frr_bgp` | `version` — protocol version (defaults to the protocol's own default); `timeout` — total seconds (default 120) |
-| `/set-workspace` | Scope verification, diagnostics and coverage to one protocol workspace. With no arguments it reports the current scope and available groups instead of changing anything | (none) | `target` — group name (`quic`, `apt`, `apt_quic`, `minip`, `bgp`, `coap`, `scaffolds`) or a `.ivy` file path; `roles` — comma-separated filter, e.g. `client,server` |
-| `/clear-workspace` | Remove the workspace restriction, returning those tools to full scope | (none) | (none) |
+| `/set-workspace` | Set the protocol this session's Ivy tools work on. With no arguments it reports the current scope and available groups instead of changing anything | (none) | `target` — a group name that `ivy_workspace(action="list")` gives, or a `.ivy` file path; `roles` — comma-separated filter, e.g. `client,server` |
+| `/clear-workspace` | Clear the workspace, so that the scope is every layer again | (none) | (none) |
 | `/injections` | Render this session's injection ledger — what the hooks put in front of the model, how large each injection was, and anything the model never received | (none) | `session-id` — defaults to the current session |
 | `/hook-outcomes` | Render this session's outcome record — which hook runs crashed, exited, went silent or never finished, and how long each hook takes | (none) | `session-id` — defaults to the current session |
 
@@ -42,7 +42,7 @@ PreToolUse hook, which never blocks (this said "are blocked" until 2026-09-22). 
 
 Five are **FAST** — they execute immediately with no workflow activation:
 `/nct-iut-test`, `/set-workspace`, `/clear-workspace`, `/injections`, `/hook-outcomes`. `/nct-health` is **SLOW**: a 9-step, 3-phase
-diagnostic sequence with agent reviews.
+diagnostic sequence, then one independent review.
 
 | Command | Underlying surface |
 |---------|--------------------|
@@ -56,7 +56,7 @@ diagnostic sequence with agent reviews.
 ## Journalling
 
 `/set-workspace` and `/clear-workspace` write no journal event at all: `ivy_workspace` manages
-verification scope, while the journal belongs to `ivy_workflow_state`. They do flip the per-session
+the protocol scope, while the journal belongs to `ivy_workflow_state`. They do flip the per-session
 activity flag through the `mcp/activity.py` hook (contract §11.2), which only gates Stop-hook output
 and is not a journal event.
 

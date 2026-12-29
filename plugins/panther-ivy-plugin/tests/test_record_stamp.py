@@ -33,7 +33,7 @@ if str(SCRIPTS) not in sys.path:
 from lib import record_stamp as rs  # noqa: E402
 from lib.workflow_state.locking import LockOrderError, journal_lock  # noqa: E402
 
-SID = "1a163885-b717-437a-bbe4-ee84a8e05c1a"
+SID = "0123abcd-4567-489a-bcde-f0123456789a"
 PEER = "11111111-2222-3333-4444-555555555555"
 AT = "2026-10-11T16:00:00.000001+00:00"
 EARLIER = "2026-10-11T15:00:00.000001+00:00"
@@ -251,9 +251,10 @@ def test_an_unknown_or_malformed_record_is_refused(state):
     with pytest.raises(rs.RecordStampError, match="not a record id"):
         rs.stamp_record(state, "t-xyz", AT, SID)
     (state / "tickets").mkdir(exist_ok=True)
-    (state / "tickets" / f"{TID}.yaml").write_text("- not\n- a mapping\n")
-    with pytest.raises(rs.RecordStampError, match="unreadable"):
-        rs.stamp_record(state, TID, AT, SID)
+    for content in (b"- not\n- a mapping\n", b"text: caf\xe9", b"at: 2026-99-99"):
+        (state / "tickets" / f"{TID}.yaml").write_bytes(content)
+        with pytest.raises(rs.RecordStampError, match="unreadable"):
+            rs.stamp_record(state, TID, AT, SID)
 
 
 @pytest.mark.parametrize("by, expected", [("user", True), (None, False)])
@@ -383,3 +384,80 @@ def test_an_extra_record_that_cannot_be_read_is_named_and_the_primary_still_stam
     assert [record_id for record_id, _why in result.skipped] == [DID, "d-xyz"]
     assert result.skipped[0][1].startswith(f"no determination {DID} at ")
     assert "not a record id" in result.skipped[1][1]
+
+
+@pytest.mark.parametrize("linked", ["folder", "record"])
+@pytest.mark.parametrize("record_id, kind", [(TID, "ticket"), (DID, "determination")])
+def test_a_record_behind_a_link_that_leads_nowhere_is_unreadable(state, record_id, kind, linked):
+    """It is not missing: the record may be whole where the link used to lead."""
+    _write(state, "determinations", _determination(NEW, AT))
+    folder = state / f"{kind}s"
+    if linked == "folder":
+        link = folder
+        if folder.exists():
+            folder.rename(state / "kept")
+    else:
+        folder.mkdir(exist_ok=True)
+        link = folder / f"{record_id}.yaml"
+    link.symlink_to(state / "gone")
+
+    with pytest.raises(rs.RecordStampError) as refused:
+        rs.stamp_record(state, record_id, AT, SID)
+
+    why = f"{kind} {record_id} is unreadable: FileNotFoundError: [Errno 2] "
+    assert str(refused.value).startswith(why)
+
+
+def test_a_record_missing_from_a_linked_folder_is_missing(state):
+    (state / "kept").mkdir()
+    (state / "tickets").symlink_to(state / "kept")
+    with pytest.raises(rs.RecordStampError, match=f"^no ticket {TID} at "):
+        rs.stamp_record(state, TID, AT, SID)
+
+
+def test_a_state_folder_link_that_leads_nowhere_is_not_a_missing_record(tmp_path):
+    folder = tmp_path / ".panther-ivy"
+    folder.symlink_to(tmp_path / "gone")
+    with pytest.raises(rs.RecordStampError) as refused:
+        rs.stamp_record(folder, TID, AT, SID)
+    assert str(refused.value).startswith(f"the record lock of {folder} cannot be taken: ")
+    assert not folder.exists()
+
+
+def _closed(folder, act):
+    """Run *act* while *folder* may not be written."""
+    folder.chmod(0o555)
+    try:
+        return act()
+    finally:
+        folder.chmod(0o755)
+
+
+@pytest.mark.parametrize("closed", ["state", "tickets"])
+def test_a_record_it_cannot_write_is_not_stamped_and_says_why(state, closed):
+    """Refused at the lock beside the records, or at the record's own write."""
+    path = _write(state, "tickets", _ticket(claim={"session_id": None, "at": AT}))
+    before = path.read_bytes()
+    folder = state if closed == "state" else path.parent
+
+    with pytest.raises(rs.RecordStampError) as refused:
+        _closed(folder, lambda: rs.stamp_record(state, TID, AT, SID))
+
+    said = {
+        "state": f"the record lock of {state} cannot be taken: PermissionError: ",
+        "tickets": f"ticket {TID} cannot be written: PermissionError: ",
+    }
+    assert str(refused.value).startswith(said[closed])
+    assert path.read_bytes() == before
+
+
+def test_another_record_it_cannot_write_does_not_hold_the_acts_own_back(state):
+    own = _write(state, "determinations", _determination(DID, AT))
+    other = _write(state, "tickets", _ticket(claim={"session_id": None, "at": AT}))
+
+    result = _closed(other.parent, lambda: rs.stamp_record(state, DID, AT, SID, also=[TID]))
+
+    assert _read(own)["session_id"] == SID
+    ((skipped, why),) = result.skipped
+    assert skipped == TID
+    assert why.startswith(f"ticket {TID} cannot be written: PermissionError: ")

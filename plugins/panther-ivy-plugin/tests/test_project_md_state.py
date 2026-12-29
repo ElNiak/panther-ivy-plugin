@@ -1,12 +1,14 @@
 """Tests for hooks/scripts/project_md_state.py."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
 import pytest
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+G5_PROMPT = PLUGIN_ROOT / "skills/ivy/references/critic_prompts/g5_trace.md"
 sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 
 from lib.project_md_state import (  # noqa: E402
@@ -197,3 +199,84 @@ def test_the_iut_verdicts_are_the_journals_verdict_set():
     equal copy is not enough: it would stay behind when the table changes.
     """
     assert VALID_IUT_VERDICT is _EVENT_VALUE_ENUMS["iut_result"]["verdict"]
+
+
+def test_a_run_that_did_not_test_the_iut_is_an_iut_verdict():
+    """PROJECT.md shows such a run, so it never keeps the verdict of an older one."""
+    assert "INCONCLUSIVE" in VALID_IUT_VERDICT
+
+
+def test_each_shipped_line_that_lists_the_iut_verdicts_lists_them_all():
+    """A list that misses a verdict sends a run to the wrong word.
+
+    A line that names both crash verdicts and the clean one lists the set; a line
+    that names fewer of them speaks of those alone.
+    """
+    listing = {"NO_VIOLATION_FOUND", "TESTER_CRASH", "IUT_CRASH"}
+    seen = []
+    for folder in (".claude/rules", "agents", "skills", "styles"):
+        for path in sorted((PLUGIN_ROOT / folder).rglob("*.md")):
+            for number, line in enumerate(
+                path.read_text(encoding="utf-8").splitlines(), start=1
+            ):
+                if not all(verdict in line for verdict in listing):
+                    continue
+                name = path.relative_to(PLUGIN_ROOT).as_posix()
+                missing = sorted(v for v in VALID_IUT_VERDICT if v not in line)
+                assert not missing, f"{name}:{number} leaves out {missing}"
+                seen.append(name)
+    assert {
+        ".claude/rules/journaling-writers.md",
+        ".claude/rules/journaling-internals.md",
+        "skills/experiment-ops/SKILL.md",
+        "skills/ivy/references/critic_prompts/g5_trace.md",
+        "styles/overlays/experiment.md",
+    } <= set(seen)
+
+
+def test_the_g5_prompt_lists_exactly_the_iut_verdicts():
+    """A trace critic looks for the run's verdict in this list, so it holds no other word."""
+    prompt = G5_PROMPT.read_text(encoding="utf-8")
+    field = "`detailed_results.ivy_tester.verdict` enum "
+    assert prompt.count(field) == 1
+    listed = re.match(r"`\w+`(?:\|`\w+`)*", prompt.split(field, 1)[1])
+    assert listed, "the G5 prompt lists no verdict after its verdict field"
+    assert set(re.findall(r"\w+", listed.group())) == VALID_IUT_VERDICT
+
+
+def test_the_g5_prompt_judges_each_iut_verdict_and_no_other():
+    """Each verdict opens a case, and no case names a word that no run has."""
+    prompt = G5_PROMPT.read_text(encoding="utf-8")
+    cases = prompt.split("### Edge cases\n", 1)[1].split("</check_procedure>", 1)[0]
+    judged = [
+        line for line in cases.splitlines() if line.startswith("- If the verdict is ")
+    ]
+    opening = " ".join(line.split(",", 1)[0] for line in judged)
+    assert set(re.findall(r"`([A-Z_]+)`", opening)) == VALID_IUT_VERDICT
+    votes = {"SOUND", "UNSOUND", "ABSTAIN"}
+    assert set(re.findall(r"`([A-Z_]+)`", "".join(judged))) - votes == VALID_IUT_VERDICT
+
+
+def test_the_g5_prompt_tells_an_untested_run_from_a_vote_that_abstains():
+    """A run that did not test the implementation is a verdict to check, not an abstention."""
+    prompt = G5_PROMPT.read_text(encoding="utf-8")
+    for words in (
+        "exercises the behaviour under test and all five streams agree, return `SOUND`",
+        "the run did not test the IUT: return `UNSOUND` (`#500`)",
+        "Return `UNSOUND` (`#500`) when they show a violation or a crash",
+        "generator guard of the tester is such a cause, not a violation",
+        "or from the first two if step 2 stopped you",
+        "Unless step 2 stopped you, an analysis made without reading `ivy_tester.log`",
+        "Return `SOUND` when the streams confirm that",
+        "Never return `ABSTAIN` because the run is `INCONCLUSIVE`",
+    ):
+        assert words in prompt, words
+
+
+def test_the_glossary_names_each_iut_verdict():
+    """The glossary calls the set closed, so its list is the journal's."""
+    glossary = (PLUGIN_ROOT.parent.parent / "CONTEXT.md").read_text(encoding="utf-8")
+    entry = glossary.split("\n**IUT verdict**:\n", 1)[1].split("\n\n", 1)[0]
+    closed_set = entry.split("One of a closed set:", 1)[1].split(". ", 1)[0]
+    missing = sorted(v for v in VALID_IUT_VERDICT if f"**{v}**" not in closed_set)
+    assert not missing, f"the glossary's IUT verdict leaves out {missing}"

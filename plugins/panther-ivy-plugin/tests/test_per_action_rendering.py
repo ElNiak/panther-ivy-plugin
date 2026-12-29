@@ -26,14 +26,14 @@ from pathlib import Path
 import pytest
 
 from tests._reply import reply_text
-from tests.test_gate_hooks import (
+from tests._shared_helpers import (
     IVY_VERIFY,
     RECORD_WORKFLOW_ERROR,
-    _make_workspace,
-    _read_journal,
-    _run,
+    make_workspace as _make_workspace,
+    read_journal as _read_journal,
+    run_gate_hook as _run,
+    run_verdict_line_hook as run_hook,
 )
-from tests.test_render_tool_result import run_hook
 
 pytestmark = pytest.mark.unit
 

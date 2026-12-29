@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._hook_run import plugin_python
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -50,6 +52,7 @@ def _workspace(
     *,
     noise: tuple[str, ...] = (),
     stored_format: int = INDEX_FORMAT_VERSION,
+    excluded: list[str] | None = None,
 ) -> None:
     """A PANTHER layout whose ``bgp`` group has a built index over one model.
 
@@ -58,12 +61,14 @@ def _workspace(
         noise: ``.ivy`` files to add under ``bgp/`` after the index is built.
         stored_format: The format number the manifest records; the engine's by
             default.
+        excluded: The excluded folders the manifest records, which no marker names;
+            none are recorded by default.
     """
     root = tmp_path / "panther" / "plugins" / "services" / "testers" / "panther_ivy"
     proto = root / "protocol-testing" / "bgp"
     proto.mkdir(parents=True)
     (root / ".ivyworkspace").write_text(
-        json.dumps({"workspace_groups": {"bgp": ["bgp"]}})
+        json.dumps({"version": 3, "workspace_groups": {"bgp": ["bgp"]}})
     )
     model = proto / "a.ivy"
     model.write_text("#lang ivy1.7\n")
@@ -74,6 +79,7 @@ def _workspace(
             {
                 "version": stored_format,
                 "protocol": "bgp",
+                "exclude_paths": excluded,
                 "files": {
                     "a.ivy": {
                         "mtime": model.stat().st_mtime,
@@ -94,7 +100,7 @@ def _card(tmp_path: Path, argv: list[str]) -> str:
     env.setdefault("CLAUDE_PLUGIN_ROOT", str(PLUGIN_ROOT))
     env["IVY_STARTING_WORKSPACE"] = "bgp"
     proc = subprocess.run(
-        [sys.executable, *argv],
+        [plugin_python(), *argv],
         input=json.dumps({"session_id": SESSION_ID, "hook_event_name": "SessionStart"}),
         capture_output=True,
         text=True,
@@ -134,3 +140,19 @@ def test_an_index_stored_in_another_format_reads_stale_and_says_why(tmp_path):
         f"(stored in index format {old}; the engine loads only format "
         f"{INDEX_FORMAT_VERSION})."
     ) in context, context
+
+
+@pytest.mark.parametrize("noise", [(), ("b.ivy",)])
+def test_other_excluded_folders_come_first_when_no_file_differs(tmp_path, noise):
+    """"0 of 1 files differ" would read as if nothing were wrong."""
+    _workspace(tmp_path, noise=noise, excluded=["protocol-testing/bgp/old"])
+    context = _card(tmp_path, [str(DETECT)])
+    why = (
+        "it was built with other excluded folders "
+        "(no longer excluded: protocol-testing/bgp/old)"
+    )
+    if noise:
+        expected = f"Index: stale_major -- 1 of 1 files differ from the manifest ({why}; 1 not indexed)."
+    else:
+        expected = f"Index: stale_major -- {why}; 0 of 1 files differ from the manifest."
+    assert expected in context, context

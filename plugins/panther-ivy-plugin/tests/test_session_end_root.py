@@ -26,6 +26,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._hook_run import run_hook_script
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -156,7 +158,7 @@ class TestWhereTheWalkStarts:
 
         assert workspace.session_root(env) == (None, PROJECT_DIR)
         assert workspace.resolve_log_dir(SID, env) == os.path.join(
-            tempfile.gettempdir(), "ivy-observability", "sessions", SID
+            tempfile.gettempdir(), f"ivy-observability-{os.getuid()}", "sessions", SID
         )
 
 
@@ -192,15 +194,8 @@ def _run_hook(
     payload = {"session_id": SID, "hook_event_name": event, "cwd": str(cwd)}
     if event == "SessionEnd":
         payload["reason"] = "prompt_input_exit"
-    return subprocess.run(
-        [sys.executable, str(SCRIPTS / script), *args],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(cwd),
-        env=env,
-        timeout=20,
+    return run_hook_script(
+        SCRIPTS / script, payload, argv=args, env=env, inherit=False, cwd=cwd, raw=True
     )
 
 

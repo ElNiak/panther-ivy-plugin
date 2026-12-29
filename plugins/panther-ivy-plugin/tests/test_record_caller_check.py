@@ -17,12 +17,12 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests._hook_run import run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -97,14 +97,7 @@ def _run(payload: dict, tmp_path: Path) -> dict:
     env = os.environ.copy()
     env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
     env["TMPDIR"] = str(tmp_path)
-    proc = subprocess.run(
-        [sys.executable, str(HOOK)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        env=env,
-    )
+    proc = run_hook_script(HOOK, payload, env=env, inherit=False, timeout=30, raw=True)
     assert proc.returncode == 0, proc.stderr
     lines = [line for line in proc.stdout.splitlines() if line.strip()]
     assert len(lines) == 1, proc.stdout
@@ -221,10 +214,21 @@ def test_a_missing_ticket_file_passes(tmp_path):
     assert not _denied(_run(_payload("close"), tmp_path))
 
 
-def test_an_unreadable_ticket_file_passes(tmp_path):
-    path = _seed_ticket(tmp_path, _HELD_BY_OTHER)
-    path.write_text("{ not: [yaml", encoding="utf-8")
-    assert not _denied(_run(_payload("close"), tmp_path))
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"{ not: [yaml",
+        b"text: caf\xe9",
+        b"claim: {at: 2026-99-99}",
+        b"claim: !!bool x",
+    ],
+    ids=["yaml", "utf-8", "date", "tag"],
+)
+def test_an_unreadable_ticket_file_passes_and_is_named(content, tmp_path):
+    _seed_ticket(tmp_path, _HELD_BY_OTHER).write_bytes(content)
+    result = _run(_payload("close"), tmp_path)
+    assert not _denied(result)
+    assert f"ticket {TICKET} is unreadable" in result["systemMessage"]
 
 
 @pytest.mark.parametrize("ticket_id", ["t-not-a-record", "../tickets/" + TICKET])
@@ -252,3 +256,37 @@ def test_a_call_naming_no_protocol_passes(tmp_path):
 def test_a_protocol_naming_no_home_passes(tmp_path):
     _seed_ticket(tmp_path, _HELD_BY_OTHER)
     assert not _denied(_run(_payload("close", protocol="quic"), tmp_path))
+
+
+@pytest.mark.parametrize("linked", ["state", "folder", "ticket"])
+def test_a_ticket_behind_a_link_that_leads_nowhere_is_unreadable_not_missing(linked, tmp_path):
+    path = _seed_ticket(tmp_path, _HELD_BY_OTHER)
+    absent = "t-000000000000"
+    gone = _run(_payload("close", {"ticket_id": absent}), tmp_path)
+    assert f"[ivy-caller-check] no ticket {absent} in bgp" in gone["systemMessage"]
+
+    link = {"state": path.parent.parent, "folder": path.parent, "ticket": path}[linked]
+    link.rename(tmp_path / "kept")
+    link.symlink_to(tmp_path / "gone")
+    result = _run(_payload("close"), tmp_path)
+
+    assert not _denied(result)
+    why = f"[ivy-caller-check] ticket {TICKET} is unreadable: FileNotFoundError: [Errno 2] "
+    assert why in result["systemMessage"], result
+
+
+def test_a_ticket_missing_from_a_linked_whole_folder_is_missing(tmp_path):
+    folder = _seed_ticket(tmp_path, _HELD_BY_OTHER).parent
+    folder.rename(tmp_path / "kept")
+    folder.symlink_to(tmp_path / "kept")
+    absent = "t-000000000000"
+    result = _run(_payload("close", {"ticket_id": absent}), tmp_path)
+    assert f"[ivy-caller-check] no ticket {absent} in bgp" in result["systemMessage"], result
+
+
+def test_a_ticket_file_that_holds_a_list_is_unreadable_and_says_why(tmp_path):
+    _seed_ticket(tmp_path, _HELD_BY_OTHER).write_text("- a list\n")
+    result = _run(_payload("close"), tmp_path)
+    assert not _denied(result)
+    why = f"[ivy-caller-check] ticket {TICKET} is unreadable: not a mapping"
+    assert why in result["systemMessage"], result

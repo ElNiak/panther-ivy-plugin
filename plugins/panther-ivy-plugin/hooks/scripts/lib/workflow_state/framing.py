@@ -15,7 +15,8 @@ the record file:
 ======================= ===================================================================
 ``index``               required; the question's position in the call
 ``subject``             required; ``{kind, value[, file]}``, the file relative to the
-                        workspace root (``protocol-testing/...``)
+                        workspace root (``protocol-testing/...``); the recorder places a
+                        file given in another form (``workspace_file.py``)
 ``home``                a protocol name or ``plugin``; absent, the home whose workflow flag
                         the session owns
 ``summary``             the pointer row's gist; absent, ``<header>: <answer>``

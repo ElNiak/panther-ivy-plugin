@@ -26,7 +26,7 @@ Highest-impact uncovered MUST requirements:
 ### Decision Tree
 
 <decision_tree>
-The calling skill emits each `Question N` block below as an `AskUserQuestion` call; the prose inside code blocks is the template the skill substitutes into AskUserQuestion options, not text for Claude to paste into the conversation.
+The main conversation asks each `Question N` block below with `AskUserQuestion`; a specialist cannot ask, so it returns the question as `ask the user: <question>` in its hint, with the options in `claim`. The prose inside code blocks is the template for those options, not text for Claude to paste into the conversation.
 
 **Question 1** (Gate): "Which gaps should we prioritize?"
 ```

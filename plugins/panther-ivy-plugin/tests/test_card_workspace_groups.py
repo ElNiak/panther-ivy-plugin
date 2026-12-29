@@ -33,9 +33,10 @@ from lib.workspace_root import (  # noqa: E402
 
 POINTER = 'List this workspace\'s groups with `ivy_workspace(action="list")`.'
 
-#: The names the card once carried in its own source. They are checked in every
-#: checkout, so the source test never skips where no workspace is found.
-ONCE_WRITTEN = ("quic", "apt", "apt_quic", "minip", "bgp", "coap", "scaffolds")
+#: The names the card once carried in its own source, the starter group's under the
+#: name it has now. They are checked in every checkout, so the source test never skips
+#: where no workspace is found.
+ONCE_WRITTEN = ("quic", "apt", "apt_quic", "minip", "bgp", "coap", "new_prot")
 
 
 def _load_detect():
@@ -146,6 +147,6 @@ def test_the_card_carries_the_workspaces_groups_to_the_model(
     assert (
         "No active workspace set, and no starting workspace is stored: set the plugin "
         "option starting_workspace (or IVY_STARTING_WORKSPACE for one launch) to start "
-        "each session in one. Use /set-workspace <protocol> to restrict edits. "
-        "Available: zeta_group, alpha_group." in context
+        "each session in one. Use /set-workspace <protocol> to be warned of edits "
+        "outside it. Available: zeta_group, alpha_group." in context
     )

@@ -360,7 +360,7 @@ def test_first_line_is_truncated_to_keep_rows_small(
 def test_allowlist_drop_records_the_runtime_target_not_a_boolean(
     emitter: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    """`SubagentStop` is the live case (`record/agent-dispatch.py`).
+    """The case is a `SubagentStop` whose payload names no agent.
 
     A boolean here would read "the runtime could have delivered this", which is
     true but misleading: the delivery is a continuation to the **ended
@@ -437,6 +437,68 @@ def test_stop_stays_off_the_emit_allowlist(emitter: Any) -> None:
         "(nine re-fires were measured). Take Stop out of "
         "_EVENTS_WITH_HOOK_SPECIFIC_OUTPUT in hooks/scripts/lib/hook_utils/io.py."
     )
+
+
+_FIRST_STOP = {"session_id": SESSION, "agent_id": "a1", "stop_hook_active": False}
+
+
+def test_context_at_a_subagents_first_stop_goes_out(
+    emitter: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """It gives the subagent another turn, and the line and the row say it went."""
+    emitter._last_stdin = dict(_FIRST_STOP)
+    emitter.emit_hook_output(
+        "SubagentStop", system_message="[ivy-return] asked", additional_context="again"
+    )
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope == {
+        "hookSpecificOutput": {
+            "hookEventName": "SubagentStop",
+            "additionalContext": "again",
+        },
+        "systemMessage": "[ivy-return] asked -> model 5 B",
+    }
+    (row,) = _rows(tmp_path)
+    assert row["emitted"] is True
+    assert row["delivers_to"] == "continuation-subagent"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"stop_hook_active": True}, {"stop_hook_active": None}, {"agent_id": ""}],
+    ids=["a-later-stop", "a-stop-that-does-not-say", "no-agent-named"],
+)
+def test_context_at_any_other_stop_is_dropped(
+    emitter: Any, capsys: pytest.CaptureFixture[str], change: dict
+) -> None:
+    """The guard is in the emitter, so no stop hook can keep an agent running."""
+    emitter._last_stdin = {**_FIRST_STOP, **change}
+    emitter.emit_hook_output(
+        "SubagentStop", system_message="[ivy-return] asked", additional_context="again"
+    )
+    envelope = json.loads(capsys.readouterr().out)
+    assert "hookSpecificOutput" not in envelope
+    assert envelope["systemMessage"].endswith("-> model DROPPED (SubagentStop)")
+
+
+def test_the_main_threads_stop_never_carries_context(
+    emitter: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Not even when its payload has the shape that lets a subagent's stop."""
+    emitter._last_stdin = dict(_FIRST_STOP)
+    emitter.emit_hook_output(
+        "Stop", system_message="[ivy-return] asked", additional_context="again"
+    )
+    assert "hookSpecificOutput" not in json.loads(capsys.readouterr().out)
+
+
+def test_a_stop_that_carries_no_context_keeps_the_plain_envelope(
+    emitter: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every other stop line is as it was: how an empty block is read is not known."""
+    emitter._last_stdin = dict(_FIRST_STOP)
+    emitter.emit_hook_output("SubagentStop", system_message="[ivy-noop] x")
+    assert json.loads(capsys.readouterr().out) == {"systemMessage": "[ivy-noop] x"}
 
 
 @pytest.mark.parametrize("event", ["PermissionRequest", "PreCompact", "SessionEnd"])

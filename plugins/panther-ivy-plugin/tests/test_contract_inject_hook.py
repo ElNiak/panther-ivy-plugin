@@ -32,6 +32,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._hook_run import run_hook_script
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -59,14 +61,8 @@ def _run(payload: dict, *, tmp_path: Path) -> subprocess.CompletedProcess:
     # pinned anyway so nothing this subprocess writes for any other reason
     # escapes the sandbox.
     env["TMPDIR"] = str(tmp_path)
-    return subprocess.run(
-        [sys.executable, str(HOOK)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(tmp_path),
-        env=env,
+    return run_hook_script(
+        HOOK, payload, env=env, inherit=False, cwd=tmp_path, timeout=None, raw=True
     )
 
 

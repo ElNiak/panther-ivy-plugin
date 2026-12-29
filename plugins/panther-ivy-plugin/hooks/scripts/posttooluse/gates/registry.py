@@ -60,9 +60,10 @@ class Gate:
 
 
 # The workflows that edit model code. G2 and G3 follow the edit: a layer or a
-# test spec written under any of these is audited where it is written. Triage
-# repairs the tool stack and experiment runs an implementation, so neither
-# authors `.ivy` and neither is here.
+# test spec written under any of these is audited where it is written, when it
+# is a file of the workflow's own protocol (`gate_handlers.predicate_g2` and
+# `predicate_g3`). Triage repairs the tool stack and experiment runs an
+# implementation, so neither authors `.ivy` and neither is here.
 EDIT_PATH_WORKFLOWS: FrozenSet[str] = frozenset({"build", "refine", "review"})
 
 GATES: "dict[str, Gate]" = {

@@ -141,6 +141,37 @@ class TestTheResolver:
         assert live == pr.payload_bytes({"x": 1})
         assert archived == PAYLOAD
 
+    @pytest.mark.parametrize("text", [b"{not: [a list", b"- caf\xe9\n"], ids=["yaml", "utf-8"])
+    def test_an_unreadable_journal_hides_no_row_of_its_archive_and_is_named(self, workspace: Path, text: bytes):
+        _journal(workspace, [_row("bbbbbbbbbbbb", PAYLOAD)], archive="2026-10-01.yaml")
+        (_state(workspace) / "workflow-journal.yaml").write_bytes(text)
+        archived = pr.journal_payload({"home": "bgp", "event_id": "bbbbbbbbbbbb"}, _budget())
+        missing = pr.journal_payload({"home": "bgp", "event_id": "cccccccccccc"}, _budget())
+        assert archived == PAYLOAD
+        assert missing.reason.startswith("no event cccccccccccc in the bgp journal or its archive (cannot parse")
+
+    def test_a_citation_behind_a_closed_folder_names_that_folder(self, workspace: Path):
+        for day in ("2026-10-01", "2026-10-02"):
+            _journal(workspace, [_row("bbbbbbbbbbbb", PAYLOAD)], archive=f"{day}.yaml")
+        archive = _state(workspace) / "journal-archive"
+        determinations = _state(workspace) / "determinations"
+        determinations.mkdir()
+        for folder in (archive, determinations):
+            folder.chmod(0o444)
+        try:
+            row = pr.journal_payload({"home": "bgp", "event_id": "bbbbbbbbbbbb"}, _budget())
+            record = pr.resolve("bgp", "determination", {"home": "bgp", "id": "d-0123456789ab"}, _budget())
+        finally:
+            for folder in (archive, determinations):
+                folder.chmod(0o755)
+        assert row == pr.Unresolvable(
+            "no event bbbbbbbbbbbb in the bgp journal or its archive "
+            f"({archive} cannot be read or entered. Change its permissions.)"
+        )
+        assert record == pr.Unresolvable(
+            f"determination unreadable: {determinations} cannot be read or entered. Change its permissions."
+        )
+
     def test_a_missing_journal_row_says_where_it_looked(self, workspace: Path):
         got = pr.resolve("bgp", "journal_row", {"home": "quic", "event_id": "cccccccccccc"}, _budget())
         assert got == pr.Unresolvable("no event cccccccccccc in the quic journal or its archive")

@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._hook_run import plugin_python
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -61,6 +63,21 @@ def test_conforming_payload_writes_without_warning(proto):
     assert ok is True
     assert drain_warnings() == []
     assert len(get_journal_entries(proto)) == 1
+
+
+def test_a_run_that_did_not_test_the_iut_is_written_without_a_warning(proto):
+    """INCONCLUSIVE is a member of the IUT verdict's closed vocabulary."""
+    payload = {"iut": "frr_bgp", "verdict": "INCONCLUSIVE"}
+    ok = append_journal_event(
+        proto,
+        event_type="iut_result",
+        payload=payload,
+        workflow="experiment",
+        phase="5",
+    )
+    assert ok is True
+    assert drain_warnings() == []
+    assert get_journal_entries(proto)[-1]["payload"] == payload
 
 
 def test_missing_required_field_warns_but_still_writes(proto):
@@ -428,7 +445,7 @@ def _run_workflow_error(tmp_path: Path, hook_payload: dict) -> list[dict]:
     env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
     env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
     result = subprocess.run(
-        [sys.executable, RECORD_WORKFLOW_ERROR],
+        [plugin_python(), RECORD_WORKFLOW_ERROR],
         input=json.dumps({"session_id": session_id, **hook_payload}),
         capture_output=True,
         text=True,

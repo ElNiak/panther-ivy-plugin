@@ -67,9 +67,9 @@ grep -rn "\[GAP:" protocol-testing/bgp/
 
 Each `gate_verdict` event with `verdict: UNSOUND` records the number of `[GAP:]` markers written. The session summary (`render/summary/main.py`, SessionEnd) lists each run's `gate_verdict` rows (gate, verdict, vote); it does not yet count `[GAP:]` markers, since a template may name only the fields the hook computes (`tests/test_summary_templates.py`).
 
-## Interaction with the trigger-eval
+## Interaction with test fixtures
 
-GAP markers should never appear in a trigger-eval dispatch test (`evals/g*_trigger_eval.json`). An eval prompt that triggers a gate must either confirm `SOUND` on known-clean fixtures or confirm `UNSOUND` on known-dirty fixtures; the presence of `[GAP:]` in a fixture file's code region biases dispatch. Keep fixtures pristine; let the eval probe verify that the gate fires and writes the expected marker.
+Keep `[GAP:]` markers out of test fixtures. A marker in the code region of a fixture biases the gate that is tested on it: a known-clean fixture must be able to read `SOUND`, and a known-dirty one must read `UNSOUND` because of its defect.
 
 ## Anti-patterns
 

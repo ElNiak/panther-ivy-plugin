@@ -1,0 +1,54 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000382",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_coverage",
+  "tool_input": {
+    "mode": "gaps",
+    "protocol": "minip"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "**Outcome**: PASS\n**Evidence**: none, 1 evaluated, 1 discharged, 0 refuted, 0 skipped\n**Contract**: 1.0.0\n> **Workspace**: (not set) | **Scope**: protocol-testing/minip (protocol, 19 files)\n**Preserved**: `/private/tmp/claude-501/-Users-user-Documents-Documents-Work-Project-Protocol-Testing-Security-PANTHER-master/00000000-0000-0000-0000-000000000000/scratchpad/wnl38/ws-tagged/protocol-testing/minip/.panther-ivy/preserved/tool_output/4b3a60d150a9f90f0e467e80ec07953a52cc722c999cf9592977dad68b9ce8c1` (digest 4b3a60d150a9f90f0e467e80ec07953a52cc722c999cf9592977dad68b9ce8c1, 676 bytes, tool_output, protocol minip)\n\n## Coverage Gaps\n**Total RFC reqs**: 1\n**Uncovered RFC**: 0\n**Unguarded state vars**: 0\n**Orphan requirements**: 0\n\n> **Warning**: The requirement graph holds no state variables, so unguardedStateVars is empty for that reason, not because every state variable is guarded."
+    }
+  ],
+  "_provenance": "ivy-lsp 2d2934a ivy_coverage, recorded 2026-11-05 (workflow-navigation-landing 38)",
+  "_provenance_note": "Recorded, not reconstructed: the engine's own ivy_coverage tool, called in-process (start_mcp(..., _return_app=True), then app.call_tool) with the reviewer's arguments (skills/review-ops/SKILL.md, Coverage Path step 2), on a box copy of minip laid out as scripts/probe/cases/first-run.json's scratch tree, with `# [minip1:2.1]` on the pong handler's `require enough_wait;` in `minip_stack/ping_frame.ivy`, its index built in the box. tool_response is the text block the call returned, which is what a Claude Code transcript keeps since Engine Landing 154. _result is the exact dict the engine handed _format_result for that reply, captured at entry; it re-renders to the same text. The Preserved line names the recording box's file, which no longer exists. Regenerate by recording again, never by editing the reply by hand; tests/test_rendered_result_roundtrip.py re-renders _result with today's engine.",
+  "_result": {
+    "unguardedStateVars": [],
+    "uncoveredRfcRequirements": [],
+    "summary": {
+      "totalActions": 153,
+      "totalRequirements": 38,
+      "totalStateVars": 0,
+      "unguardedCount": 0,
+      "totalRfcReqs": 1,
+      "uncoveredRfcCount": 0,
+      "orphanReqCount": 0
+    },
+    "orphanRequirements": [],
+    "warnings": [
+      "The requirement graph holds no state variables, so unguardedStateVars is empty for that reason, not because every state variable is guarded."
+    ],
+    "extraction_tiers": [
+      "ast"
+    ],
+    "scope_reading": {
+      "path": "protocol-testing/minip",
+      "read_as": "protocol",
+      "files": 19
+    },
+    "counting_method": "requirement_graph_with_stats_overlay",
+    "analysed": {
+      "files": 19,
+      "of": 19
+    },
+    "preserved_output": {
+      "digest": "4b3a60d150a9f90f0e467e80ec07953a52cc722c999cf9592977dad68b9ce8c1",
+      "size": 676,
+      "sub_kind": "tool_output",
+      "protocol": "minip",
+      "path": "/private/tmp/claude-501/-Users-user-Documents-Documents-Work-Project-Protocol-Testing-Security-PANTHER-master/00000000-0000-0000-0000-000000000000/scratchpad/wnl38/ws-tagged/protocol-testing/minip/.panther-ivy/preserved/tool_output/4b3a60d150a9f90f0e467e80ec07953a52cc722c999cf9592977dad68b9ce8c1"
+    }
+  }
+}

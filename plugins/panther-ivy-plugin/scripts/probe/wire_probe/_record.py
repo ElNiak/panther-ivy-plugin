@@ -52,6 +52,7 @@ from ._case_format import (
     is_directive,
     recording_error_text,
 )
+from ._judge import read_yaml
 from ._session import TURN_WAIT_S, ClaudeCLI, Session
 
 
@@ -581,7 +582,6 @@ def _check_manifest_keys(run: _Run) -> list[tuple[bool, str]]:
     wanted = (run.fields.get("setup") or {}).get("manifest_keys") or []
     if not wanted:
         return []
-    import yaml
     results: list[tuple[bool, str]] = []
     for entry in wanted:
         raw, key = entry["path"], entry["key"]
@@ -590,11 +590,9 @@ def _check_manifest_keys(run: _Run) -> list[tuple[bool, str]]:
         if not manifest.is_file():
             results.append((False, f"{label}: the manifest is missing"))
             continue
-        try:
-            loaded = yaml.safe_load(manifest.read_text(errors="replace"))
-        except yaml.YAMLError as exc:
-            first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
-            results.append((False, f"{label}: malformed YAML ({first})"))
+        loaded, problem = read_yaml(manifest)
+        if problem is not None:
+            results.append((False, f"{label}: {problem}"))
             continue
         requirements = loaded.get("requirements") if isinstance(loaded, dict) else None
         if not isinstance(requirements, dict):

@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._module_table import drop_modules
+
 pytestmark = pytest.mark.unit
 
 _HOOK_SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent / "hooks" / "scripts")
@@ -22,9 +24,7 @@ def _patch_sys_path():
         yield
     finally:
         sys.path[:] = original
-        for mod_name in list(sys.modules):
-            if mod_name.startswith("lib.workflow_state"):
-                del sys.modules[mod_name]
+        drop_modules("lib.workflow_state")
 
 
 @pytest.fixture
@@ -126,6 +126,54 @@ def test_g6s_own_verdict_is_never_a_candidate(kc):
     ]
     cands = kc.extract_candidates(journal, since_ts=_ts(10), until_ts=_ts(20))
     assert [c["summary"] for c in cands] == ["g2 unsound: #12"]
+
+
+def _verdict(offset: int, verdict: str, supersedes: object = None) -> dict:
+    """A g4 vote whose ``event_id`` is its offset."""
+    payload = {"gate": "g4", "verdict": verdict, "vote": "2-of-3"}
+    if supersedes is not None:
+        payload["supersedes"] = supersedes
+    return {
+        "ts": _ts(offset),
+        "type": "gate_verdict",
+        "event_id": f"{offset:012x}",
+        "payload": payload,
+    }
+
+
+@pytest.mark.parametrize("since", [0, 15])
+def test_an_unsound_vote_closed_again_is_one_candidate(kc, since):
+    """A late critic reply files a second row of the same vote. It is no candidate, in
+    the window that holds the first and in a later one."""
+    first = _verdict(10, "unsound")
+    again = _verdict(20, "unsound", supersedes=first["event_id"])
+    cands = kc.extract_candidates([first, again], _ts(since), _ts(30))
+    assert [c["source_event_ts"] for c in cands] == ([_ts(10)] if since == 0 else [])
+
+
+@pytest.mark.parametrize("named", [f"{10:012x}", "0123456789ab", ["x"]])
+def test_a_vote_that_only_its_last_close_found_unsound_is_a_candidate(kc, named):
+    """The first close gave no finding, or is not in the journal read."""
+    journal = [_verdict(10, "abstain"), _verdict(20, "unsound", supersedes=named)]
+    cands = kc.extract_candidates(journal, _ts(0), _ts(30))
+    assert [c["source_event_ts"] for c in cands] == [_ts(20)]
+
+
+def test_two_unsound_votes_are_two_candidates(kc):
+    """Rows with no ``event_id`` and no ``supersedes`` are not one vote."""
+    journal = [_verdict(10, "unsound"), _verdict(20, "unsound")]
+    del journal[0]["event_id"]
+    assert len(kc.extract_candidates(journal, _ts(0), _ts(30))) == 2
+
+
+@pytest.mark.parametrize("event_id", [["x"], {"x": 1}])
+def test_an_id_that_is_no_string_names_no_vote(kc, event_id):
+    """Only a damaged journal holds one, and its row is still offered."""
+    journal = [
+        {**_verdict(10, "unsound"), "event_id": event_id},
+        _verdict(20, "unsound", supersedes=event_id),
+    ]
+    assert len(kc.extract_candidates(journal, _ts(0), _ts(30))) == 2
 
 
 def _classification(ts: str) -> dict:
@@ -388,3 +436,213 @@ def test_aggregate_two_defer_resolves_to_defer(kc):
 def test_aggregate_rejects_invalid_vote_count(kc):
     with pytest.raises(ValueError, match="exactly 3"):
         kc.aggregate_per_candidate_votes({"abc": ["KEEP", "KEEP"]})
+
+
+# ---------------------------------------------------------------- where the next batch starts
+
+
+def _g6_record(at: int, batch_ends: int, event_id: str) -> dict:
+    payload = {"gate": "g6", "since_ts": "", "turn_end_ts": _ts(batch_ends)}
+    return {"ts": _ts(at), "type": "gate_dispatched", "payload": payload, "event_id": event_id}
+
+
+def _g6_verdict(at: int, answers: str | None = None, **payload) -> dict:
+    payload.update(gate="g6", verdict="sound")
+    if answers is not None:
+        payload["dispatch_event_id"] = answers
+    return {"ts": _ts(at), "type": "gate_verdict", "payload": payload, "event_id": f"v{at}"}
+
+
+@pytest.mark.parametrize(
+    "journal, start",
+    [
+        ([], ""),
+        ([_g6_record(11, 10, "r1")], ""),
+        ([_g6_record(11, 10, "r1"), _g6_verdict(30, "r1")], _ts(10)),
+        ([_g6_record(11, 10, "r1"), _g6_verdict(30)], _ts(30)),
+        ([_g6_record(11, 10, "r1"), _g6_verdict(30, "r1"), _g6_verdict(40, "r1")], _ts(10)),
+        (
+            [_g6_record(11, 10, "r1"), _g6_verdict(30, "r1"), _g6_verdict(40, supersedes="v30")],
+            _ts(10),
+        ),
+        (
+            [
+                _g6_record(11, 10, "r1"),
+                _g6_record(21, 20, "r2"),
+                _g6_verdict(30, "r2"),
+                _g6_verdict(40, "r1"),
+            ],
+            _ts(20),
+        ),
+    ],
+    ids=[
+        "no-row", "no-vote", "the-record-it-answers", "a-verdict-naming-no-record",
+        "a-second-cycle-on-one-record", "a-vote-closed-again", "an-older-batch-voted-last",
+    ],
+)
+def test_the_next_batch_starts_where_the_last_voted_one_ended(kc, journal, start):
+    assert kc.next_batch_start(journal) == start
+
+
+def test_a_record_no_longer_in_the_rows_leaves_every_row_to_the_next_batch(kc):
+    """Rows are appended in order, so each row still there was written after the record."""
+    assert kc.next_batch_start([_g6_verdict(30, "r1")]) == ""
+    assert kc.next_batch_start([_g6_verdict(20), _g6_verdict(30, "r1")]) == _ts(20)
+
+
+@pytest.mark.parametrize("damaged", [None, 7, "soon"])
+def test_a_record_with_no_readable_end_leaves_the_time_of_the_vote(kc, damaged):
+    record = _g6_record(11, 10, "r1")
+    record["payload"]["turn_end_ts"] = damaged
+    assert kc.next_batch_start([record, _g6_verdict(30, "r1")]) == _ts(30)
+
+
+def test_a_malformed_reply_of_g6s_own_critic_is_not_a_candidate(kc):
+    """It stands between the batch G6 judged and the verdict, so it is in the next window.
+
+    Counted, it would arm the gate on what the gate itself wrote.
+    """
+    def violation(at: int, agent: str) -> dict:
+        payload = {"pattern": "return_shape_violation", "agent": agent}
+        return {"ts": _ts(at), "type": "error", "payload": payload}
+
+    journal = [violation(10, "g-knowledge-critic"), violation(20, "ivy-builder-agent")]
+    found = kc.extract_candidates(journal, since_ts=_ts(0), until_ts=_ts(50))
+    assert [c["source_event_ts"] for c in found] == [_ts(20)]
+
+
+def test_only_g6_rows_bound_the_next_batch(kc):
+    """Another gate's verdict judges a spec, not the batch: its rows move nothing."""
+    batch = [_g6_record(11, 10, "r1"), _g6_verdict(30, "r1")]
+    other = [_g6_record(41, 40, "r2"), _g6_verdict(50, "r2"), _g6_verdict(60)]
+    for row in other:
+        row["payload"]["gate"] = "g4"
+    assert kc.next_batch_start(batch + other) == _ts(10)
+
+
+def test_the_latest_batch_end_is_the_latest_instant(kc):
+    """Another offset sorts later as text and stands earlier in time."""
+    journal = [_g6_record(11, 10, "r1"), _g6_record(21, 20, "r2")]
+    journal[0]["payload"]["turn_end_ts"] = "2026-05-05T14:00:10+02:00"
+    journal[1]["payload"]["turn_end_ts"] = "2026-05-05T12:00:20Z"
+    journal += [_g6_verdict(30, "r1"), _g6_verdict(40, "r2")]
+    assert kc.next_batch_start(journal) == "2026-05-05T12:00:20Z"
+
+
+def test_another_error_of_g6s_critic_is_still_a_candidate(kc):
+    payload = {"pattern": "mcp_timeout", "agent": "g-knowledge-critic"}
+    journal = [{"ts": _ts(10), "type": "error", "payload": payload}]
+    (found,) = kc.extract_candidates(journal, since_ts=_ts(0), until_ts=_ts(50))
+    assert found["summary"] == "mcp_timeout"
+
+
+@pytest.mark.parametrize("other_gate", [False, True])
+def test_a_verdict_that_names_no_g6_record_offers_the_voted_rows_again(kc, other_gate):
+    """The id of another gate's row, or one written wrong, names no batch."""
+    voted = {"ts": _ts(5), "type": "progress", "payload": {"kind": "candidate_learning", "summary": "a"}}
+    journal = [voted, _g6_record(11, 10, "r1"), _g6_verdict(30, "r2")]
+    if other_gate:
+        g4 = _g6_record(12, 11, "r2")
+        journal.insert(2, g4 | {"payload": g4["payload"] | {"gate": "g4"}})
+    since = kc.next_batch_start(journal)
+    assert since == ""
+    assert len(kc.extract_candidates(journal, since_ts=since, until_ts=_ts(50))) == 1
+
+
+_LEARNING = {"kind": "candidate_learning"}
+_UNSOUND = {"gate": "g4", "verdict": "unsound"}
+
+
+@pytest.mark.parametrize(
+    "row_type, payload, summary",
+    [
+        ("progress", _LEARNING | {"summary": {"a": 1}}, "{'a': 1}"),
+        ("progress", _LEARNING | {"summary": 42}, "42"),
+        ("progress", _LEARNING | {"summary": None}, ""),
+        ("progress", {"kind": "fix_attempt", "text": ["a", "b"]}, "['a', 'b']"),
+        ("error", {"pattern": 404}, "404"),
+        ("gate_verdict", _UNSOUND | {"patterns": [404, "#407"]}, "g4 unsound: 404,#407"),
+        ("gate_verdict", _UNSOUND | {"patterns": 404}, "g4 unsound: 404"),
+        ("gate_verdict", _UNSOUND | {"patterns": "#404"}, "g4 unsound: #404"),
+        ("gate_verdict", _UNSOUND | {"patterns": None}, "g4 unsound: "),
+    ],
+)
+def test_a_damaged_row_is_offered_with_its_value_as_text(kc, row_type, payload, summary):
+    """The rows beside it are offered as before, and each candidate still gets its id."""
+    whole = {"ts": _ts(20), "type": "progress", "payload": _LEARNING | {"summary": "whole"}}
+    journal = [{"ts": _ts(10), "type": row_type, "payload": payload}, whole]
+    found = kc.extract_candidates(journal, since_ts="", until_ts=_ts(50))
+    assert [c["summary"] for c in found] == [summary, "whole"]
+    assert kc.apply_dedup(found, journal) == found
+
+
+def test_a_fix_attempt_keyed_by_a_number_still_gets_its_id(kc):
+    payload = {"kind": "fix_attempt", "key": 42, "attempt": 1}
+    journal = [{"ts": _ts(10), "type": "progress", "payload": payload}]
+    found = kc.extract_candidates(journal, since_ts="", until_ts=_ts(50))
+    assert [c["evidence_paths"] for c in found] == [["42"]]
+    assert kc.apply_dedup(found, journal) == found
+
+
+def test_a_captured_row_with_a_damaged_id_hides_no_other(kc):
+    row = {"ts": _ts(10), "type": "error", "payload": {"pattern": "p"}}
+    found = kc.extract_candidates([row], since_ts="", until_ts=_ts(50))
+    damaged = {"type": "knowledge_captured", "payload": {"candidate_id": ["a list"]}}
+    assert kc.apply_dedup(found, [damaged]) == found
+    captured = {"candidate_id": kc.compute_candidate_id(found[0])}
+    whole = {"type": "knowledge_captured", "payload": captured}
+    assert kc.apply_dedup(found, [damaged, whole]) == []
+
+
+def test_a_text_that_utf_8_cannot_carry_still_gets_an_id(kc):
+    journal = [
+        {"ts": _ts(10), "type": "error", "payload": {"pattern": "a \ud800 b"}},
+        {"ts": _ts(20), "type": "error", "payload": {"pattern": "plain"}},
+    ]
+    found = kc.extract_candidates(journal, since_ts="", until_ts=_ts(50))
+    assert len(found) == 2
+    assert kc.apply_dedup(found, journal) == found
+
+
+def _row(row_type: str, **payload) -> dict:
+    return {"ts": _ts(15), "type": row_type, **payload}
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        "bare text",
+        None,
+        42,
+        ["a", "list"],
+        _row("knowledge_captured"),
+        _row("knowledge_captured", payload=None),
+        _row("knowledge_captured", payload="text"),
+        _row("error"),
+        _row("error", payload=None),
+        _row("error", payload={}),
+        _row("error", payload=["pattern"]),
+        _row("progress", payload="text"),
+        _row("gate_verdict", payload="text"),
+        _row("gate_dispatched", payload="text"),
+    ],
+    ids=repr,
+)
+def test_a_row_with_no_payload_to_read_is_passed_over(kc, damaged):
+    """The rows beside it bound the batch, are offered and are dropped as if it were not there."""
+    whole = [
+        _g6_record(3, 2, "r1"),
+        _g6_verdict(4, "r1"),
+        _learning(_ts(10), "first"),
+        _learning(_ts(20), "second"),
+    ]
+    (first,) = kc.extract_candidates(whole, since_ts=_ts(2), until_ts=_ts(10))
+    captured = {"candidate_id": kc.compute_candidate_id(first)}
+    whole.append({"ts": _ts(30), "type": "knowledge_captured", "payload": captured})
+    for at in range(len(whole) + 1):
+        journal = [*whole[:at], damaged, *whole[at:]]
+        since = kc.next_batch_start(journal)
+        assert since == _ts(2), at
+        found = kc.extract_candidates(journal, since_ts=since, until_ts=_ts(50))
+        assert [c["summary"] for c in found] == ["first", "second"], at
+        assert [c["summary"] for c in kc.apply_dedup(found, journal)] == ["second"], at

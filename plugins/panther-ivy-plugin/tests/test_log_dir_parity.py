@@ -2,15 +2,17 @@
 
 The launcher delegates its session directory to the plugin's
 ``lib.hook_utils.resolve_log_dir`` because the engine is not importable from
-the launcher's ``python3``; the engine resolves its own files through
+the launcher's Python; the engine resolves its own files through
 ``resolve_session_log_dir``. No third copy of the precedence is allowed, so
 this pins the two existing ones equal on the two levels where they must agree
 (an explicit ``IVY_OBSERVABILITY_DIR``; the workspace root), and records the
-one level where they differ: with neither set, the engine says
-``/tmp/ivy-observability`` and the plugin says the process's tempdir. A
-launcher started outside any workspace takes the plugin's answer and hands
-the engine that root as ``IVY_OBSERVABILITY_DIR``, so a server it starts
-meets the engine's own last resort on no path.
+one level where they differ: with neither set, the engine says ``/tmp`` and the
+plugin says the process's tempdir. The folder there has one name on both sides,
+which carries the user's id: the temp folder can be shared, and one user cannot
+write in the folder another made there. A launcher started outside any workspace
+takes the plugin's answer and hands the engine that root as
+``IVY_OBSERVABILITY_DIR``, so a server it starts meets the engine's own last
+resort on no path.
 
 ``IVY_OBSERVABILITY_ENABLED`` defaults ON on both surfaces. The engine's
 default is read from its source by path, as the registry parity tests do
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -30,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from tests import _parity
+from tests._module_table import drop_modules
 
 pytestmark = pytest.mark.unit
 
@@ -57,7 +61,7 @@ def engine_resolver():
         spec.loader.exec_module(module)
         yield module.resolve_session_log_dir
     finally:
-        sys.modules.pop(spec.name, None)
+        drop_modules(spec.name)
 
 
 def test_an_explicit_observability_dir_resolves_the_same(monkeypatch, tmp_path, engine_resolver):
@@ -87,12 +91,13 @@ def test_the_last_resort_differs_between_the_engine_and_the_plugin(monkeypatch, 
     monkeypatch.chdir(tempfile.gettempdir())
 
     engine = str(engine_resolver(_SID))
-    assert engine == f"/tmp/ivy-observability/sessions/{_SID}"
+    name = f"ivy-observability-{os.getuid()}"
+    assert engine == f"/tmp/{name}/sessions/{_SID}"
     # The plugin's third level is the process's tempdir, which the sandbox
     # reaps between sessions. A launcher that reaches this
     # level hands the engine the plugin's root, so the two never meet in a
     # server it starts.
-    assert resolve_log_dir(_SID).endswith(f"/ivy-observability/sessions/{_SID}")
+    assert resolve_log_dir(_SID).endswith(f"/{name}/sessions/{_SID}")
 
 
 def _plugin_observability_reads() -> list[tuple[str, list[object]]]:

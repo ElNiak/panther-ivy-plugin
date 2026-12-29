@@ -24,6 +24,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
+from lib.private_files import make_private_folder, private_opener, touch_private
+
 
 class Kind(Enum):
     """The seven shapes a slot can have; each carries its own locking rule.
@@ -212,20 +214,22 @@ def _locked(path: Path):
     """
     from lib.workflow_state.locking import journal_lock
 
-    return journal_lock(path)
+    return journal_lock(path, opener=private_opener)
 
 
 def _replace_atomic(path: Path, payload: str) -> None:
     """Write ``payload`` to ``path`` via a temp file in the same directory.
 
-    The cleanup catches ``BaseException``, not ``OSError``: the temp file is
-    already on disk by the time anything can go wrong, so a ``TypeError``, a
-    ``KeyboardInterrupt`` or a timeout would each leave a ``.slot-name.XXXX``
-    stray in the session directory that nothing ever collects.
+    The cleanup catches ``BaseException``, not ``OSError``: a ``TypeError``, a
+    ``KeyboardInterrupt`` or a caller's alarm after the temp file is made would
+    each leave a ``.slot-name.XXXX`` stray in the session directory that nothing
+    ever collects. The name is chosen before the file is made, and not by
+    ``mkstemp``: an alarm that fires as that returns takes the name with it.
     """
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    tmp = path.with_name(f".{path.name}.{os.urandom(8).hex()}")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        # As ``mkstemp`` does: a new file, which its owner alone may read.
+        with open(tmp, "x", encoding="utf-8", opener=private_opener) as handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
@@ -427,6 +431,9 @@ class SideState:
     def _load(self, slot: Slot, path: Path) -> Any:
         """Parse one slot file; None when absent, expired, unreadable or corrupt.
 
+        A file whose bytes are no UTF-8 text is corrupt in every kind whose text
+        is read; a flag is only looked for.
+
         ``read_ttl_s`` is applied here and nowhere else. ``_apply`` reads
         through this too, so an expired document is absent inside ``update``
         as well: ``Change.previous`` is None and the write that follows
@@ -440,9 +447,6 @@ class SideState:
                 if time.time() - path.stat().st_mtime > slot.read_ttl_s:
                     return None
             text = path.read_text(encoding="utf-8")
-        except OSError:
-            return None
-        try:
             if slot.kind is Kind.COUNTER:
                 return int(text.strip())
             if slot.kind is Kind.KEYED_SET:
@@ -450,6 +454,8 @@ class SideState:
             if slot.kind is Kind.TEXT:
                 return text
             data = json.loads(text)
+        except OSError:
+            return None
         except ValueError:
             self._warn_once(slot, f"{path} is corrupt; reading as absent")
             return None
@@ -465,8 +471,13 @@ class SideState:
         """Run ``fn(previous)`` under the slot's lock and store what it returns.
 
         ``fn`` must return the new value or ``DELETE``; returning None is refused.
-        It runs under the lock, so keep it pure and quick and never call
-        side-state from inside it. Exceptions it raises propagate.
+        It runs under the lock, so never call side-state from inside it, and
+        keep it pure and quick: every other writer of the slot waits, with no
+        limit of its own, until it returns. One caller is neither:
+        ``record/return-shape.py`` recounts a closed gate under its slot, with
+        the journal row and the records that recount files, because two
+        recounts must follow one another whole. The slot's other writer
+        bounds its own wait. Exceptions ``fn`` raises propagate.
 
         Args:
             slot: A catalogue slot (not APPEND_LOG).
@@ -494,7 +505,9 @@ class SideState:
         # the caller never touched.
         stack = ExitStack()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            if slot.kind in _KEYED:
+                make_private_folder(path.parent.parent)
+            make_private_folder(path.parent)
             if slot.kind in _LOCKED:
                 stack.enter_context(_locked(path))
         except OSError as exc:
@@ -539,7 +552,7 @@ class SideState:
             return Change(False, previous, previous)
         try:
             if slot.kind is Kind.FLAG:
-                path.touch(exist_ok=True)
+                touch_private(path)
                 return Change(True, previous, True)
             if slot.kind in (Kind.COUNTER, Kind.KEYED_SET, Kind.TEXT):
                 payload = str(new)
@@ -576,7 +589,7 @@ class SideState:
             return False
         line = json.dumps(row, ensure_ascii=False, default=str)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            make_private_folder(path.parent)
             if slot.rotate is not None:
                 # Only the rotation takes the lock: what is not atomic is the
                 # rename chain `_maybe_rotate` walks.
@@ -590,7 +603,7 @@ class SideState:
             # the largest 9.8 KB, failed to parse. POSIX states an append limit
             # only for pipes, so no guarantee is claimed for another
             # filesystem, such as a network mount.
-            with path.open("a", encoding="utf-8") as handle:
+            with open(path, "a", encoding="utf-8", opener=private_opener) as handle:
                 handle.write(line + "\n")
             return True
         except OSError as exc:

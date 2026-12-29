@@ -29,6 +29,7 @@ from lib.workflow_state import (  # noqa: E402
     stamp_workflow_session,
 )
 from tests._active_workflow import seed_active_workflow  # noqa: E402
+from tests._hook_run import run_hook_script  # noqa: E402
 
 SESSION = "framed-test-1"
 CALL = "toolu_framed_01"
@@ -474,15 +475,10 @@ def _pre(tool_input: dict, **overrides) -> dict:
 
 
 def _run_pre(workspace: Path, payload: dict) -> dict:
-    env = os.environ.copy()
-    env.setdefault("CLAUDE_PLUGIN_ROOT", str(PLUGIN_ROOT))
-    env["IVY_WORKSPACE_ROOT"] = str(workspace)
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT), "--event", "PreToolUse"],
-        input=json.dumps(payload), capture_output=True, text=True, timeout=30, cwd=str(workspace), env=env,
+    return run_hook_script(
+        SCRIPT, payload, argv=["--event", "PreToolUse"],
+        env={"IVY_WORKSPACE_ROOT": str(workspace)}, cwd=workspace, timeout=30,
     )
-    assert proc.returncode == 0, f"hook exited {proc.returncode}: stderr={proc.stderr!r}"
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
 
 
 FRAMED_INPUT = {"questions": [COLLISION], "metadata": {"source": _framing(_entry())}}
@@ -623,7 +619,7 @@ def test_the_issued_input_is_kept_at_pretooluse_within_five_seconds():
         (group.get("matcher"), hook["timeout"])
         for group in hooks.get("PreToolUse", [])
         for hook in group["hooks"]
-        if hook["command"].endswith("record/askuserquestion.py --event PreToolUse")
+        if hook["command"].endswith('record/askuserquestion.py" --event PreToolUse')
     ]
     assert registrations == [("AskUserQuestion", 5)]
 
@@ -791,3 +787,112 @@ def test_the_hook_is_registered_with_room_for_its_deadline():
         if "record/askuserquestion.py" in hook["command"]
     ]
     assert timeouts == [15]
+
+
+class TestTheSubjectFileIsPlaced:
+    """A framed subject's file is stored from the Workspace root, and the asker is told the form."""
+
+    MISROOTED = {"kind": "file_symbol", "value": "conn", "file": "bgp/conn.ivy"}
+    PLACED = {"kind": "file_symbol", "value": "conn", "file": "protocol-testing/bgp/conn.ivy"}
+    NOTE = "subject file placed from 'bgp/conn.ivy' as 'protocol-testing/bgp/conn.ivy'"
+
+    @staticmethod
+    def _git(cwd: Path, *args: str) -> str:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        return subprocess.run(
+            ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+            cwd=cwd, check=True, capture_output=True, text=True, env=env,
+        ).stdout.strip()
+
+    @pytest.fixture
+    def committed(self, workspace: Path) -> str:
+        path = workspace / "protocol-testing" / "bgp" / "conn.ivy"
+        path.write_text("#lang ivy1.7\n")
+        self._git(workspace, "init", "-q")
+        self._git(workspace, "add", "protocol-testing/bgp/conn.ivy")
+        self._git(workspace, "commit", "-q", "-m", "x")
+        return self._git(workspace, "rev-parse", "HEAD")
+
+    def test_a_misrooted_file_is_placed_stamped_and_named_to_the_asker(self, run_hook, workspace, committed):
+        payload = _payload(
+            [COLLISION], {COLLISION["question"]: "Newer connection"}, _framing(_entry(subject=self.MISROOTED))
+        )
+        out = _run(run_hook, workspace, payload)
+        (record,) = _records(workspace, "determinations")
+        assert record["subject"] == self.PLACED
+        assert record["source_stamp"] == {
+            "commit": committed, "path": "protocol-testing/bgp/conn.ivy", "dirty": False,
+        }
+        assert self.NOTE in out["systemMessage"]
+        assert self.NOTE in _context(out), "the asker hears the form its file was stored in"
+
+    def test_a_file_naming_nothing_is_written_as_given_and_its_gap_reaches_the_asker(self, run_hook, workspace):
+        subject = dict(self.MISROOTED, file="bgp/gone.ivy")
+        payload = _payload([COLLISION], {COLLISION["question"]: "Newer connection"}, _framing(_entry(subject=subject)))
+        out = _run(run_hook, workspace, payload)
+        (record,) = _records(workspace, "determinations")
+        assert record["subject"] == subject
+        assert record["source_stamp"] == {"commit": None, "path": None, "dirty": None}
+        context = _context(out)
+        assert "not placed: no file at 'bgp/gone.ivy'" in context
+        assert "source stamp not computed for " in context, "the stamp gap reaches the model, not only the user"
+        assert "source stamp not computed for " in out["systemMessage"]
+
+    def test_a_subject_naming_no_file_keeps_its_gap_on_the_users_line_only(self, run_hook, workspace):
+        payload = _payload([COLLISION], {COLLISION["question"]: "Newer connection"}, _framing(_entry()))
+        out = _run(run_hook, workspace, payload)
+        assert "names no file" in out["systemMessage"]
+        assert "names no file" not in _context(out)
+
+    def test_an_unanswered_question_opens_its_ticket_with_the_placed_file(self, run_hook, workspace, committed):
+        payload = _payload([COLLISION], {}, _framing(_entry(subject=self.MISROOTED)))
+        out = _run(run_hook, workspace, payload)
+        (ticket,) = _records(workspace, "tickets")
+        assert ticket["subject"] == self.PLACED
+        assert self.NOTE in out["systemMessage"]
+
+    def test_the_correct_option_places_the_new_file_and_stamps_it_again(self, run_hook, workspace, committed):
+        old = _seed(workspace)
+        question = dict(AMEND, options=[{"label": "Correct it", "description": "conn"}, {"label": "Keep it", "description": "6.8"}])
+        payload = _payload(
+            [question], {question["question"]: "Correct it"},
+            _framing(_entry(subject=self.MISROOTED, correct={"determination_id": old, "option_label": "Correct it"})),
+        )
+        out = _run(run_hook, workspace, payload)
+        (record,) = _records(workspace, "determinations")
+        assert record["subject"] == self.PLACED
+        assert record["source_stamp"]["commit"] == committed
+        entry = record["history"][-1]
+        assert entry["displaced"] == SUBJECT
+        assert entry["displaced_source_stamp"] == {"commit": None, "path": None, "dirty": None}
+        assert self.NOTE in out["systemMessage"] and self.NOTE in _context(out)
+
+    def test_a_framed_file_citation_is_placed(self, run_hook, workspace, committed):
+        citations = [{"kind": "file", "pointer": {"path": "bgp/conn.ivy"}}]
+        payload = _payload(
+            [COLLISION], {COLLISION["question"]: "Newer connection"}, _framing(_entry(citations=citations))
+        )
+        out = _run(run_hook, workspace, payload)
+        (record,) = _records(workspace, "determinations")
+        (cite,) = [c for c in record["citations"] if c["kind"] == "file"]
+        assert cite["pointer"] == {"path": "protocol-testing/bgp/conn.ivy"}
+        assert "unresolved" not in cite
+        assert "citation 1 path placed from 'bgp/conn.ivy' as 'protocol-testing/bgp/conn.ivy'" in _context(out)
+
+
+def test_a_write_the_home_refuses_is_said_and_the_next_question_is_still_recorded(run_hook, workspace):
+    tickets = _state(workspace) / "tickets"
+    tickets.mkdir(mode=0o555)
+    source = _framing(_entry(gaps=["the tie-break is unspecified"]), _entry(index=1))
+    answers = {COLLISION["question"]: "Newer connection", FILLER["question"]: "A"}
+    try:
+        out = _run(run_hook, workspace, _payload([COLLISION, FILLER], answers, source))
+    finally:
+        tickets.chmod(0o755)
+
+    # The first determination is on disk: only its gap's ticket was refused.
+    first, second = sorted(_records(workspace, "determinations"), key=lambda r: r["question"] != COLLISION["question"])
+    assert (first["answer"], second["answer"]) == ("Newer connection", "A")
+    assert "question 1 not recorded, or only in part: PermissionError: " in out["systemMessage"]
+    assert f"question 2: determination {second['id']} in bgp" in out["systemMessage"]
+    assert "question 1 not recorded, or only in part" in _context(out)

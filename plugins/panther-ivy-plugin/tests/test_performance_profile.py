@@ -17,7 +17,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from tests._launchers import ivy_server_launch, serena_launch
+
+from tests._shared_helpers import LAUNCHERS, launch as _launch
 
 pytestmark = pytest.mark.unit
 
@@ -121,16 +122,6 @@ def test_the_default_leaves_a_count_in_the_environment_alone():
 
 
 # --- the launchers -------------------------------------------------------------
-
-# Every way the plugin starts a server: the engine as a language server, the engine as
-# the MCP tool server, and Serena, whose engine child inherits Serena's environment.
-LAUNCHERS = ["lsp", "mcp", "serena"]
-
-
-def _launch(tmp_path: Path, launcher: str, extra_env: dict[str, str]) -> tuple[str, str]:
-    if launcher == "serena":
-        return serena_launch(tmp_path, extra_env)
-    return ivy_server_launch(tmp_path, launcher, extra_env)
 
 
 @pytest.mark.parametrize("member", sorted(ROWS))

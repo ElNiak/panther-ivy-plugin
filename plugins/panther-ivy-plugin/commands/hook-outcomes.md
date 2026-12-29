@@ -20,13 +20,13 @@ that emitted no envelope at all, or a start row whose end never came.
 Run the renderer and show the user its output verbatim:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/render-hook-outcomes.py"
+"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/render-hook-outcomes.py"
 ```
 
 With `$1` given, pass it through as the session id:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/render-hook-outcomes.py" --session "$1"
+"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/render-hook-outcomes.py" --session "$1"
 ```
 
 With `--agent <value>` among the arguments, add `--agent "<value>"` to either
@@ -96,5 +96,8 @@ The record honours `IVY_OBSERVABILITY_ENABLED=0` (nothing is written) and writes
 nothing for a session it cannot attribute, so an empty record in a session that
 ran hooks means one of those two, not that no hook ran. An import-time failure
 leaves no rows either: it happens before the guard exists, and the SessionStart
-tree check (`[ivy-tree]`) is the surface for it.
+tree check (`[ivy-tree]`) is the surface for it. A hook that
+`scripts/start-python.sh` could not start leaves none either: the
+`[ivy-hook] ERROR start-python.sh` line at the start of the session, or at
+the prompt where it began, is.
 </interpretation>

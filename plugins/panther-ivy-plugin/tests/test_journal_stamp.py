@@ -17,20 +17,21 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
+from tests._hook_run import run_hook_script
 from tests._reply import reply_blocks
+from tests._statusline_files import session_file
 
 _PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 _HOOK_SCRIPTS_DIR = _PLUGIN_ROOT / "hooks" / "scripts"
 _SCRIPT = _HOOK_SCRIPTS_DIR / "record" / "journal-stamp.py"
 
-SID = "1a163885-b717-437a-bbe4-ee84a8e05c1a"
+SID = "0123abcd-4567-489a-bcde-f0123456789a"
 
 
 @pytest.fixture()
@@ -113,6 +114,18 @@ def test_stamps_exactly_the_listed_null_rows(stamp_module, tmp_path):
     assert [r["session_id"] for r in rows] == [None, SID, None]
 
 
+def test_a_stamp_keeps_the_rows_no_reader_can_read(stamp_module, tmp_path):
+    """The stamp writes the whole journal back, and each damaged row with it, as it stood."""
+    damaged = ["bare text", None, ["a", "list"], _row("dddddddddddd") | {"payload": "text"}]
+    protocol_dir = _write_journal(tmp_path, [*damaged, _row("aaaaaaaaaaaa"), *damaged])
+    journal = protocol_dir / ".panther-ivy" / "workflow-journal.yaml"
+
+    assert stamp_module.stamp_rows(journal, ["aaaaaaaaaaaa"], SID) == ["aaaaaaaaaaaa"]
+
+    rows = yaml.safe_load(journal.read_text())
+    assert rows == [*damaged, _row("aaaaaaaaaaaa", session_id=SID), *damaged]
+
+
 def test_never_overwrites_a_row_already_stamped(stamp_module, tmp_path):
     """The stamp says who wrote the row; rewriting it would make a record an opinion."""
     protocol_dir = _write_journal(tmp_path, [_row("aaaaaaaaaaaa", session_id="peer")])
@@ -147,18 +160,8 @@ def test_takes_the_journal_lock_sidecar(stamp_module, tmp_path):
 
 
 def _run(stdin: dict, env_extra: dict | None = None) -> dict:
-    env = dict(os.environ)
-    env.update(env_extra or {})
-    proc = subprocess.run(
-        [sys.executable, str(_SCRIPT)],
-        input=json.dumps(stdin),
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=30,
-    )
-    assert proc.returncode == 0, proc.stderr
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+    env = {**os.environ, **(env_extra or {})}
+    return run_hook_script(_SCRIPT, stdin, env=env, inherit=False, timeout=30)
 
 
 def _response(payload: dict) -> list[dict]:
@@ -187,7 +190,7 @@ def test_script_stamps_the_row_the_append_named(tmp_path):
     rows = yaml.safe_load((protocol_dir / ".panther-ivy" / "workflow-journal.yaml").read_text())
     assert [r["session_id"] for r in rows] == [None, SID]
     message = out["systemMessage"]
-    assert message.startswith("[ivy-stamp] session_id: 1a163885 (was: null) on 1 row(s)")
+    assert message.startswith("[ivy-stamp] session_id: 0123abcd (was: null) on 1 row(s)")
     assert "bbbbbbbbbbbb" in message and "workflow-journal.yaml" in message
 
 
@@ -209,6 +212,29 @@ def test_script_uses_the_verify_writers_own_journal_key(tmp_path):
     )
     rows = yaml.safe_load((protocol_dir / ".panther-ivy" / "workflow-journal.yaml").read_text())
     assert [r["session_id"] for r in rows] == [SID, SID]
+
+
+@pytest.mark.parametrize("text", [b"{not: [a list", b"- caf\xe9\n"], ids=["yaml", "utf-8"])
+def test_script_says_a_journal_it_cannot_read_and_leaves_it(tmp_path, text):
+    protocol_dir = _write_journal(tmp_path, [])
+    journal = protocol_dir / ".panther-ivy" / "workflow-journal.yaml"
+    journal.write_bytes(text)
+    out = _run(
+        {
+            "session_id": SID,
+            "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+            "tool_input": {"action": "append_journal", "protocol": "bgp"},
+            "tool_response": _response(
+                {
+                    "success": True,
+                    "protocol_dir": str(protocol_dir),
+                    "journal_event_ids": ["aaaaaaaaaaaa"],
+                }
+            ),
+        }
+    )
+    assert "journal unreadable, nothing stamped: cannot parse journal at" in out["systemMessage"]
+    assert journal.read_bytes() == text
 
 
 def test_script_writes_nothing_without_a_payload_id(tmp_path):
@@ -342,12 +368,7 @@ def _act_payload(protocol_dir: Path, act: str, *, state=None, rows=(), record_id
 
 
 def _bar(sid: str) -> dict | None:
-    sys.path.insert(0, str(_HOOK_SCRIPTS_DIR))
-    try:
-        from lib import statusline_cache as sc
-    finally:
-        sys.path.remove(str(_HOOK_SCRIPTS_DIR))
-    path = sc.session_path_for(os.environ["IVY_WORKSPACE_ROOT"], sid)
+    path = session_file(os.environ["IVY_WORKSPACE_ROOT"], sid)
     return json.loads(path.read_text()).get("claim") if path.exists() else None
 
 
@@ -363,7 +384,7 @@ def test_a_claim_is_stamped_with_its_row_and_shown_on_the_bar(home):
     assert rows[0]["session_id"] == SID
     assert _bar(SID) == {"tickets": [{"source": "record", "where": "bgp", "id": TID}]}
     message = out["systemMessage"]
-    assert message.startswith("[ivy-stamp] session_id: 1a163885 (was: null) on 1 row(s)")
+    assert message.startswith("[ivy-stamp] session_id: 0123abcd (was: null) on 1 row(s)")
     assert f"on claim.session_id in {path}" in message
     assert f"claim: bgp/{TID} (was: <none>) recorded to" in message
 
@@ -376,7 +397,7 @@ def test_a_note_with_no_row_is_still_stamped(home):
 
     assert [n["by"] for n in yaml.safe_load(path.read_text())["notes"]] == [None, SID]
     assert out["systemMessage"] == (
-        f"[ivy-stamp] session_id: 1a163885 (was: null) on notes[1].by in {path}"
+        f"[ivy-stamp] session_id: 0123abcd (was: null) on notes[1].by in {path}"
     )
     assert _bar(SID) is None
 
@@ -510,7 +531,7 @@ def test_a_supersession_stamps_each_head_and_names_it(home):
         record = yaml.safe_load(head.read_text())
         assert record["history"][0]["by"] == SID
         assert record["session_id"] == PEER
-        assert f"session_id: 1a163885 (was: null) on history[0].by in {head}" in (
+        assert f"session_id: 0123abcd (was: null) on history[0].by in {head}" in (
             out["systemMessage"])
 
 
@@ -526,7 +547,7 @@ def test_a_withdrawal_stamps_the_question_ticket_it_reopened(home):
                             result={"question_ticket_id": TID}))
 
     assert yaml.safe_load(ticket.read_text())["history"][0]["by"] == SID
-    assert f"session_id: 1a163885 (was: null) on history[0].by in {ticket}" in (
+    assert f"session_id: 0123abcd (was: null) on history[0].by in {ticket}" in (
         out["systemMessage"])
 
 
@@ -540,7 +561,7 @@ def test_a_head_that_cannot_be_read_is_warned_about_and_the_determination_kept(h
     message = out["systemMessage"]
     assert message.startswith(f"WARN: [ivy-stamp] determine record {DID} not stamped: "
                               f"no determination {DID} at ")
-    assert f"session_id: 1a163885 (was: null) on session_id, ai_stamp in {primary}" in message
+    assert f"session_id: 0123abcd (was: null) on session_id, ai_stamp in {primary}" in message
 
 
 # --- the stamp is what the caller check reads ----------------------------------------
@@ -550,22 +571,20 @@ _CALLER_CHECK = _HOOK_SCRIPTS_DIR / "record" / "caller-check.py"
 
 def _caller_check(session_id: str) -> bool:
     """Run the record action's caller check on a release of the ticket; True when it denies."""
-    proc = subprocess.run(
-        [sys.executable, str(_CALLER_CHECK)],
-        input=json.dumps({
+    envelope = run_hook_script(
+        _CALLER_CHECK,
+        {
             "hook_event_name": "PreToolUse",
             "session_id": session_id,
             "tool_name": TOOL,
             "tool_input": {"action": "record", "act": "release", "protocol": "bgp",
                            "state": {"ticket_id": TID, "note": "n"}},
-        }),
-        capture_output=True,
-        text=True,
-        env=dict(os.environ),
+        },
+        env=os.environ,
+        inherit=False,
         timeout=30,
     )
-    assert proc.returncode == 0, proc.stderr
-    envelope = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert envelope, "the caller check printed nothing"
     return (envelope.get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
 
 
@@ -612,3 +631,30 @@ def test_a_users_answer_not_in_the_sessions_record_is_marked_and_warned(home, tm
     assert yaml.safe_load(path.read_text())["close"]["citations"][0]["unresolved"] == reason
     assert (f"WARN: [ivy-stamp] close record {TID} cites the user's answer unresolved at "
             f"close.citations[0]: {reason}") in out["systemMessage"]
+
+
+@pytest.mark.parametrize("lock_there", [False, True])
+def test_script_says_that_a_closed_folder_took_no_stamp(home, lock_there):
+    """Neither the record nor the rows: each reason is a warning, and the run goes on."""
+    path = _ticket_file(home, claim={"session_id": None, "at": AT})
+    state = home / ".panther-ivy"
+    journal = state / "workflow-journal.yaml"
+    journal.write_text(yaml.safe_dump([_row("aaaaaaaaaaaa")]))
+    if lock_there:
+        (state / "records.lock").touch()
+        (state / "workflow-journal.yaml.lock").touch()
+    before = (path.read_bytes(), journal.read_bytes())
+    folders = (path.parent, state)
+    for folder in folders:
+        folder.chmod(0o555)
+    try:
+        message = _run(_act_payload(home, "claim", rows=["aaaaaaaaaaaa"]))["systemMessage"]
+    finally:
+        for folder in reversed(folders):
+            folder.chmod(0o755)
+
+    assert "[ivy-hook] ERROR" not in message, message
+    assert f"[ivy-stamp] claim record {TID} not stamped: " in message, message
+    assert f"[ivy-stamp] rows not stamped in {journal}: PermissionError: " in message, message
+    assert f"[ivy-stamp] {TID} not stamped; row(s) aaaaaaaaaaaa not stamped" in message, message
+    assert (path.read_bytes(), journal.read_bytes()) == before

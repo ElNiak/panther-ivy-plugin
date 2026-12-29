@@ -9,10 +9,11 @@ interpreter and parses stdout into a dict.
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+
+from tests._hook_run import plugin_python
 
 pytestmark = pytest.mark.unit
 
@@ -411,7 +412,7 @@ class TestDetectIvyWorkspaceHook:
         env.setdefault("CLAUDE_PLUGIN_ROOT", str(PLUGIN_ROOT))
 
         proc = subprocess.run(
-            [sys.executable, str(self._script(hook_scripts_dir))],
+            [plugin_python(), str(self._script(hook_scripts_dir))],
             input=json.dumps({}),
             capture_output=True,
             text=True,

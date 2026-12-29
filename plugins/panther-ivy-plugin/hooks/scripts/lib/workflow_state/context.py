@@ -67,14 +67,33 @@ def active_workflow_path(protocol_dir: str) -> str:
     return os.path.join(protocol_dir, STATE_DIR_NAME, _ACTIVE_WORKFLOW_FILE)
 
 
-OPS_SKILLS = frozenset({
-    "scaffold-ops",
-    "refine-ops",
-    "experiment-ops",
-    "review-ops",
-    "triage-ops",
-    "meta-self-mod-ops",
-})
+def ops_skills(plugin_root: str | Path) -> frozenset[str]:
+    """Name the ops skills a plugin ships: its ``skills/*-ops`` directories.
+
+    Args:
+        plugin_root: The plugin's root directory, the parent of ``skills/``.
+
+    Returns:
+        The directory names. Empty when ``skills/`` is missing or cannot be
+        listed: this runs when a hook imports the library, so it neither raises
+        nor warns.
+    """
+    skills_dir = os.path.join(plugin_root, "skills")
+    try:
+        names = os.listdir(skills_dir)
+    except OSError:
+        return frozenset()
+    return frozenset(
+        name
+        for name in names
+        if name.endswith("-ops") and os.path.isdir(os.path.join(skills_dir, name))
+    )
+
+
+#: This plugin's ops skills, found from this file's own location so that an
+#: import with no plugin environment finds them too. Kept for a future reader:
+#: nothing reads it today.
+OPS_SKILLS = ops_skills(Path(__file__).resolve().parents[4])
 
 
 _VALID_EVENT_TYPES = frozenset({
@@ -150,7 +169,7 @@ _EVENT_PAYLOAD_SCHEMA: dict[str, dict[str, tuple[str, ...]]] = {
     # record/turn-end.py at the turn end -- its size and the window that
     # rebuilds it (hook-review ticket 33; mirrored in the engine).
     "gate_dispatched":   {"required": ("gate", "trigger", "artifact"), "optional": ("methodology", "artifacts", "tool_name", "plan_approved_ts", "observed_action", "candidate_count", "since_ts", "turn_end_ts", "preserved_output")},
-    "gate_verdict":      {"required": ("gate", "verdict", "vote"), "optional": ("patterns", "cycle", "tier", "duration_s", "abstain_reason")},
+    "gate_verdict":      {"required": ("gate", "verdict", "vote"), "optional": ("patterns", "cycle", "tier", "duration_s", "abstain_reason", "tally", "disagreements", "answer", "answers", "dispatch_event_id", "supersedes", "workflow", "phase")},
     "plan_approved":     {"required": ("workflow", "phase_before_plan", "plan_file"), "optional": ("supersedes",)},
     "knowledge_captured": {"required": ("rule_file", "summary"),  "optional": ("g6_cycle", "kept_count", "dropped_count")},
     # `action` on an action-scoped run, `seed` when non-zero (map #9's 33
@@ -179,12 +198,11 @@ _EVENT_PAYLOAD_SCHEMA: dict[str, dict[str, tuple[str, ...]]] = {
 # type is always written", and on `workflow_ended` a refused clear would leave
 # the zombie flag the event exists to end.
 #
-# Every entry is a string literal: tests/test_event_types_parity.py AST-parses
+# Every entry is a string literal: tests/test_journal_value_enums.py AST-parses
 # this table against the ivy-lsp mirror. The `verify_result` sets are pinned
 # to `lib/outcome_contract.py` (STATUSES, REASONS_BY_STATUS) by a runtime
-# test rather than imported, for the same reason -- and `NOT_RUN` is listed
-# because journaling-writers.md §3 still accepts it as the legacy spelling of
-# INCOMPLETE. `gate_verdict.verdict` is lower-case: that is what
+# test rather than imported, for the same reason.
+# `gate_verdict.verdict` is lower-case: that is what
 # `record/return-shape.py` writes; the upper-case rows in the archives are the
 # orchestrator's, from before the 2026-09-11 vote-form fix.
 _EVENT_VALUE_ENUMS: dict[str, dict[str, frozenset[str]]] = {
@@ -195,17 +213,17 @@ _EVENT_VALUE_ENUMS: dict[str, dict[str, frozenset[str]]] = {
         "outcome": frozenset({"completed", "abandoned", "expired", "superseded", "unspecified"}),
     },
     "verify_result": {
-        "status": frozenset({"PASS", "FAIL", "VACUOUS", "INCOMPLETE", "ERROR", "NOT_RUN"}),
+        "status": frozenset({"PASS", "FAIL", "VACUOUS", "INCOMPLETE", "ERROR"}),
         "reason": frozenset({
             "counterexample", "check_failed", "diagnostic_error", "gate_failed",
             "empty_scope", "no_obligations", "trivial_obligations", "no_evidence",
             "timeout", "cancelled", "queue_timeout", "aborted", "memory_exhausted",
             "still_computing", "index_stale", "index_unknown", "resolver_unavailable",
-            "model_not_ready", "file_not_found", "environment_missing",
+            "model_not_ready", "invalid_argument", "file_not_found", "environment_missing",
             "ivy_install_mismatch", "permission_denied", "schema_downgrade",
             "lock_contended", "no_files_matched", "no_test_scope", "no_requirements",
             "no_coverage_baseline", "no_stored_index", "unknown_action",
-            "model_unavailable", "staging_failed", "internal_error",
+            "model_unavailable", "staging_failed", "ivy_crashed", "internal_error",
         }),
     },
     "gate_verdict": {
@@ -216,7 +234,9 @@ _EVENT_VALUE_ENUMS: dict[str, dict[str, frozenset[str]]] = {
         "methodology": frozenset({"nct", "nact", "nsct"}),
     },
     "iut_result": {
-        "verdict": frozenset({"NO_VIOLATION_FOUND", "NON_COMPLIANT", "TESTER_CRASH", "IUT_CRASH"}),
+        "verdict": frozenset({
+            "NO_VIOLATION_FOUND", "NON_COMPLIANT", "TESTER_CRASH", "IUT_CRASH", "INCONCLUSIVE",
+        }),
     },
     "ticket_opened": {
         "kind": frozenset({"question", "research", "work"}),

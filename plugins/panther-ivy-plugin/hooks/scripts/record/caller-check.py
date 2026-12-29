@@ -35,7 +35,6 @@ it for a write; never from the session's flag or the workspace setting.
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -55,6 +54,7 @@ from lib.workflow_state import (  # noqa: E402
     STATE_DIR_NAME,
     journal_destination,
 )
+from lib.workflow_state.schema import UNREADABLE_YAML, leads_nowhere  # noqa: E402
 
 _EVENT = "PreToolUse"
 _TOOL_SUFFIX = "ivy_workflow_state"
@@ -91,16 +91,19 @@ def _holder(protocol: object, ticket_id: object) -> tuple[str | None, str]:
     home = journal_destination(protocol=protocol)
     if home is None:
         return None, f"protocol {protocol!r} names no home"
-    path = os.path.join(home, STATE_DIR_NAME, directory, f"{ticket_id}.yaml")
+    path = Path(home) / STATE_DIR_NAME / directory / f"{ticket_id}.yaml"
     try:
-        with open(path, encoding="utf-8") as f:
-            ticket = yaml.safe_load(f)
-    except FileNotFoundError:
-        return None, f"no ticket {ticket_id} in {protocol}"
-    except (OSError, yaml.YAMLError):
-        return None, f"ticket {ticket_id} is unreadable"
+        ticket = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except UNREADABLE_YAML as exc:
+        # As ``record_writer.read_record`` reads it: a ticket behind a link that leads
+        # nowhere cannot be read; it is not missing.
+        if isinstance(exc, FileNotFoundError) and not any(
+            leads_nowhere(p) for p in (path.parent.parent, path.parent, path)
+        ):
+            return None, f"no ticket {ticket_id} in {protocol}"
+        return None, f"ticket {ticket_id} is unreadable: {type(exc).__name__}: {exc}"
     if not isinstance(ticket, dict):
-        return None, f"ticket {ticket_id} is unreadable"
+        return None, f"ticket {ticket_id} is unreadable: not a mapping"
     claim = ticket.get("claim")
     if not isinstance(claim, dict):
         return None, f"ticket {ticket_id} is not claimed"

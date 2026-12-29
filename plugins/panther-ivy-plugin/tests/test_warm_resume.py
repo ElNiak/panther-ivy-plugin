@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._hook_run import plugin_python
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -105,7 +107,7 @@ def test_stale_clear_leaves_project_md_consistent(tmp_path):
     env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
     env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
     proc = subprocess.run(
-        [sys.executable, str(hook)],
+        [plugin_python(), str(hook)],
         input="{}",
         capture_output=True,
         text=True,

@@ -12,15 +12,14 @@ type do NOT flip the flag.
 
 from __future__ import annotations
 
-import json
 import os
-import subprocess
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests._hook_run import run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -58,13 +57,14 @@ def _run_hook(
     extra: dict | None = None,
     plugin_root: Path = PLUGIN_ROOT,
 ) -> dict:
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = str(plugin_root)
-    env["IVY_SESSION_ID"] = session_id
-    env["TMPDIR"] = str(tmp_path)
+    env = {
+        "CLAUDE_PLUGIN_ROOT": str(plugin_root),
+        "IVY_SESSION_ID": session_id,
+        "TMPDIR": str(tmp_path),
+    }
     # No IVY_WORKSPACE_ROOT → WorkflowContext.current() returns None, and the
     # `.ivy` branch records nothing ("no workspace") -- unless a case names one.
-    env.pop("IVY_WORKSPACE_ROOT", None)
+    unset = ["IVY_WORKSPACE_ROOT"]
     if workspace is not None:
         env["IVY_WORKSPACE_ROOT"] = str(workspace)
 
@@ -75,17 +75,9 @@ def _run_hook(
     named = session_id if payload_session is _SAME else payload_session
     if named is not None:
         payload["session_id"] = named
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=10,
-        env=env,
-        cwd=str(tmp_path),
+    return run_hook_script(
+        SCRIPT, payload, env=env, unset=unset, cwd=tmp_path, timeout=10
     )
-    assert proc.returncode == 0, f"Hook exited {proc.returncode}: {proc.stderr}"
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
 
 
 def _flag_path(tmp_path: Path, session_id: str = "test-workflow-aware-42") -> Path:
@@ -295,13 +287,12 @@ class TestIvyEditStateLine:
     """The .ivy branch reports where it recorded ``test_file`` -- or that it did not."""
 
     def test_no_workspace_says_nothing_was_recorded(self, tmp_path):
-        """With no workspace root, both writers return without writing.
+        """With no workspace root, the writer returns without writing.
 
-        ``update_overlay_from_hook`` and ``update_from_hook`` each write
-        nothing when :func:`launcher_workspace_root` returns ``None``, and say
-        so in their outcome (``reason="no workspace root"``, Statusline
-        Repair ticket 18's P1), so claiming a recorded path here would name a
-        file that does not exist.
+        The statusline handle writes nothing when
+        :func:`launcher_workspace_root` returns ``None``, and says so in its
+        outcome (``reason="no workspace root"``), so claiming a recorded path
+        here would name a file that does not exist.
         """
         ivy_file = tmp_path / "loose.ivy"
         ivy_file.write_text("# minimal\n")
@@ -312,14 +303,12 @@ class TestIvyEditStateLine:
             "[ivy-state] test_file loose.ivy not recorded (no workspace root)"
         ), f"got: {out.get('systemMessage', '')!r}"
 
-    def test_a_literal_unknown_session_takes_the_shared_cache(self, tmp_path):
-        """Hook-review ticket 46, item 7: ``"unknown"`` names no session.
+    def test_a_literal_unknown_session_is_no_session(self, tmp_path):
+        """``"unknown"`` is the resolver's own sentinel, not an id.
 
-        The branch read ``str(hook_input.get("session_id", "")).strip()``, which
-        keeps the resolver's own sentinel as an id -- so every payload saying
-        ``"unknown"`` wrote one overlay directory named ``unknown``, shared by
-        every such session. ``payload_session_id`` treats it as absent, and the
-        write takes the shared-cache path an omitted id already took.
+        Kept as an id, it gave every such payload one directory named
+        ``unknown``, shared by all of them. ``payload_session_id`` treats it as
+        absent, and the hook records nothing, as for an omitted id.
         """
         workspace = tmp_path / "ws"
         (workspace / "protocol-testing").mkdir(parents=True)
@@ -335,13 +324,13 @@ class TestIvyEditStateLine:
         )
 
         msg = out.get("systemMessage", "")
-        cache_root = Path(os.environ["PANTHER_IVY_STATUSLINE_CACHE_ROOT"])
-        overlays = [str(p) for p in cache_root.rglob("unknown")]
+        for root in ("IVY_OBSERVABILITY_DIR", "PANTHER_IVY_STATUSLINE_CACHE_ROOT"):
+            keyed = [str(p) for p in Path(os.environ[root]).rglob("unknown")]
+            assert keyed == [], f"a folder keyed 'unknown': {keyed}; {msg!r}"
         assert (
-            overlays == []
-        ), f"an overlay keyed 'unknown' was created: {overlays}; {msg!r}"
-        assert "[ivy-state] recorded test_file model.ivy to " in msg, msg
-        assert "statusline.json" in msg, msg
+            "[ivy-state] test_file model.ivy not recorded "
+            "(the hook input names no session)"
+        ) in msg, msg
 
 
 # Recorded shape of a PostToolUse ``Agent`` payload once the dispatched agent

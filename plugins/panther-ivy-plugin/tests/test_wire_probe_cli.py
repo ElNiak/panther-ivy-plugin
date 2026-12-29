@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._stand_in_claude import search_path, write_claude, write_python_claude
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -46,8 +48,7 @@ SEEDED_BYTES = b"seeded by the test\n"
 STUB_BYTES = b"rewritten by the stub\n"
 SEEDED_TIMES = (1_000_000_000, 1_000_000_100)  # atime, mtime
 
-_STUB = r'''#!{python}
-"""Stand-in for ``claude``: records what it was given and answers every message."""
+_STUB = r'''"""Stand-in for ``claude``: records what it was given and answers every message."""
 import json, os, sys, time
 
 records = os.environ["WIRE_PROBE_STUB_RECORDS"]
@@ -135,15 +136,10 @@ class Harness:
     def __init__(self, root: Path, refusing: bool = False) -> None:
         self.root = root
         self.bin = root / "bin"
-        self.bin.mkdir()
-        claude = self.bin / "claude"
         if refusing:
-            claude.write_text(_REFUSING_STUB)
+            write_claude(self.bin, _REFUSING_STUB)
         else:
-            claude.write_text(
-                _STUB.format(python=sys.executable, stub_bytes=STUB_BYTES, plugin_name=PLUGIN_NAME)
-            )
-        claude.chmod(0o755)
+            write_python_claude(self.bin, _STUB.format(stub_bytes=STUB_BYTES, plugin_name=PLUGIN_NAME))
         self.records = root / "records"
         self.live = root / "live"
         self.live.mkdir()
@@ -155,7 +151,7 @@ class Harness:
         # a launching session would leak are put back on purpose, to be dropped by the harness.
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("IVY_", "GIT_"))}
         self.env.update(LEAKED)
-        self.env["PATH"] = f"{self.bin}{os.pathsep}{self.env.get('PATH', '')}"
+        self.env["PATH"] = search_path(self.bin)
         self.env["TMPDIR"] = str(self.temp)
         self.env["HOME"] = str(root / "home")
         self.env["WIRE_PROBE_STUB_RECORDS"] = str(self.records)

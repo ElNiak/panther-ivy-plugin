@@ -31,6 +31,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests import _parity
+from tests._hook_run import plugin_python, run_hook_script
 from tests._selection import write_selection
 
 pytestmark = pytest.mark.unit
@@ -42,7 +43,13 @@ INDEXING_WAIT = PLUGIN_ROOT / "hooks" / "scripts" / "mcp" / "indexing-wait.py"
 if str(PLUGIN_ROOT / "hooks" / "scripts") not in sys.path:
     sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 
-from lib.freshness import INDEX_FORMAT_VERSION  # noqa: E402
+from lib.freshness import (  # noqa: E402
+    ABSENT,
+    FRESH,
+    INDEX_FORMAT_VERSION,
+    STALE_MAJOR,
+    STALE_MINOR,
+)
 
 #: The session every hook run below is. Since Statusline Repair ticket 20 both hooks read only the
 #: payload session's evidence -- its logs under ``$IVY_OBSERVABILITY_DIR/sessions/<sid>/`` and its
@@ -130,7 +137,7 @@ def test_indexing_ready_sees_offline_index_without_env_var(tmp_path):
     _seed_workspace_with_offline_index(tmp_path)
     env = _base_env(tmp_path)
     proc = subprocess.run(
-        [sys.executable, str(INDEXING_READY)],
+        [plugin_python(), str(INDEXING_READY)],
         # A session id, as the runtime always sends: without one the outcome
         # record's "not written" WARN leads the line (hook-review ticket 44).
         input=json.dumps({"session_id": "mcp-indexing-test"}),
@@ -174,7 +181,7 @@ def test_indexing_wait_names_the_sessions_own_selection(tmp_path, server_evidenc
     )
 
     proc = subprocess.run(
-        [sys.executable, str(INDEXING_WAIT)],
+        [plugin_python(), str(INDEXING_WAIT)],
         input=json.dumps({"session_id": SID}),
         capture_output=True,
         text=True,
@@ -601,6 +608,31 @@ def _load_indexing_ready_module():
     return mod
 
 
+def _run_the_readiness_hook(monkeypatch, capsys, **stand_ins) -> dict:
+    """Run the readiness hook's ``main()`` for ``SID``; return the envelope it emitted.
+
+    Each of ``stand_ins`` replaces the public name of the hook it is given for.
+    """
+    mod = _load_indexing_ready_module()
+    monkeypatch.setattr(mod, "read_stdin", lambda: {"session_id": SID})
+    for name, value in stand_ins.items():
+        monkeypatch.setattr(mod, name, value)
+    mod.main()
+    return _emitted(capsys)
+
+
+#: What the readiness hook says when its MCP signal fires.
+_MODEL_WARM_LINE = "[ivy-ready] MCP semantic model pre-warmed"
+#: What it says when no signal fires and this session has no log.
+_NO_LOG_LINE = "no MCP/LSP logs of this session to evaluate readiness"
+
+
+def _assert_denied_as_starting(envelope: dict) -> None:
+    """The readiness hook denied the call: a fresh log that does not make it ready."""
+    assert "[ivy-startup] MCP server starting" in envelope["systemMessage"], envelope
+    assert envelope["hookSpecificOutput"]["permissionDecision"] == "deny", envelope
+
+
 def _session_module():
     """The hook_utils.session module, where ``log_owner_state`` resolves
     ``pid_state`` from module globals at call time.
@@ -624,40 +656,48 @@ _MODEL_FAILED_LINE = "[INDEX-MODEL-FAILED] Model pre-warm returned None\n"
 _GRAPH_READY_LINE = "[INDEX-GRAPH-READY] RequirementGraph pre-warmed\n"
 _GRAPH_FAILED_LINE = "[INDEX-GRAPH-FAILED] Graph pre-warm returned None\n"
 _PREWARM_STARTED_LINE = "[INDEX-PREWARM] Starting model pre-warm...\n"
-_PREWARM_SKIPPED_LINE = "[MCP-PREWARM-SKIPPED] Workspace loaded (prewarm disabled)\n"
+_PREWARM_SKIPPED_LINE = (
+    "[MCP-PREWARM-SKIPPED] Stored indexes checked: they load at the first call that "
+    "needs them\n"
+)
 _PREWARM_DONE_LINE = "[MCP-PREWARM-DONE] Background pre-warming complete\n"
 _PREWARM_FAILED_LINE = "[MCP-PREWARM-FAILED] Pre-warming finished without: model\n"
 _MODEL_SKIPPED_LINE = "[INDEX-MODEL-SKIPPED] Model pre-warm not requested\n"
 _GRAPH_SKIPPED_LINE = "[INDEX-GRAPH-SKIPPED] Graph pre-warm not requested\n"
 
 
+@pytest.mark.usefixtures("pinned_workspace_root")
 class TestIndexingReadySignalsConsultTheGate:
     """The MCP-log signal must not certify readiness from a dead writer's line.
 
     Rewritten by ticket 15 (2026-09-12): signal 4 (``[MCP-READY]``) no longer exists and signal 3 is
-    ``_signal_model_warm``, matched by token. The property under test is unchanged and is the one
+    the warm model's token. The property under test is unchanged and is the one
     that matters -- a line written by a server that has since exited describes a *previous* run.
     """
 
     def test_model_warm_signal_rejects_a_dead_writers_sentinel(
-        self, monkeypatch, server_evidence_seeds
+        self, monkeypatch, capsys, server_evidence_seeds
     ):
         server_evidence_seeds.log(SID, 999999, _MODEL_READY_LINE)
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "dead")
-        mod = _load_indexing_ready_module()
 
-        assert mod._signal_model_warm(_mcp(mod)) is False
+        message = _run_the_readiness_hook(monkeypatch, capsys)["systemMessage"]
+
+        assert "[ivy-ready] MCP server status uncertain" in message, message
 
     def test_model_warm_signal_accepts_a_live_writers_sentinel(
-        self, monkeypatch, server_evidence_seeds
+        self, monkeypatch, capsys, server_evidence_seeds
     ):
         server_evidence_seeds.log(SID, 4242, _MODEL_READY_LINE)
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
-        mod = _load_indexing_ready_module()
 
-        assert mod._signal_model_warm(_mcp(mod)) is True
+        message = _run_the_readiness_hook(monkeypatch, capsys)["systemMessage"]
 
-    def test_mcp_ready_alone_does_not_certify_readiness(self, monkeypatch, server_evidence_seeds):
+        assert _MODEL_WARM_LINE in message, message
+
+    def test_mcp_ready_alone_does_not_certify_readiness(
+        self, monkeypatch, capsys, server_evidence_seeds
+    ):
         """Ticket 15 R2. ``[MCP-READY]`` means "tools registered" and arrives a measured 10.1 s
         before the model is warm on a cold start. It was signal 4 in a flat OR, so it fired first
         and made signals 1-3 unreachable. This is the regression guard for its removal: a live
@@ -665,21 +705,20 @@ class TestIndexingReadySignalsConsultTheGate:
         """
         server_evidence_seeds.log(SID, 4242, "[MCP-READY] Server initialized, tools registered\n")
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
-        mod = _load_indexing_ready_module()
 
-        assert mod._signal_model_warm(_mcp(mod)) is False
-        assert not hasattr(mod, "_signal_mcp_ready")
+        _assert_denied_as_starting(_run_the_readiness_hook(monkeypatch, capsys))
 
-    def test_offline_index_prose_marker_no_longer_fires(self, monkeypatch, server_evidence_seeds):
+    def test_offline_index_prose_marker_no_longer_fires(
+        self, monkeypatch, capsys, server_evidence_seeds
+    ):
         """Ticket 15 R7. ``Pre-populated from offline index`` is emitted by
         ``ivy_lsp/lsp/offline_index_loader.py`` into the *LSP* log, while this signal reads the
         *MCP* log; it appeared in none of six MCP logs sampled. Signals 1 and 2 cover the condition.
         """
         server_evidence_seeds.log(SID, 4242, "Pre-populated from offline index: 3 files\n")
         monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
-        mod = _load_indexing_ready_module()
 
-        assert mod._signal_model_warm(_mcp(mod)) is False
+        _assert_denied_as_starting(_run_the_readiness_hook(monkeypatch, capsys))
 
 
 @pytest.fixture
@@ -708,10 +747,13 @@ class TestAFailedPrewarmIsNotWarm:
 
     _SEQUENCE = _PREWARM_STARTED_LINE + _MODEL_FAILED_LINE + _PREWARM_FAILED_LINE
 
-    def test_indexing_ready_does_not_grant_readiness(self, arm_live_mcp_log):
+    @pytest.mark.usefixtures("pinned_workspace_root")
+    def test_indexing_ready_does_not_grant_readiness(
+        self, arm_live_mcp_log, monkeypatch, capsys
+    ):
         arm_live_mcp_log(self._SEQUENCE)
-        mod = _load_indexing_ready_module()
-        assert mod._signal_model_warm(_mcp(mod)) is False
+
+        _assert_denied_as_starting(_run_the_readiness_hook(monkeypatch, capsys))
 
     @pytest.mark.usefixtures("pinned_workspace_root")
     def test_indexing_wait_does_not_call_the_model_warm(
@@ -740,10 +782,13 @@ class TestPrewarmDoneIsNotModelEvidence:
 
     _GRAPH_ONLY = _PREWARM_STARTED_LINE + _GRAPH_READY_LINE + _PREWARM_DONE_LINE
 
-    def test_indexing_ready_does_not_grant_on_done_alone(self, arm_live_mcp_log):
+    @pytest.mark.usefixtures("pinned_workspace_root")
+    def test_indexing_ready_does_not_grant_on_done_alone(
+        self, arm_live_mcp_log, monkeypatch, capsys
+    ):
         arm_live_mcp_log(self._GRAPH_ONLY)
-        mod = _load_indexing_ready_module()
-        assert mod._signal_model_warm(_mcp(mod)) is False
+
+        _assert_denied_as_starting(_run_the_readiness_hook(monkeypatch, capsys))
 
     @pytest.mark.usefixtures("pinned_workspace_root")
     def test_indexing_wait_does_not_call_the_model_warm_on_done_alone(
@@ -756,10 +801,11 @@ class TestPrewarmDoneIsNotModelEvidence:
         assert out["systemMessage"].startswith("[ivy-indexing] timed out after 10s"), out
         assert " Model: ready." not in out["hookSpecificOutput"]["additionalContext"], out
 
-    def test_skipped_prewarm_is_not_warm(self, arm_live_mcp_log):
+    @pytest.mark.usefixtures("pinned_workspace_root")
+    def test_skipped_prewarm_is_not_warm(self, arm_live_mcp_log, monkeypatch, capsys):
         arm_live_mcp_log(_PREWARM_SKIPPED_LINE)
-        ready = _load_indexing_ready_module()
-        assert ready._signal_model_warm(_mcp(ready)) is False
+
+        _assert_denied_as_starting(_run_the_readiness_hook(monkeypatch, capsys))
 
     @pytest.mark.usefixtures("pinned_workspace_root")
     def test_the_wait_does_not_end_on_a_skipped_prewarm(
@@ -772,11 +818,14 @@ class TestPrewarmDoneIsNotModelEvidence:
         assert out["systemMessage"].startswith("[ivy-indexing] timed out after 10s"), out
         assert " Model: ready." not in out["hookSpecificOutput"]["additionalContext"], out
 
-    def test_a_model_stage_not_requested_is_not_warm(self, arm_live_mcp_log):
+    @pytest.mark.usefixtures("pinned_workspace_root")
+    def test_a_model_stage_not_requested_is_not_warm(
+        self, arm_live_mcp_log, monkeypatch, capsys
+    ):
         """The token says no model is coming; it is never evidence that one exists."""
         arm_live_mcp_log(_MODEL_SKIPPED_LINE + _PREWARM_STARTED_LINE + _GRAPH_READY_LINE)
-        ready = _load_indexing_ready_module()
-        assert ready._signal_model_warm(_mcp(ready)) is False
+
+        _assert_denied_as_starting(_run_the_readiness_hook(monkeypatch, capsys))
 
     @pytest.mark.usefixtures("pinned_workspace_root")
     def test_the_wait_ends_on_a_model_stage_not_requested_and_says_off(
@@ -1253,15 +1302,15 @@ class TestSignalTwoGradesTheIndex:
 
     def _hook(self, tmp_path, workspace_root):
         env = _base_env(tmp_path)
-        return subprocess.run(
-            [sys.executable, str(INDEXING_READY)],
+        return run_hook_script(
+            INDEXING_READY,
             # With a session, as the runtime sends it (hook-review ticket 44).
-            input=json.dumps({"session_id": "mcp-indexing-test"}),
-            capture_output=True,
-            text=True,
-            check=False,
-            cwd=str(tmp_path),
+            {"session_id": "mcp-indexing-test"},
             env=env,
+            inherit=False,
+            cwd=tmp_path,
+            timeout=None,
+            raw=True,
         )
 
     def test_an_empty_manifest_no_longer_certifies_readiness(self, tmp_path):
@@ -1299,20 +1348,24 @@ class TestSignalTwoGradesTheIndex:
         assert json.loads(out.stdout).get("systemMessage", "") != "[ivy-ready] offline index present"
 
 
+@pytest.mark.usefixtures("pinned_workspace_root")
 class TestSignalTwoVerdictBoundary:
-    """D1's boundary, exercised on the predicate rather than through a subprocess."""
+    """Which verdicts on an offline index allow the call, each verdict given."""
 
-    def _module(self):
-        return _load_indexing_ready_module()
+    @staticmethod
+    def _message(monkeypatch, capsys, root: Path, verdict: str) -> str:
+        """The hook's line with no log, and one offline index graded ``verdict``."""
+        from lib import freshness
 
-    def test_the_usable_set_is_exactly_fresh_and_stale_minor(self):
-        mod = self._module()
-        assert mod._USABLE_INDEX_VERDICTS == (
-            mod.freshness.FRESH,
-            mod.freshness.STALE_MINOR,
-        )
+        (root / "protocol-testing" / "bgp" / ".ivy-index").mkdir(parents=True)
+        graded = freshness.Freshness(verdict)
+        monkeypatch.setattr(freshness, "index_freshness", lambda _home: graded)
+        return _run_the_readiness_hook(monkeypatch, capsys)["systemMessage"]
 
-    def test_stale_major_and_absent_do_not_count_as_usable(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("verdict", [STALE_MAJOR, ABSENT])
+    def test_stale_major_and_absent_do_not_count_as_usable(
+        self, monkeypatch, capsys, pinned_workspace_root, verdict
+    ):
         """The half of R4 that is a behaviour change, not only a bug fix.
 
         A protocol whose index has drifted past the 10 % threshold no longer satisfies signal 2
@@ -1320,22 +1373,17 @@ class TestSignalTwoVerdictBoundary:
         intended: the old behaviour was not more permissive, it was wrong -- it allowed a call
         against an index describing a tree that no longer existed.
         """
-        mod = self._module()
-        for verdict in (mod.freshness.STALE_MAJOR, mod.freshness.ABSENT):
-            monkeypatch.setattr(
-                mod.freshness, "index_freshness",
-                lambda _dir, v=verdict: mod.freshness.Freshness(v),
-            )
-            assert mod._index_is_usable(tmp_path) is False, f"{verdict} must not be usable"
+        message = self._message(monkeypatch, capsys, pinned_workspace_root, verdict)
 
-    def test_fresh_and_stale_minor_are_usable(self, tmp_path, monkeypatch):
-        mod = self._module()
-        for verdict in (mod.freshness.FRESH, mod.freshness.STALE_MINOR):
-            monkeypatch.setattr(
-                mod.freshness, "index_freshness",
-                lambda _dir, v=verdict: mod.freshness.Freshness(v),
-            )
-            assert mod._index_is_usable(tmp_path) is True, f"{verdict} must be usable"
+        assert _NO_LOG_LINE in message, message
+
+    @pytest.mark.parametrize("verdict", [FRESH, STALE_MINOR])
+    def test_fresh_and_stale_minor_are_usable(
+        self, monkeypatch, capsys, pinned_workspace_root, verdict
+    ):
+        message = self._message(monkeypatch, capsys, pinned_workspace_root, verdict)
+
+        assert "[ivy-ready] offline index present" in message, message
 
 
 # ---------------------------------------------------------------------------
@@ -1345,113 +1393,91 @@ class TestSignalTwoVerdictBoundary:
 
 def _run_indexing_ready(tmp_path: Path, env: dict[str, str]) -> dict:
     """Drive the hook as a subprocess and return its envelope."""
-    out = subprocess.run(
-        [sys.executable, str(INDEXING_READY)],
-        input=json.dumps({"session_id": SID}),
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(tmp_path),
-        env=env,
+    envelope = run_hook_script(
+        INDEXING_READY, {"session_id": SID}, env=env, inherit=False, cwd=tmp_path, timeout=None
     )
-    assert out.returncode == 0, out.stderr
-    return json.loads(out.stdout)
+    assert envelope, "the hook printed nothing"
+    return envelope
 
 
+@pytest.mark.usefixtures("pinned_workspace_root")
 class TestDenyCounterReturnsACountAndFailsOpen:
     """Site 1 — DECLINED as stale; this pins the behaviour instead of rewriting it.
 
-    The review read ``_increment_deny`` as confusing a count with a threshold.
-    It is neither confused nor accidental: it returns ``change.current`` on the
-    normal path and ``_DENY_THRESHOLD + 1`` on the fail-open path, the second
+    The review read the hook's denial counter as confusing a count with a threshold.
+    It is neither confused nor accidental: it counts this session's denials on the
+    normal path and reads as one past the threshold on the fail-open path, the second
     by documented design — the anti-deadlock hatch must not itself deadlock a
     session whose counter cannot be kept. Ticket 15 made the counter
     per-session, which is what the finding was really about. These two tests
     are the evidence for the declination, so a later change that quietly makes
-    the fail-open path return something else fails here.
+    the fail-open path do something else fails here.
     """
 
-    def test_a_keyed_session_counts_from_one(self):
-        mod = _load_indexing_ready_module()
-        payload = {"session_id": "sess-deny"}
-        assert mod._increment_deny(payload) == 1
-        assert mod._increment_deny(payload) == 2
+    @pytest.fixture(autouse=True)
+    def _an_lsp_still_indexing(self, monkeypatch, server_evidence_seeds):
+        """A server up, its LSP still indexing: the state the hook counts denials in."""
+        server_evidence_seeds.log(SID, 4242, "Starting ivy-lsp MCP server\n")
+        server_evidence_seeds.log(SID, 4242, "INFO indexing...\n", mode="lsp")
+        monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
 
-    def test_an_unkeyable_session_reports_past_the_threshold(self, monkeypatch):
+    def test_a_keyed_session_counts_from_one(self, monkeypatch, capsys):
+        for attempt in (1, 2):
+            envelope = _run_the_readiness_hook(monkeypatch, capsys)
+
+            assert envelope["hookSpecificOutput"]["permissionDecision"] == "deny"
+            line = f"[ivy-indexing] not ready (attempt {attempt}/6)"
+            assert line in envelope["systemMessage"], envelope
+
+    def test_a_counter_that_cannot_be_kept_allows_the_call(self, monkeypatch, capsys):
         """Fail open: allowed through, never denied forever.
 
-        The whole resolution chain is closed, the session file included:
-        since journal map ticket 19 the literal ``unknown`` in
-        ``IVY_SESSION_ID`` is not an id and the resolver falls through it to
-        ``/tmp/ivy-session-<hash>.id``, which on a developer's machine names
-        the live session -- the env vars alone no longer make a session
-        unkeyable.
+        A directory stands where the count is kept, so no denial can be recorded.
+        A payload that names no session is allowed earlier, before any count.
         """
-        import importlib
+        from lib.side_state import INDEXING_DENY, side_state
 
-        monkeypatch.setenv("IVY_SESSION_ID", "unknown")
-        monkeypatch.setenv("CLAUDE_SESSION_ID", "")
-        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "")
-        session = importlib.import_module("lib.hook_utils.session")
-        monkeypatch.setattr(
-            session, "read_workspace_session_file", lambda root, session_dir="/tmp": None
-        )
-        mod = _load_indexing_ready_module()
-        assert mod._increment_deny({}) == mod._DENY_THRESHOLD + 1
+        folder = side_state({"session_id": SID}).session_folder()
+        assert folder is not None
+        (folder / INDEXING_DENY.name).mkdir()
+
+        envelope = _run_the_readiness_hook(monkeypatch, capsys)
+
+        assert "permissionDecision" not in json.dumps(envelope), envelope
+        line = "[ivy-indexing] allowing after 7 denials"
+        assert line in envelope["systemMessage"], envelope
+        assert f"[ivy-side-state] {INDEXING_DENY.name}" in envelope["systemMessage"]
 
 
 class TestSignalTwoDistinguishesItsTwoFalses:
-    """Site 2 — ``False`` from signal 2 has two causes and named neither.
+    """Site 2 — an unusable offline index has two causes, and the hook named neither.
 
-    ``_signal_offline_index`` returns a boolean because every caller wants one,
-    so the return value cannot carry the difference between "there is no
+    The signal is a yes or a no, so it cannot carry the difference between "there is no
     workspace root, so the offline index was never consulted" and "there is one
-    and its index is not usable". A warning beside the boolean is what makes
+    and its index is not usable". A warning beside it is what makes
     the two distinguishable in the envelope the user reads.
     """
 
-    def _io(self):
-        sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
-        from lib.hook_utils import io as io_mod
-
-        return io_mod
-
     def test_no_workspace_root_warns_that_the_index_was_not_consulted(
-        self, monkeypatch
-    ):
-        mod = _load_indexing_ready_module()
-        io_mod = self._io()
-        io_mod.drain_warnings()
-        monkeypatch.setattr(mod, "launcher_workspace_root", lambda: None)
-        assert mod._signal_offline_index(None) is False
-        warnings = io_mod.drain_warnings()
-        assert any("the offline index was not consulted" in w for w in warnings), (
-            f"no workspace-root warning was pushed; got {warnings}"
-        )
-
-    def test_a_resolved_root_with_no_protocols_does_not_warn(
-        self, tmp_path, monkeypatch
-    ):
-        """The other ``False`` stays quiet — the index WAS consulted."""
-        mod = _load_indexing_ready_module()
-        io_mod = self._io()
-        io_mod.drain_warnings()
-        monkeypatch.setattr(mod, "launcher_workspace_root", lambda: tmp_path)
-        assert mod._signal_offline_index(None) is False
-        assert io_mod.drain_warnings() == []
-
-    def test_the_warning_reaches_the_user_through_the_envelope(
         self, monkeypatch, capsys
     ):
-        """push_warning is only useful if it drains where someone reads it."""
-        mod = _load_indexing_ready_module()
-        io_mod = self._io()
-        io_mod.drain_warnings()
-        monkeypatch.setattr(mod, "launcher_workspace_root", lambda: None)
-        mod._signal_offline_index(None)
-        io_mod.emit_hook_output("PreToolUse", system_message="[ivy-ready] x")
-        envelope = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+        envelope = _run_the_readiness_hook(
+            monkeypatch, capsys, launcher_workspace_root=lambda: None
+        )
+
         assert "the offline index was not consulted" in envelope["systemMessage"]
+
+    def test_a_resolved_root_with_no_protocols_does_not_warn(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        """The other cause stays quiet — the index WAS consulted."""
+        envelope = _run_the_readiness_hook(
+            monkeypatch, capsys, launcher_workspace_root=lambda: tmp_path
+        )
+
+        message = envelope["systemMessage"]
+        assert _NO_LOG_LINE in message, message
+        assert "the offline index was not consulted" not in message
 
 
 class TestTheTwoAdvisoryLinesCarryTheMarkerTheHookOwns:
@@ -1586,7 +1612,7 @@ class TestADeadServersLogIsNotAStartingServer:
     ):
         server_evidence_seeds.log(SID, os.getpid(), "booting\n")
         out = subprocess.run(
-            [sys.executable, str(INDEXING_READY)],
+            [plugin_python(), str(INDEXING_READY)],
             input=json.dumps({}),
             capture_output=True,
             text=True,
@@ -1804,10 +1830,15 @@ class TestAnUndeterminedOwnerIsTrustedAndSaidSo:
 
         return _arm
 
-    def test_indexing_ready_grants_on_an_undetermined_owners_model_line(self, arm):
+    @pytest.mark.usefixtures("pinned_workspace_root")
+    def test_indexing_ready_grants_on_an_undetermined_owners_model_line(
+        self, arm, monkeypatch, capsys
+    ):
         arm(_MODEL_READY_LINE)
-        mod = _load_indexing_ready_module()
-        assert mod._signal_model_warm(_mcp(mod)) is True
+
+        message = _run_the_readiness_hook(monkeypatch, capsys)["systemMessage"]
+
+        assert _MODEL_WARM_LINE in message, message
 
     @pytest.mark.usefixtures("pinned_workspace_root")
     def test_the_wait_reports_ready_and_names_the_doubt(self, arm, monkeypatch, capsys):
@@ -1834,15 +1865,24 @@ class TestAnUndeterminedOwnerIsTrustedAndSaidSo:
         assert "undetermined" not in json.dumps(out)
 
 
-@pytest.mark.parametrize("launcher", [True, False])
+@pytest.mark.usefixtures("pinned_workspace_root")
+@pytest.mark.parametrize(
+    ("launcher", "line"),
+    [
+        (True, "[ivy-ready] LSP Phase 1 indexing finished"),
+        (False, _NO_LOG_LINE),
+    ],
+    ids=["True", "False"],
+)
 def test_signal_one_reads_only_the_language_server_claude_code_started(
-    monkeypatch, server_evidence_seeds, launcher
+    monkeypatch, capsys, server_evidence_seeds, launcher, line
 ):
     """A Language Server Serena started logs ``Indexed N files`` into the session's folder too,
     with no launcher line in its head. It is not this session's, so Signal 1 does not fire on it.
     """
     server_evidence_seeds.log(SID, 4242, "Indexed 675 files\n", mode="lsp", launcher=launcher)
     monkeypatch.setattr(_session_module(), "pid_state", lambda pid: "alive")
-    mod = _load_indexing_ready_module()
 
-    assert mod._signal_lsp_indexed(mod.server_evidence.lsp_log(SID)) is launcher
+    message = _run_the_readiness_hook(monkeypatch, capsys)["systemMessage"]
+
+    assert line in message, message

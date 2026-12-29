@@ -154,10 +154,9 @@ def test_gate_dispatched_methodology_is_closed_to_the_three_methodologies() -> N
 
 def test_verify_result_vocabularies_are_the_outcome_contracts() -> None:
     """Pinned rather than imported: the registry stays a literal so the
-    cross-repo parity parser can read it. ``NOT_RUN`` is the legacy spelling
-    of INCOMPLETE that journaling-writers.md §3 still accepts.
+    cross-repo parity parser can read it.
     """
-    assert _EVENT_VALUE_ENUMS["verify_result"]["status"] == STATUSES | {"NOT_RUN"}
+    assert _EVENT_VALUE_ENUMS["verify_result"]["status"] == STATUSES
     expected_reasons = frozenset().union(*REASONS_BY_STATUS.values())
     assert _EVENT_VALUE_ENUMS["verify_result"]["reason"] == expected_reasons
 
@@ -203,6 +202,8 @@ def _clear_warnings():
         ("turn_end", {"reason": "banana"}, "reason"),
         ("gate_verdict", {"gate": "g2", "verdict": "SOUND", "vote": "2-of-3"}, "verdict"),
         ("verify_result", {"status": "SUCCESS", "isolate": "i"}, "status"),
+        # PROJECT.md's word for "no verification recorded", never a run's status.
+        ("verify_result", {"status": "NOT_RUN", "isolate": "i"}, "status"),
         # A retired reason: the outcome contract no longer lists it, so a new
         # row carrying it is flagged, while archived rows are never re-checked.
         ("verify_result", {"status": "ERROR", "reason": "compile_error", "isolate": "i"}, "reason"),

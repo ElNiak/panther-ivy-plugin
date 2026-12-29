@@ -182,7 +182,8 @@ def main():
             f"Outside the active workspace: '{basename}' is in layer '{file_layer}' "
             f"(workspace group: {file_group or 'unknown'}).\n"
             f"Active workspace: '{active_group}' (set by: {set_by}).\n"
-            f"To allow, invoke the ivy_workspace MCP tool: "
+            f"This warning does not block the edit. To end it, invoke the "
+            f"ivy_workspace MCP tool: "
             f"ivy_workspace(action='set', group='{file_group or file_layer}') "
             f"or ivy_workspace(action='clear')."
         ),
@@ -247,9 +248,9 @@ def _progressive_narrowing(file_path, workspace_root, ivyworkspace_config, hook_
             additional_context=(
                 f"You are editing files across different protocol layers "
                 f"('{previous_layer}' and '{current_layer}'). "
-                f"Cross-protocol editing without workspace isolation may cause "
-                f"include collisions.\n"
-                f"Suggestion: /set-workspace <protocol> to restrict edits."
+                f"Editing several protocols at once can cause include "
+                f"collisions.\n"
+                f"Suggestion: /set-workspace <protocol> to be warned of edits outside it."
             ),
         )
     elif not previous_layer:
@@ -264,7 +265,7 @@ def _progressive_narrowing(file_path, workspace_root, ivyworkspace_config, hook_
                 ),
                 additional_context=(
                     f"No active workspace set. This file is in the '{current_layer}' layer.\n"
-                    f"Consider /set-workspace {group} to enable edit isolation."
+                    f"Consider /set-workspace {group} to be warned of edits outside it."
                 ),
             )
         else:

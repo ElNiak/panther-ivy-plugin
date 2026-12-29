@@ -239,7 +239,7 @@ class TestResolveLogDir:
         monkeypatch.setattr(tempfile, "tempdir", None)
         monkeypatch.setattr(os, "getcwd", _boom)
         path = resolve_log_dir("sess-4", environ={})
-        assert Path(path) == tmp_path / "ivy-observability" / "sessions" / "sess-4"
+        assert Path(path) == tmp_path / f"ivy-observability-{os.getuid()}" / "sessions" / "sess-4"
 
     def test_tempdir_fallback_honours_tmpdir_never_literal_tmp(
         self, tmp_path, monkeypatch
@@ -250,4 +250,4 @@ class TestResolveLogDir:
         monkeypatch.setenv("TMPDIR", str(tmp_path))
         monkeypatch.setattr(tempfile, "tempdir", None)
         path = resolve_log_dir("sess-3", environ={})
-        assert Path(path) == tmp_path / "ivy-observability" / "sessions" / "sess-3"
+        assert Path(path) == tmp_path / f"ivy-observability-{os.getuid()}" / "sessions" / "sess-3"

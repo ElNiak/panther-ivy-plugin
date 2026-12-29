@@ -13,8 +13,8 @@ workflow or not, the meta agent included. The section is ``{"agent": <short name
   marked running.
 - ``agent`` is replaced only by the next dispatch, so it agrees with the dispatch line the
   transcript shows. A new launch of the session keeps it and empties ``running``: no agent of the
-  launch that ended runs in this one (:func:`without_running`, applied by
-  ``session.clear_previous_launch_sections``).
+  launch that ended runs in this one (:func:`without_running`, the section's launch rule in
+  ``catalogue.py``).
 - The mark follows the named specialist; the other entries of ``running`` are counted, so a
   specialist still at work is never hidden behind the one named.
 

@@ -1,6 +1,6 @@
 # Attack-Stage File Examples
 
-Verbatim excerpts from files at `protocol-testing/apt/apt_lifecycle/` — the 6 sequential APT stages plus the cross-cutting `attack_white_noise.ivy` and top-level `attack_life_cycle.ivy` aggregator. These files are intentionally thin: they provide action-stub scaffolding plus threat-model rationale in comments. Real attack logic lives in per-protocol bindings under `apt_lifecycle/{prot}_apt_lifecycle/`.
+Shortened excerpts from files at `protocol-testing/apt/apt_lifecycle/` — the 6 sequential APT stages plus the cross-cutting `attack_white_noise.ivy` and top-level `attack_life_cycle.ivy` aggregator. These files are intentionally thin: they provide action-stub scaffolding plus threat-model rationale in comments. Real attack logic lives in per-protocol bindings under `apt_lifecycle/{prot}_apt_lifecycle/`.
 
 ## Stage 1 — Reconnaissance (`attack_reconnaissance.ivy`)
 
@@ -93,7 +93,7 @@ Each layer follows one core invariant: attack behavior extends, never replaces, 
 
 ## 6-stage attack-lifecycle scaffolding
 
-The APT lifecycle in `~/.claude/projects/<project>/memory/reference_nct_methodology.md` defines **six sequential stages** (Reconnaissance → Infiltration → C2 Communication → Privilege Escalation → Maintain Persistence → Exfiltration). `apt_lifecycle/` holds one file per stage plus two supporting files: `attack_white_noise.ivy` for cross-cutting background traffic (not a stage; runs alongside any stage), and `attack_life_cycle.ivy` as the top-level aggregator. All are deliberately thin — action stubs plus rationale comments — with real behavior in per-protocol bindings under `apt_lifecycle/{prot}_apt_lifecycle/`.
+The APT lifecycle in `skills/methodology/references/comprehensive-methodology-detail.md` defines **six sequential stages** (Reconnaissance → Infiltration → C2 Communication → Privilege Escalation → Maintain Persistence → Exfiltration). `apt_lifecycle/` holds one file per stage plus two supporting files: `attack_white_noise.ivy` for cross-cutting background traffic (not a stage; runs alongside any stage), and `attack_life_cycle.ivy` as the top-level aggregator. All are deliberately thin — action stubs plus rationale comments — with real behavior in per-protocol bindings under `apt_lifecycle/{prot}_apt_lifecycle/`.
 
 | # | Role | File | Canonical content |
 |---|---|---|---|

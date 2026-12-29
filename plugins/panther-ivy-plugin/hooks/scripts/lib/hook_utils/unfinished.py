@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from lib.hook_command import registered_script
 from lib.plugin_option import parse_number, plugin_flag
 
 #: Never read more of the record than this. The newest bytes are the only ones
@@ -136,7 +137,7 @@ def _parse(value: object) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return datetime.fromisoformat(value)
     except ValueError:
         return None
 
@@ -162,16 +163,15 @@ def budgets(manifest: Path) -> dict[tuple[str, str, str], int]:
     for event, groups in (data.get("hooks") or {}).items():
         for group in groups or []:
             for hook in group.get("hooks") or []:
-                command = str(hook.get("command", ""))
-                if "/hooks/scripts/" not in command:
+                registered = registered_script(str(hook.get("command", "")))
+                if registered is None or not registered[0].startswith("hooks/scripts/"):
                     continue
-                tail = command.split("/hooks/scripts/", 1)[1]
-                script, _, argv = tail.partition(" ")
+                script = registered[0].removeprefix("hooks/scripts/")
                 try:
                     budget = int(hook.get("timeout", DEFAULT_BUDGET_S))
                 except (TypeError, ValueError):
                     budget = DEFAULT_BUDGET_S
-                table[(event, script, argv.strip())] = budget
+                table[(event, script, " ".join(registered[1]))] = budget
     return table
 
 
@@ -433,6 +433,7 @@ def reconcile(
         return _NOTHING
     try:
         from lib.side_state import HOOK_OUTCOMES, RECONCILE_ANCHOR, side_state
+        from lib.private_files import private_opener
         from lib.workflow_state.locking import journal_lock
 
         store = side_state(payload)
@@ -453,7 +454,9 @@ def reconcile(
         # it past all of them.
         horizon = max([DEFAULT_BUDGET_S, session_end_budget(), *table.values()])
 
-        with journal_lock(record.with_name(record.name + _LOCK_SUFFIX)):
+        with journal_lock(
+            record.with_name(record.name + _LOCK_SUFFIX), opener=private_opener
+        ):
             rows = _tail(record)
             skipped = over("the record read")
             if skipped:

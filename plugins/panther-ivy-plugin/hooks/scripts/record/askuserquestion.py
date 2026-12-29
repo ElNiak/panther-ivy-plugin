@@ -103,7 +103,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -120,6 +119,7 @@ from lib.hook_utils import (  # noqa: E402
     run_hook_main,
 )
 from lib.hook_utils.session import payload_session_id  # noqa: E402
+from lib.private_files import make_private_folder, private_opener  # noqa: E402
 from lib.side_state import ISSUED_QUESTIONS, rotate_log, side_state  # noqa: E402
 from lib.transcript_tail import dismissed_questions  # noqa: E402
 from lib.workflow_state import (  # noqa: E402
@@ -128,7 +128,8 @@ from lib.workflow_state import (  # noqa: E402
 )
 from lib.workflow_state import record_writer  # noqa: E402
 from lib.workflow_state.framing import FramedEntry, read_framing  # noqa: E402
-from lib.workflow_state.record_schema import RECORD_KINDS, is_record_file_name  # noqa: E402
+from lib.workflow_state.held_claims import ticket_names  # noqa: E402
+from lib.workflow_state.workspace_file import place_subject  # noqa: E402
 
 _LOG_FILENAME = "questions.jsonl"
 
@@ -237,10 +238,10 @@ def _append_jsonl(folder: Path, record: dict[str, Any]) -> tuple[Path, str | Non
     """
     log_path = folder / _LOG_FILENAME
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        make_private_folder(folder)
         rotate_log(log_path, max_bytes=_LOG_MAX_BYTES, backups=_LOG_BACKUPS)
         line = json.dumps(record, sort_keys=True, ensure_ascii=False)
-        with open(log_path, "a", encoding="utf-8") as f:
+        with open(log_path, "a", encoding="utf-8", opener=private_opener) as f:
             f.write(line + "\n")
         return log_path, None
     except OSError as exc:
@@ -396,6 +397,9 @@ class _Call:
         self._ai_stamp: dict[str, Any] | None = None
         #: ``(header, ticket id)`` of each question ticket an unanswered question opened.
         self.opened: list[tuple[str, str]] = []
+        #: ``question N: <gap>`` for each source stamp not computed for a subject naming a file:
+        #: the asker hears these, not only the user, so it can correct the subject.
+        self.gaps: list[str] = []
 
     def ai_stamp(self) -> dict[str, Any]:
         """The question call's AI stamp, computed once for every determination of the call."""
@@ -471,14 +475,17 @@ def record_framed_question(
     answer = answers.get(question_text)
     labels = [o["label"] for o in _options(entry.question)]
     picked, own, recorded = answer_parts(answer, labels) if isinstance(answer, str) else ([], [], "")
+    hold = None
     try:
         with record_writer.record_hold(home, session_id=call.session_id) as hold:
             clause = _write_framed(
                 call, entry, hold, where, answer, picked, own, recorded, annotations
             )
     except record_writer.RecordRefused as exc:
-        return f"{where} not recorded: {exc}"
-    for warning in hold.warnings:
+        clause = f"{where} not recorded: {exc}"
+    except OSError as exc:  # it can come after a first write landed, such as before a gap's ticket
+        clause = f"{where} not recorded, or only in part: {type(exc).__name__}: {exc}"
+    for warning in hold.warnings if hold else ():
         push_warning(f"{where}: {warning}")
     return clause
 
@@ -487,22 +494,30 @@ def _ticket_opened_by(hold: record_writer.Hold, opener: dict[str, str], text: st
     """The id of a ticket in the held home that this opener opened for this question, if any.
 
     Read under the home's record lock, so two runs reconstructing one dismissed call open one
-    ticket between them.
+    ticket between them. When none is found, a ticket file that cannot be read is named in a
+    warning on the hold: it may be the one. A tickets folder that cannot be listed refuses the act.
     """
-    directory = hold.home.state_dir / RECORD_KINDS["ticket"][1]
     try:
-        names = sorted(os.listdir(directory))
-    except FileNotFoundError:
-        return None
+        names = ticket_names(hold.home.protocol_dir)
+    except OSError as exc:
+        raise record_writer.RecordRefused(
+            f"tickets folder of {hold.home.label} not listed ({type(exc).__name__}: {exc}), so "
+            f"whether a ticket already asks this question is not known{record_writer.listing_remedy(exc)}"
+        ) from None
+    unreadable: list[str] = []
     for name in names:
-        if not is_record_file_name(name):
-            continue
         try:
             ticket = record_writer.read_record(hold, "ticket", name[: -len(".yaml")])
         except record_writer.RecordRefused:
+            unreadable.append(name)
             continue
         if ticket.get("opener") == opener and ticket.get("text") == text:
             return str(ticket.get("id"))
+    if unreadable:
+        hold.warnings.append(
+            f"{len(unreadable)} ticket file(s) unreadable, so whether one already asks this "
+            f"question is not known: {', '.join(unreadable)}"
+        )
     return None
 
 
@@ -519,6 +534,9 @@ def _write_framed(
 ) -> str:
     home = hold.home.label
     question_text = entry.question.get("question", "")
+    # The subject's file is stored from the Workspace root, and the asker is told the form.
+    subject, placed = place_subject(entry.subject, record_writer.workspace_root())
+    placing = f"; subject file {placed.note}" if placed is not None and placed.note else ""
     left_open = entry.leave_open is not None and entry.leave_open in picked
     if not isinstance(answer, str) or left_open:
         how = "unanswered" if not isinstance(answer, str) else "left open"
@@ -530,22 +548,24 @@ def _write_framed(
                 return f"{where}: {how}, question ticket {existing} in {home} already open"
         tid = record_writer.open_ticket(
             hold, kind="question", text=question_text, by="question_recorder",
-            opener=call.opener, subject=entry.subject,
+            opener=call.opener, subject=subject,
         )
-        call.opened.append((str(entry.question.get("header") or question_text), tid))
+        call.opened.append((str(entry.question.get("header") or question_text) + placing, tid))
         others = [p for p in picked if p != entry.leave_open] + own
         beside = f" beside {', '.join(repr(p) for p in others)}" if left_open and others else ""
-        return f"{where}: {how}, question ticket {tid} in {home}{beside}"
+        return f"{where}: {how}, question ticket {tid} in {home}{beside}{placing}"
 
     if entry.correct is not None:
         target = entry.correct["determination_id"]
         if answer != entry.correct["option_label"]:
             return f"{where}: {answer!r} leaves {target} as it is"
-        record_writer.correct_subject(
-            hold, target, entry.subject, corrector="user", author="user",
+        gap = record_writer.correct_subject(
+            hold, target, subject, corrector="user", author="user",
             reason=_rationale(annotations, question_text), citations=[call.user_citation(hold)],
+            deadline=call.deadline,
         )
-        return f"{where}: corrected the subject of {target} in {home}"
+        _stamp_gap(call, where, gap, placed is not None)
+        return f"{where}: corrected the subject of {target} in {home}{placing}"
 
     if entry.withdraw is not None and answer == entry.withdraw:
         done = []
@@ -557,9 +577,10 @@ def _write_framed(
             done.append(f"withdrew {target}; question ticket {tid} in {home}")
         return f"{where}: " + "; ".join(done)
 
-    stamp, gap = record_writer.source_stamp(entry.subject, call.deadline)
-    if gap is not None:
-        push_warning(f"{where}: {gap}")
+    stamp, gap = record_writer.source_stamp(subject, call.deadline)
+    _stamp_gap(call, where, gap, placed is not None)
+    citations = _citations(call, entry, hold, where)
+    cited = record_writer.place_file_citations(hold, citations, call.deadline)
     written = record_writer.write_determination(
         hold,
         decider="user",
@@ -567,8 +588,8 @@ def _write_framed(
         alternatives=alternatives(entry, where),
         answer=recorded,
         rationale=_rationale(annotations, question_text),
-        subject=entry.subject,
-        citations=_citations(call, entry, hold, where),
+        subject=subject,
+        citations=citations,
         ai_stamp=call.ai_stamp(),
         source_stamp=stamp,
         summary=entry.summary or f"{entry.question.get('header', '')}: {recorded}",
@@ -585,7 +606,19 @@ def _write_framed(
         clause += f", superseding {', '.join(written.superseded_ids)}"
     if written.gap_ticket_ids:
         clause += f", gap question ticket(s) {', '.join(written.gap_ticket_ids)}"
-    return clause
+    return clause + placing + "".join(f"; {note}" for note in cited)
+
+
+def _stamp_gap(call: _Call, where: str, gap: str | None, names_a_file: bool) -> None:
+    """Report a source stamp not computed: on the user's line, and to the asker when a file was named.
+
+    A subject naming no file has nothing the asker could correct, so its gap stays on the line.
+    """
+    if gap is None:
+        return
+    push_warning(f"{where}: {gap}")
+    if names_a_file:
+        call.gaps.append(f"{where}: {gap}")
 
 
 def _keep_issued() -> None:
@@ -703,6 +736,7 @@ def record_framing(
     record_id: str,
     opened: list[tuple[str, str]] | None = None,
     dismissed: bool = False,
+    gaps: list[str] | None = None,
 ) -> tuple[list[str], bool]:
     """Read a call's framing and record each question it frames.
 
@@ -718,6 +752,8 @@ def record_framing(
             question opened is appended to it.
         dismissed: The call was dismissed and is being reconstructed: a question whose ticket
             this row already opened opens no second one.
+        gaps: When given, ``question N: <gap>`` of each source stamp not computed for a subject
+            naming a file is appended to it, for the asker's context.
 
     Returns:
         The line's clauses, and whether the call carried a framing at all.
@@ -759,6 +795,8 @@ def record_framing(
         clauses.append(record_framed_question(call, entry, answers, annotations))
     if opened is not None:
         opened.extend(call.opened)
+    if gaps is not None:
+        gaps.extend(call.gaps)
     return clauses, read.present or read.problem is not None
 
 
@@ -776,17 +814,18 @@ def _recorded_calls(log_path: Path) -> set[str]:
 
     Only the current file is read, not its rotated generations: the reconstruction reads one turn,
     and the row a turn's dismissal gets is written at that turn's next prompt or at the session's
-    end, long before 5 MiB more rows could rotate it away.
+    end, long before 5 MiB more rows could rotate it away. A damaged line is passed over: it hides
+    no other row.
     """
     try:
-        lines = log_path.read_text(encoding="utf-8").splitlines()
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return set()
     found: set[str] = set()
     for line in lines:
         try:
             row = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(row, dict) and isinstance(row.get("tool_use_id"), str):
             found.add(row["tool_use_id"])
@@ -984,6 +1023,7 @@ def _record_answered() -> None:
 
     # Only now, with the row on disk: a determination cites its row, and a
     # question whose row could not be written makes none.
+    gaps: list[str] = []
     clauses, framed = record_framing(
         data,
         questions=questions,
@@ -991,6 +1031,7 @@ def _record_answered() -> None:
         annotations=annotations or {},
         session_id=session_id,
         record_id=record_id,
+        gaps=gaps,
     )
 
     # The JSONL record is the claim here; the journal pointer is separate and
@@ -1013,6 +1054,12 @@ def _record_answered() -> None:
             + ". A question ticket opened here is settled later by a determination, and is "
             "closed citing it."
         )
+        if gaps:
+            context += (
+                " Not stamped, so a later reader cannot tell whether the subject's file changed: "
+                + "; ".join(gaps)
+                + ". Correct the subject's file (relative to the Workspace root) to stamp it."
+            )
     emit_hook_output("PostToolUse", system_message=line, additional_context=context)
 
 

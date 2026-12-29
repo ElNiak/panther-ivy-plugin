@@ -52,6 +52,8 @@ Every specialist agent (`ivy-refiner-agent`, `ivy-experimenter-agent`, `ivy-buil
   <!-- OPTIONAL: ivy-builder-agent only — required when scaffolding a new layer -->
   <field name="layer_target" required="false"
          example="Scaffold layer 8 (connection) on top of bgp_7_session.ivy"/>
+  <field name="rfc_section" required="false"
+         example="RFC 4271 §6.3 not covered: rfc4271:6.3:attribute_flags_error (MUST, layer error), …; statements linking to no requirement: 6, each quoted below"/>
 
   <!-- OPTIONAL: ivy-reviewer-agent only — coverage / quality / traceability paths -->
   <field name="review_scope" required="false"
@@ -77,7 +79,10 @@ Field semantics:
 | `prior_findings` | all specialists (optional) | Findings from a preceding gate or phase that the agent should prioritize |
 | `verification_target` | `ivy-refiner-agent` (conditionally required) | Ivy file path passed to `ivy_verify`; populate when dispatched for verification |
 | `failure_context` | `ivy-refiner-agent` (optional) | `ivy_verify` / `ivy_compile` error output when dispatched for diagnosis |
+| `iut_target` | `ivy-experimenter-agent` (conditionally required) | The implementation under test the experiment runs against; populate when running an IUT experiment |
+| `experiment_config` | `ivy-experimenter-agent` (conditionally required) | Path to the experiment config YAML the run uses; populate when running an IUT experiment |
 | `layer_target` | `ivy-builder-agent` (conditionally required) | Layer to scaffold or extend; cite the predecessor layer for `NO_LAYER_WITHOUT_SCAFFOLD` |
+| `rfc_section` | `ivy-builder-agent` (optional) | Read from the model information of the RFC section a build names (`ivy_rfc(mode="section")`): the section's requirements not covered (id, level, layer) and its normative statements that link to no requirement; or one line saying why it was not read (`not read: no workspace set`) |
 | `review_scope` | `ivy-reviewer-agent` (conditionally required) | Scoping for coverage / quality / traceability path |
 | `rfc_source` | `ivy-reviewer-agent` (conditionally required) | RFC citation in `[rfcNNNN:X]` form; required for extraction mode |
 | `existing_manifest` | `ivy-reviewer-agent` (optional) | Path to existing YAML requirements manifest; required for audit mode |
@@ -91,7 +96,7 @@ This schema enforces the rule from `feedback_agent_orchestrator_three_layer_spli
 
 ## Failure recovery
 
-The orchestrator (`skills/ivy/SKILL.md`) and the six ops-skills (scaffold, refine, experiment, review, triage, meta-self-mod) dispatch specialist agents (`ivy-refiner-agent`, `ivy-experimenter-agent`, `ivy-builder-agent`, `ivy-reviewer-agent`, `ivy-triage-agent`, `ivy-meta-agent`) and generic `Explore` agents for Multi-Perspective Exploration (MPE). The orchestrator additionally fans out the three gate critics (`g-plan-critic`, `g-fidelity-critic`, `g-knowledge-critic`) at G0 / G0b / G6. This rule codifies the failure-recovery contract so callers do not have to guess what to do on timeout, context exhaustion, malformed output, or tool-not-found.
+The orchestrator (`skills/ivy/SKILL.md`) dispatches specialist agents (`ivy-refiner-agent`, `ivy-experimenter-agent`, `ivy-builder-agent`, `ivy-reviewer-agent`, `ivy-triage-agent`, `ivy-meta-agent`) and generic `Explore` agents for Multi-Perspective Exploration (MPE). A specialist holds no `Agent` tool: it hands work back in `next_dispatch_hint`. The orchestrator additionally fans out the three gate critics (`g-plan-critic`, `g-fidelity-critic`, `g-knowledge-critic`) at G0 / G0b / G6. This rule codifies the failure-recovery contract so callers do not have to guess what to do on timeout, context exhaustion, malformed output, or tool-not-found.
 
 ### The named-dispatch trap (execution-debt row 9)
 
@@ -124,7 +129,7 @@ where dispatch happens and this file's `paths:` glob fires only on a Read.
 
    The start event is PreToolUse, not SubagentStart, because only the tool-level event carries `tool_input.subagent_type`. An `Agent(name=..., subagent_type=...)` dispatch reaches SubagentStart with the *name* in `agent_type` and the specialist type absent from the payload entirely (`lib/hook_utils/agent_identity.py`), so such dispatches were journalled as "not a plugin specialist" until 2026-09-07. `lib/hook_utils/dispatch_registry.py` closes the gap: PreToolUse records `name -> subagent_type` under the session id, and SubagentStop (plus `journaling/contract-inject.py`) recovers the type by name. A missing registry entry degrades to the prior behaviour rather than failing the dispatch — and be precise about what that behaviour is, because it is easy to over-read: `contract-inject.py` emits an **`[ivy-journal] ERROR ... contract NOT injected`** message and injects **no contract and no stub**. It does not fall back to the critic stub. Neither does the *prefixed but unrecognised* agent name, a different branch that got the critic stub as a "fail-safe" until 2026-09-23: it now emits `[ivy-journal] ERROR: unknown panther-ivy-plugin agent <name>; contract NOT injected` and injects nothing either (hook-review ticket 27's R3, landed by ticket 42). So a specialist dispatched by name with no registry entry runs without the journaling contract, and the only sign is that ERROR line. Expect an absence, not a stub.
 
-   Critics (`g-*-critic`) are **not** recorded by this hook. Their fan-out is already journalled as `gate_dispatched` by `posttooluse/gates/run-gate.py`, and `record/return-shape.py` (`PostToolUse:Agent`) tallies their returns and writes the single `gate_verdict` (contract §1, §6.2); until 2026-09-23 this sentence assigned that verdict to the orchestrator. Generic agents (`Explore`, `general-purpose`, `Plan`) are not recorded either.
+   Critics (`g-*-critic`) are **not** recorded by this hook. Their fan-out is already journalled as `gate_dispatched` by `posttooluse/gates/run-gate.py`, and `record/return-shape.py` (`PostToolUse:Agent`, or `SubagentStop` for a critic in the background) tallies their returns and writes the `gate_verdict` (contract §1, §6.2); until 2026-09-23 this sentence assigned that verdict to the orchestrator. Generic agents (`Explore`, `general-purpose`, `Plan`) are not recorded either.
 
    The hook is also registered on SubagentStop, where it writes no row: its line names the specialist that returned, and the identity diagnostics run there. A stop row could be written only while a workflow was still active at the stop, and a specialist's ops-skill usually clears the flag first (the Terminal HARD-GATE in `journaling-contract.md` §5), so its absence said nothing.
 
@@ -139,7 +144,9 @@ where dispatch happens and this file's `paths:` glob fires only on a Read.
 
 4. **Auto-retry once** if the failure is transient (`timeout`, `context_exhaustion`, `partial`, `malformed`). Do NOT auto-retry for `tool_not_found` or `explicit_error` — those need user input. Per-agent Failure Modes sections may narrow the transient set (e.g., `ivy-reviewer-agent` disables auto-retry on `context_exhaustion` — prefer partial output rather than re-dispatch given the Opus-tier budget). The retry itself is not journalled: `agent_dispatch_retry` was documented here as caller-written on this step, but grepping every ops-skill (2026-09-05) found zero producers — no skill actually appends it. Removed rather than kept as an aspirational, unproduced kind (per `feedback_no_backward_compat_shims`'s sibling principle: don't document what nothing writes).
 
-   **Gate critics are never retried one at a time.** A critic in a gate fan-out that errors, does not complete, returns malformed output or returns nothing has already cast its vote: `record/return-shape.py` tallies its reply as `UNREADABLE`, which counts as ABSTAIN, and the gate closes on the third return. A retry of that one critic would be a fourth vote. The recovery for a fan-out is its gate's ABSTAIN routing — re-dispatch all three, within the gate's cycle cap — never this step (hook-review ticket 27's R4, landed by ticket 42, 2026-09-23; `skills/ivy/references/parallel-dispatch.md` § "Failure recovery").
+   **A specialist's missing JSON object is asked for before you see the report.** Where they can, the plugin's hooks ask the agent itself, once, to send its report again with the object (`journaling-contract.md` §6). That is the same agent finishing its report, not this step's retry. So a report that reaches you without an object is one the agent did not repair, or one the hooks let through: it is `malformed`, and this step's one retry applies to it as to any other.
+
+   **Gate critics are never retried one at a time.** A critic in a gate fan-out that errors, does not complete, returns malformed output or returns nothing has already cast its vote: `record/return-shape.py` tallies its reply as `UNREADABLE`, which counts as ABSTAIN, and the gate closes on the third return; a critic in the background that stops with no report gives no vote, and the gate stays owed. A retry of that one critic starts a new round, which drops the votes already in and waits for two more. **A resumption is not a retry**: a critic resumed with `SendMessage` is the same agent finishing the one vote it was dispatched to cast, so once its fan-out has closed, the verdict it hands back fills its own `UNREADABLE` vote and nothing else, and the gate closes again (`PostToolUse:SendMessage`, `journaling-contract.md` §6.2). The recovery for a fan-out is its gate's ABSTAIN routing — re-dispatch all three, within the gate's cycle cap — never this step (hook-review ticket 27's R4, landed by ticket 42, 2026-09-23; `skills/ivy/references/parallel-dispatch.md` § "Failure recovery").
 
 5. **If retry also fails** (or was skipped), present `AskUserQuestion` with three options:
    - **Retry manually** — user re-dispatches after intervention (e.g., trimming scope, fixing the prompt, restarting tools).
@@ -157,7 +164,7 @@ Per-agent Failure Modes sections may override these defaults.
 
 ### Wall-clock vs. turn-count
 
-Claude Code's `Agent` tool does not expose a hard wall-clock timeout. The "timeout" above is a caller patience threshold: use the Background Verification pattern (already documented in `refine-ops/SKILL.md`) to run long dispatches in a background agent with completion notification, or monitor your own wait time before falling through to step 5.
+Claude Code's `Agent` tool does not expose a hard wall-clock timeout. The "timeout" above is a caller patience threshold: run a long dispatch in a background agent with completion notification, or monitor your own wait time before falling through to step 5.
 
 ### Worked recovery — ivy-refiner-agent timeout at refine Phase 6
 

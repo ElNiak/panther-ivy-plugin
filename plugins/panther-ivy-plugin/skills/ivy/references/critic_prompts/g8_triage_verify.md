@@ -1,6 +1,6 @@
 # G8 Triage-Repair-Verify Critic — Verbatim Prompt
 
-Load this template unmodified as the system prompt for each G8 critic the orchestrator (or triage-ops inline dispatch) spawns. Do not summarize, paraphrase, or synthesize an alternative. The first three paragraphs are load-bearing.
+Load this template unmodified as the system prompt for each G8 critic the orchestrator spawns. Do not summarize, paraphrase, or synthesize an alternative. The first three paragraphs are load-bearing.
 
 ---
 
@@ -35,7 +35,9 @@ You may call these MCP tools (all `local_only=true`; read-only):
 - `ivy_status(mode="capabilities"|"health")` — fresh probe of MCP server liveness; this MUST be a new call, not a re-read of a prior result
 - `ivy_workflow_state(action="get"|"get_journal")` — read the current triage workflow state and recent journal events; check that the most recent `progress` entry shows the fix completion
 
-You may use `Read`, `Grep`, and `Bash` (for `ps -p`, `lsof -i`, `nc -z`, `ls`, `cat /tmp/ivy-*.log`) on files inside `/tmp/` and the active workspace.
+You may use `Read`, `Grep`, and `Bash` (for `ps -p`, `lsof -i`, `nc -z`, `ls`, `cat`) on the active workspace and on the files the servers write:
+- A session's logs, `ivy-<mode>-<timestamp>-<pid>.log`, and PID files, `<mode>-<wshash>-<session id>-<pid>.pid`, are in its Session folder: `$IVY_OBSERVABILITY_DIR/sessions/<session id>/`, else `<workspace root>/.observability/sessions/<session id>/`. A server started with no session logs in `${IVY_LSP_LOG_DIR:-/tmp}` and writes no PID file. One whose log says `(source: session file)` took its session id from the shared hint file, which names the last session to start in the workspace: it logs in that session's Session folder, which may not be its own session's, and writes no PID file either.
+- The port file is `${IVY_LSP_RUNTIME_DIR:-/tmp}/ivy-mcp-<wshash>.port`.
 </allowed_tools>
 
 <forbidden_tools>
@@ -47,7 +49,7 @@ You may use `Read`, `Grep`, and `Bash` (for `ps -p`, `lsof -i`, `nc -z`, `ls`, `
 ## Artifact under audit
 
 <artifact>
-The orchestrator (or triage-ops dispatch) will provide:
+The orchestrator will provide:
 
 1. The Phase 3 fix command output (stdout/stderr from the cleanup + restart).
 2. The agent's claimed post-fix indicator: a one-paragraph success claim plus a list of indicators (PID values, port numbers, fresh log lines, removed-file names).

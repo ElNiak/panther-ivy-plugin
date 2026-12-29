@@ -12,9 +12,9 @@ the session id and the AI stamp itself; no stamping hook runs after it.
 :class:`Hold`; every writer here takes that hold and never locks for itself, so a caller can write
 one determination, a question ticket, or several tickets under one lock. A record is written
 through a temporary file and a rename, and the journal row a write owes (a ``decision`` pointer
-row, a ``ticket_opened`` row) is appended inside the same hold, after the record file: the record
-lock is always taken before the journal's, and never while the journal's is held. A row that fails
-is a warning on the hold and does not undo the record, which is the record.
+row, a ``ticket_opened`` or ``ticket_closed`` row) is appended inside the same hold, after the
+record file: the record lock is always taken before the journal's, and never while the journal's is
+held. A row that fails is a warning on the hold and does not undo the record, which is the record.
 
 **What a cited AI output owes.** A determination that cites a preserved AI output carries all
 five certification checks: each check its writer cites, under each check's fixed runners, and
@@ -25,7 +25,14 @@ the same rules as the engine's record action, and :func:`write_determination` ad
 **What is refused.** A writer raises :class:`RecordRefused` before it writes anything that the
 act cannot write whole: an unknown decider, a supersession target that is not a head of this home
 or that the decider may not supersede, a withdrawal or a correction the authority rule does not
-allow. The caller says so on its line.
+allow, a withdrawal in a home whose tickets folder cannot be listed. The caller says so on its line.
+
+**A subject's file is stored in one form.** Every write of a subject (a determination, its gap
+tickets, a ticket, the question a withdrawal opens, a correction) places the subject's ``file``
+through :mod:`lib.workflow_state.workspace_file`: relative to the Workspace root under it, absolute
+outside it, a file given in another form placed from its candidates, and one no candidate names
+written as given. :func:`place_file_citations` does the same for a ``file`` citation's ``path``,
+through the resolver. A correction stamps the new subject again and keeps the stamp it displaced.
 
 **Every pointer is resolved when it is written.** :func:`resolve_citations` reads what each
 citation names through the hooks' resolver (``pointer_resolver.py``): one that does not resolve,
@@ -65,9 +72,16 @@ from lib.workflow_state.context import (
     home_label,
     protocol_dir_for,
 )
+from lib.workflow_state.held_claims import is_closed, ticket_names
 from lib.workflow_state.journal import append_journal_event
 from lib.workflow_state.locking import record_lock
-from lib.workflow_state.pointer_resolver import Unresolvable, journal_payload, resolve, row_in
+from lib.workflow_state.pointer_resolver import (
+    Unresolvable,
+    journal_payload,
+    resolve,
+    row_in,
+    what_to_open,
+)
 from lib.workflow_state.record_schema import (
     CERTIFICATION_RUNNERS,
     CITATION_POINTER_KEYS,
@@ -79,10 +93,10 @@ from lib.workflow_state.record_schema import (
     RECORD_KINDS,
     RECORD_SCHEMA,
     RECORD_VALUE_ENUMS,
-    is_record_file_name,
     new_record_id,
 )
-from lib.workflow_state.schema import dump_yaml_atomic
+from lib.workflow_state.schema import UNREADABLE_YAML, dump_yaml_atomic, leads_nowhere
+from lib.workflow_state.workspace_file import place, place_subject
 
 #: Who opens a ticket, as the ``ticket_opened`` row's closed ``by`` says it.
 TICKET_OPENERS = (
@@ -211,6 +225,11 @@ def resolve_home(named: str | None, session_id: str | None) -> Home | str:
 # ---------------------------------------------------------------------------
 # Shapes
 # ---------------------------------------------------------------------------
+
+
+def workspace_root() -> str | None:
+    """The Workspace root a subject's file and a cited path are stored from, or ``None``."""
+    return _find_protocol_testing_root()[1]
 
 
 def subject_problem(value: Any) -> str | None:
@@ -491,6 +510,49 @@ def resolve_citations(
     return [_resolved(hold, dict(c), position, budget) for position, c in enumerate(citations, start=1)]
 
 
+def place_file_citations(
+    hold: Hold, citations: Sequence[dict[str, Any]], deadline: Deadline | None = None
+) -> list[str]:
+    """Store each ``file`` citation's path from the Workspace root, placing one given otherwise.
+
+    A path is tried through the resolver, as given first, so one that resolves as given is never
+    re-rooted and one at a commit is tried at that commit; then from its last
+    ``protocol-testing/`` segment, then under ``protocol-testing/``. A path no candidate resolves
+    is left as given, for :func:`resolve_citations` to mark. Each pointer is changed in place.
+
+    Args:
+        hold: The hold the citations are written under.
+        citations: The citations, already shaped (:func:`check_citations`).
+        deadline: The writer's time budget; with none, :data:`_RESOLVE_BUDGET_S` from now.
+
+    Returns:
+        ``citation N path placed from '<given>' as '<stored>'`` for each path stored otherwise
+        than given.
+    """
+    budget = deadline if deadline is not None else Deadline(_RESOLVE_BUDGET_S)
+    root = workspace_root()
+    notes: list[str] = []
+    for position, item in enumerate(citations, start=1):
+        pointer = item.get("pointer")
+        if item.get("kind") != "file" or "unresolved" in item or not isinstance(pointer, dict):
+            continue
+        given = pointer.get("path")
+        if not isinstance(given, str) or not given.strip():
+            continue
+
+        def resolves(full: str, pointer: dict[str, Any] = pointer) -> bool:
+            got = resolve(hold.home.label, "file", {**pointer, "path": full}, budget)
+            return not isinstance(got, Unresolvable)
+
+        placed = place(given, root, test=resolves)
+        if placed.candidate is None:
+            continue
+        pointer["path"] = placed.stored
+        if placed.note is not None:
+            notes.append(f"citation {position} path {placed.note}")
+    return notes
+
+
 def _resolved(hold: Hold, citation: dict[str, Any], position: int, budget: Deadline) -> dict[str, Any]:
     if "unresolved" in citation:
         return citation
@@ -659,15 +721,19 @@ def read_record(hold: Hold, kind: str, rid: Any) -> dict[str, Any]:
         The record.
 
     Raises:
-        RecordRefused: No such record in this home, or it cannot be read.
+        RecordRefused: No such record in this home, or it cannot be read. One behind a link
+            that leads nowhere, on the file, on its folder or on the home's state folder, cannot
+            be read; it is not missing.
     """
     path = _record_path(hold, kind, rid)
     try:
         record = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise RecordRefused(f"no {kind} {rid} in this home ({hold.home.label})") from None
-    except (OSError, yaml.YAMLError) as exc:
-        raise RecordRefused(f"{kind} {rid} is unreadable: {exc}") from None
+    except UNREADABLE_YAML as exc:
+        if isinstance(exc, FileNotFoundError) and not any(
+            leads_nowhere(p) for p in (path.parent.parent, path.parent, path)
+        ):
+            raise RecordRefused(f"no {kind} {rid} in this home ({hold.home.label})") from None
+        raise RecordRefused(f"{kind} {rid} is unreadable: {type(exc).__name__}: {exc}") from None
     if not isinstance(record, dict):
         raise RecordRefused(f"{kind} {rid} is unreadable: not a mapping")
     return record
@@ -677,21 +743,56 @@ def _write(hold: Hold, kind: str, record: dict[str, Any]) -> None:
     dump_yaml_atomic(_record_path(hold, kind, record["id"]), record)
 
 
-def _tickets(hold: Hold) -> list[dict[str, Any]]:
-    directory = hold.home.state_dir / RECORD_KINDS["ticket"][1]
+def listing_remedy(exc: OSError) -> str:
+    """How to put right a tickets folder that cannot be listed, to end a refusal with.
+
+    Args:
+        exc: What ``ticket_names`` raised.
+
+    Returns:
+        A full stop and the remedy; empty for an error that has none.
+    """
+    if isinstance(exc, FileNotFoundError):
+        return ". Repair or remove the link."
+    if isinstance(exc, NotADirectoryError):
+        return ". Move or remove the file in its place."
+    closed = what_to_open(exc)
+    return f". {closed}" if closed else ""
+
+
+def _tickets_closed_citing(hold: Hold, did: str) -> list[dict[str, Any]]:
+    """The home's question tickets whose close cites ``did``; one it cannot use warns on the hold."""
+    home = hold.home.label
     try:
-        names = sorted(os.listdir(directory))
-    except FileNotFoundError:
-        return []
-    tickets = []
+        names = ticket_names(hold.home.protocol_dir)
+    except OSError as exc:
+        raise RecordRefused(
+            f"tickets folder of {home} not listed ({type(exc).__name__}: {exc}), so whether a "
+            f"ticket's close cites {did} is not known{listing_remedy(exc)}"
+        ) from None
+    citing: list[dict[str, Any]] = []
+    unreadable: list[str] = []
     for name in names:
-        if not is_record_file_name(name):
-            continue
+        tid = name[: -len(".yaml")]
         try:
-            tickets.append(read_record(hold, "ticket", name[: -len(".yaml")]))
-        except RecordRefused:
+            ticket = read_record(hold, "ticket", tid)
+            if not _closed_citing(ticket, home, did):
+                continue
+        except (RecordRefused, AttributeError, TypeError):  # the last two: citations of a wrong shape
+            unreadable.append(name)
             continue
-    return tickets
+        # A reopen adds to the history and writes under the id, so a history that is there
+        # must be a list, and the id must be the file's.
+        if ticket.get("id") == tid and isinstance(ticket.get("history", []), list):
+            citing.append(ticket)
+        else:
+            unreadable.append(name)
+    if unreadable:
+        hold.warnings.append(
+            f"{len(unreadable)} ticket file(s) unreadable or of a wrong shape, not reopened for {did}: "
+            + ", ".join(unreadable)
+        )
+    return citing
 
 
 def _row(hold: Hold, event_type: str, payload: dict[str, Any]) -> None:
@@ -709,7 +810,7 @@ def _row(hold: Hold, event_type: str, payload: dict[str, Any]) -> None:
         hold.warnings.append(f"{event_type} journal row not written: {exc}")
         return
     if not appended:
-        hold.warnings.append(f"{event_type} journal row not written: the journal refused it")
+        hold.warnings.append(f"{event_type} journal row not written (see warning)")
 
 
 def _has_entry(record: dict[str, Any], kind: str) -> bool:
@@ -755,7 +856,7 @@ def open_ticket(
         text: What the ticket asks or is for.
         by: The opener's closed name (:data:`TICKET_OPENERS`).
         opener: What opened it: a determination, a journal row or a question record.
-        subject: The opener's subject, when it has one.
+        subject: The opener's subject, when it has one; its file is stored placed.
         opened_citations: Citations the open carries.
 
     Returns:
@@ -785,6 +886,7 @@ def open_ticket(
     }
     if opener is not None:
         ticket["opener"] = dict(opener)
+    subject = place_subject(subject, workspace_root())[0]
     if subject is not None:
         ticket["subject"] = dict(subject)
     if opened_citations:
@@ -796,6 +898,59 @@ def open_ticket(
         {"ticket_id": tid, "home": hold.home.label, "kind": kind, "effort_id": None, "by": by},
     )
     return tid
+
+
+def close_question(
+    hold: Hold,
+    tid: str,
+    *,
+    detail: str,
+    citations: Sequence[dict[str, Any]],
+    deadline: Deadline | None = None,
+) -> None:
+    """Close a question ticket as done, citing what settled it, and append its ``ticket_closed`` row.
+
+    The close is written ``by: holder``, as the engine writes every close that is not the user's:
+    a close's writer is one of two closed names. A withdrawal of a determination it cites reopens
+    the ticket (:func:`withdraw`).
+
+    Args:
+        hold: The hold.
+        tid: The ticket.
+        detail: What settled it, in words.
+        citations: What the close cites, the settling determination among them.
+        deadline: The writer's time budget for resolving the citations.
+
+    Raises:
+        RecordRefused: No such ticket, one that is no question, one already closed, or one whose
+            ``close`` holds something else than a close, which is never replaced; nothing is written.
+    """
+    ticket = read_record(hold, "ticket", tid)
+    if ticket.get("kind") != "question":
+        raise RecordRefused(f"ticket {tid} is a {ticket.get('kind')} ticket, not a question")
+    if is_closed(ticket):
+        raise RecordRefused(f"ticket {tid} is already closed")
+    if ticket.get("close") is not None:
+        raise RecordRefused(f"ticket {tid} holds a 'close' that is not a mapping; correct its file")
+    ticket["close"] = {
+        "by": "holder",
+        "at": hold.now,
+        "word": "done",
+        "detail": detail,
+        "citations": resolve_citations(hold, citations, deadline),
+    }
+    _write(hold, "ticket", ticket)
+    _row(
+        hold,
+        "ticket_closed",
+        {
+            "ticket_id": tid,
+            "home": hold.home.label,
+            "word": "done",
+            "by": "holder",
+            "cites": [c["pointer"]["id"] for c in citations if c["kind"] == "determination"],
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -860,7 +1015,8 @@ def write_determination(
         alternatives: ``{text[, argument][, recommended]}`` each.
         answer: The answer.
         rationale: The decider's own reason, or ``not given``.
-        subject: ``{kind, value[, file]}``, or ``None`` when there is none.
+        subject: ``{kind, value[, file]}``, or ``None`` when there is none; its file is stored
+            placed, as the caller's ``source_stamp`` should have read it.
         citations: Citations already shaped (:func:`check_citations`, :func:`citation`), each
             resolved here (:func:`resolve_citations`); where one cites a preserved AI output, a
             prompt citation and the five checks it owes are added.
@@ -889,6 +1045,7 @@ def write_determination(
             f"got {decider!r}"
         )
     heads = _heads(hold, supersedes, decider)
+    subject = place_subject(subject, workspace_root())[0]
     resolved = resolve_citations(hold, citations, deadline)
     authored = resolve_citations(hold, author_citations, deadline) if heads else []
 
@@ -941,12 +1098,11 @@ def write_determination(
 
 
 def _closed_citing(ticket: dict[str, Any], home: str, did: str) -> bool:
-    close = ticket.get("close")
-    if ticket.get("kind") != "question" or not isinstance(close, dict):
+    if ticket.get("kind") != "question" or not is_closed(ticket):
         return False
     return any(
         c.get("kind") == "determination" and c.get("pointer") == {"home": home, "id": did}
-        for c in close.get("citations") or []
+        for c in ticket["close"].get("citations") or []
     )
 
 
@@ -963,7 +1119,9 @@ def withdraw(
     """Withdraw a determination and open its question again.
 
     The question tickets whose done close cited it are reopened, their close kept in their
-    history; when none did, a question ticket opens.
+    history, with what their ``claim`` holds; a null one counts as absent. When none did, a question
+    ticket opens. A ticket that cannot be read, or whose id or history has a wrong shape, is not
+    reopened, and a warning on the hold names it.
 
     Args:
         hold: The hold.
@@ -978,8 +1136,8 @@ def withdraw(
         The question ticket reopened or opened (the first, when several were reopened).
 
     Raises:
-        RecordRefused: The authority rule does not allow it, or the target is already withdrawn
-            or superseded; nothing is written.
+        RecordRefused: The authority rule does not allow it, the target is already withdrawn or
+            superseded, or the home's tickets folder cannot be listed; nothing is written.
     """
     target = read_record(hold, "determination", did)
     theirs = target.get("decider")
@@ -991,6 +1149,7 @@ def withdraw(
         raise RecordRefused(f"{did} is already withdrawn; a withdrawal is final")
     if _has_entry(target, "supersession"):
         raise RecordRefused(f"{did} is superseded; only a determination still standing is withdrawn")
+    reopened = _tickets_closed_citing(hold, did)
     target.setdefault("history", []).append(
         _history(
             hold,
@@ -1003,11 +1162,11 @@ def withdraw(
     _write(hold, "determination", target)
 
     home = hold.home.label
-    reopened = [t for t in _tickets(hold) if _closed_citing(t, home, did)]
     for ticket in reopened:
         displaced = {"close": ticket.pop("close")}
-        if "claim" in ticket:
-            displaced["claim"] = ticket.pop("claim")
+        claim = ticket.pop("claim", None)
+        if claim is not None:
+            displaced["claim"] = claim
         ticket.setdefault("history", []).append(
             _history(
                 hold,
@@ -1057,11 +1216,14 @@ def correct_subject(
     reason: str | None = None,
     citations: Sequence[dict[str, Any]] = (),
     deadline: Deadline | None = None,
-) -> None:
-    """Replace a determination's subject, keeping the old one in its history.
+) -> str | None:
+    """Replace a determination's subject, stamp it again, and keep what it displaced.
 
     Only the subject is corrected, because it is the asker's text, and only by the
-    determination's own decider; a gate's subject is computed and never corrected.
+    determination's own decider; a gate's subject is computed and never corrected. The new
+    subject's file is stored placed, its source stamp is computed again, and the ``correction``
+    history entry keeps the displaced subject and the stamp it displaced beside it, so a reader
+    sees the stamp was taken at the correction's ``at``.
 
     Args:
         hold: The hold.
@@ -1071,7 +1233,10 @@ def correct_subject(
         author: Who the history entry names.
         reason: Why; ``not given`` when absent.
         citations: What the correction cites.
-        deadline: The writer's time budget for resolving the citations.
+        deadline: The writer's time budget for resolving the citations and the stamp's ``git``.
+
+    Returns:
+        The new stamp's gap in words, or ``None`` when it was computed.
 
     Raises:
         RecordRefused: The subject is malformed, or the corrector is not the target's decider.
@@ -1086,18 +1251,24 @@ def correct_subject(
             f"a {corrector} correction may not correct {did}, whose decider is {theirs}: only "
             "the decider corrects a subject, and a gate's is never corrected"
         )
+    budget = deadline if deadline is not None else Deadline(_RESOLVE_BUDGET_S)
+    placed_subject = place_subject(dict(subject), workspace_root())[0]
+    stamp, gap = source_stamp(placed_subject, budget)
     target.setdefault("history", []).append(
         _history(
             hold,
             "correction",
             author=author,
             reason=reason or "not given",
-            author_citations=resolve_citations(hold, citations, deadline),
+            author_citations=resolve_citations(hold, citations, budget),
             displaced=target.get("subject"),
+            displaced_source_stamp=target.get("source_stamp"),
         )
     )
-    target["subject"] = dict(subject)
+    target["subject"] = placed_subject
+    target["source_stamp"] = stamp
     _write(hold, "determination", target)
+    return gap
 
 
 # ---------------------------------------------------------------------------

@@ -2,13 +2,15 @@
 
 import json
 import os
-import shutil
-import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
+from tests._hook_run import run_hook_script
+from tests._stand_in_claude import write_refusing_claude
 
 
 # Root of the panther-ivy-plugin Claude Code plugin
@@ -36,70 +38,25 @@ def hook_scripts_dir() -> Path:
 
 
 @pytest.fixture
-def has_python3() -> bool:
-    """Whether python3 is available on PATH (required by hook scripts)."""
-    return shutil.which("python3") is not None
-
-
-@pytest.fixture
 def run_hook():
-    """Subprocess-invoke a hook script with JSON stdin and return parsed stdout.
+    """Run a hook script on a payload and return what it printed.
 
-    Consolidates the per-file ``_run`` / ``_run_hook`` helpers across
-    ``test_track_skill_invocation.py``, ``test_post_edit_python_format.py``,
-    ``test_check_hook_paths.py``, and ``test_hooks.py``. New tests should
-    prefer this fixture; the per-file helpers stay until a follow-up sweep.
-
-    Args via the returned callable:
-        script: Path to the hook script.
-        payload: JSON-serializable dict piped to stdin (defaults to ``{}``).
-        env: Optional dict merged into the subprocess environment;
-            ``CLAUDE_PLUGIN_ROOT`` is set to ``PLUGIN_ROOT`` if unset.
-        cwd: Optional working directory.
-        timeout: Subprocess timeout in seconds (default 20).
-
-    Returns:
-        Parsed JSON envelope from stdout, or ``{}`` when the hook produced
-        empty output.
+    The value is :func:`tests._hook_run.run_hook_script`, which documents its
+    options. A helper at the top level of a test file imports that function.
     """
-    def _run_hook(
-        script,
-        payload: dict | None = None,
-        *,
-        env: dict | None = None,
-        cwd=None,
-        timeout: int = 20,
-    ) -> dict:
-        full_env = os.environ.copy()
-        full_env.setdefault("CLAUDE_PLUGIN_ROOT", str(PLUGIN_ROOT))
-        if env:
-            full_env.update(env)
-        proc = subprocess.run(
-            [sys.executable, str(script)],
-            input=json.dumps(payload or {}),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            cwd=str(cwd) if cwd else None,
-            env=full_env,
-        )
-        assert proc.returncode == 0, (
-            f"hook exited {proc.returncode}: stderr={proc.stderr!r}"
-        )
-        return json.loads(proc.stdout) if proc.stdout.strip() else {}
-
-    return _run_hook
+    return run_hook_script
 
 
 POSTTOOLUSE_FIXTURES = PLUGIN_ROOT / "tests" / "fixtures" / "posttooluse"
 
-# Byte-for-byte the trailer `ivy_lsp/mcp/tools/__init__.py::_truncate_if_needed`
-# appends. It is pinned against the real function by
-# `tests/test_rendered_result_roundtrip.py`, which drives the server's own
-# truncation rather than reproducing it.
-_TRUNCATION_TRAILER = (
-    "\n\n---\n*Truncated at {at} chars. "
-    "Use more specific parameters to narrow results.*"
+# Byte-for-byte the closing line `ivy_lsp/mcp/tools/__init__.py::_cut_and_close`
+# appends to a cut body when the server has no Session folder to keep the whole
+# result in (no session resolved). It is pinned against `_cut_and_close` by
+# `tests/test_rendered_result_roundtrip.py`, which drives the server's own cut
+# rather than reproducing it.
+_CUT_CLOSING_LINE = (
+    "\n\n---\n*Cut at {at} of {length} characters. The whole result was not "
+    "kept: no session resolved, so this server has no Session folder.*"
 )
 
 
@@ -173,13 +130,19 @@ class PostToolUseSeeds:
         return reply_text(self.result(name, **changes), body)
 
     def truncate(self, text: str, at: int) -> str:
-        """Cut a reply's body at ``at`` chars and append the server's own trailer.
+        """Cut a reply's body at ``at`` chars and append the server's own closing line.
 
-        The server cuts the body only (``_truncate_if_needed`` runs before the
-        reply header is put on), so the header stays whole.
+        The server cuts the body only (``_cut_and_close`` runs before the
+        reply header is put on), so the header stays whole. The closing line
+        is the one a server with no Session folder writes.
         """
         header, body = text.split("\n\n", 1)
-        return header + "\n\n" + body[:at] + _TRUNCATION_TRAILER.format(at=at)
+        return (
+            header
+            + "\n\n"
+            + body[:at]
+            + _CUT_CLOSING_LINE.format(at=at, length=len(body))
+        )
 
     def timeout_render(self, message: str, tool: str) -> str:
         """Return the reply ``_error_result`` sends for a call that timed out.
@@ -227,6 +190,35 @@ class PostToolUseSeeds:
 def posttooluse_seeds() -> PostToolUseSeeds:
     """Seed builder for PostToolUse hook tests; see :class:`PostToolUseSeeds`."""
     return PostToolUseSeeds()
+
+
+@pytest.fixture(scope="session")
+def _refusing_claude(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The file where the refusing ``claude`` beside it notes each start."""
+    return write_refusing_claude(tmp_path_factory.mktemp("refusing-claude"))
+
+
+@pytest.fixture(autouse=True)
+def _no_test_starts_the_real_claude(
+    _refusing_claude: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Fail a test that starts a ``claude`` other than a stand-in of its own.
+
+    The refusing program is first on this process's ``PATH``, so a child that inherits it
+    meets that one before the real one, which could open a paid session. A child that
+    outlives its test is not seen.
+    """
+    started = _refusing_claude
+    monkeypatch.setenv("PATH", f"{started.parent}{os.pathsep}{os.environ.get('PATH', '')}")
+    yield
+    if started.exists():
+        starts = started.read_text(encoding="utf-8")
+        started.unlink()
+        pytest.fail(
+            "this test started `claude` from the search path of whoever runs the tests; give it a "
+            f"stand-in with tests/_stand_in_claude.py:\n{starts}",
+            pytrace=False,
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -333,8 +325,8 @@ def _reset_write_results():
     (Statusline Repair ticket 39), and a hook is one short process while a test worker is not.
     Forget them around every test -- otherwise a library test's unread result would be reported
     as a ``WARN:`` on the line of a later in-process hook test in the same worker. Keyed on the
-    registry's own module, not the package: ``test_notify_workspace_change.py`` pops the package
-    key and leaves ``shared`` loaded, and a package keyed reset then cleared nothing.
+    registry's own module, not the package: a test that removed the package alone left ``shared``
+    loaded, and a package keyed reset then cleared nothing.
     """
     import sys as _sys
 

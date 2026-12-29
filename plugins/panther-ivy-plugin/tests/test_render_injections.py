@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._hook_run import plugin_python
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -130,7 +132,7 @@ class TestTheAgents:
         ledger = tmp_path / "injections.jsonl"
         ledger.write_text("".join(json.dumps(r) + "\n" for r in _agent_rows()))
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT), "--file", str(ledger), "--agent", "agp1"],
+            [plugin_python(), str(SCRIPT), "--file", str(ledger), "--agent", "agp1"],
             capture_output=True, text=True, timeout=30, env=os.environ.copy(),
         )
         assert proc.returncode == 0, proc.stderr

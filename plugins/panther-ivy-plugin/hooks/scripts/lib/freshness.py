@@ -39,10 +39,13 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+
+from lib.workspace_root import load_ivyworkspace
 
 _INDEX_DIR_NAME = ".ivy-index"
 _MANIFEST_NAME = "manifest.json"
+_MARKER_NAME = ".ivyworkspace"
 _FINGERPRINTS_NAME = "result_fingerprints.jsonl"
 
 #: NUL joins the parts of a fingerprint key. Mirrors ``_KEY_SEP`` in the
@@ -71,7 +74,7 @@ FingerprintKey = Tuple[str, Optional[str], Optional[str], int]
 
 #: Below this fraction of changed files a verdict is ``stale_minor``. Copied
 #: from the engine's own threshold (``ivy_lsp/core/workspace/context.py``) so
-#: that a hook and ``ivy_index(status=True)`` can never grade the same tree
+#: that a hook and ``ivy_index(action="status")`` can never grade the same tree
 #: differently -- one word set, one rule, two readers.
 STALE_MINOR_RATIO = 0.10
 
@@ -81,7 +84,29 @@ STALE_MINOR_RATIO = 0.10
 #: engine never loads a manifest recording any other format and rebuilds it
 #: whole, so :func:`index_freshness` reads one ``stale_major``, as the engine's
 #: ``check_status`` does.
-INDEX_FORMAT_VERSION = 18
+INDEX_FORMAT_VERSION = 37
+
+#: The names of the folders in ``protocol-testing/`` that hold no protocol, beside
+#: the hidden ones. Copied from the engine's ``DEFAULT_EXCLUDE_DIRS``
+#: (``ivy_lsp/infra/utils/folder_exclusion.py``); ``tests/test_freshness.py`` pins
+#: the copy.
+NO_PROTOCOLS_NAMES = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        "build",
+        "dist",
+        "submodules",
+        ".tox",
+        ".mypy_cache",
+        ".pytest_cache",
+    }
+)
 
 #: Tolerance on an mtime comparison before the hash is consulted, matching the
 #: engine's. Filesystems and archive tools perturb mtimes by sub-second amounts
@@ -274,6 +299,292 @@ def _other_format_detail(stored_format: Any) -> str:
     return f"{stored}; the engine loads only format {INDEX_FORMAT_VERSION}"
 
 
+def _excluded_prefixes(manifest: dict, protocol_dir: Path) -> Tuple[str, ...]:
+    """The folders of the protocol that the build was told to leave out.
+
+    Args:
+        manifest: A stored index's manifest. Its ``exclude_paths`` name each
+            excluded folder from the workspace root, the parent of
+            ``protocol-testing/``.
+        protocol_dir: ``protocol-testing/<protocol>/``.
+
+    Returns:
+        Each such folder below *protocol_dir*, relative to it and with a
+        closing ``/``. Empty when the manifest lists none.
+    """
+    recorded = manifest.get("exclude_paths")
+    if not isinstance(recorded, list):
+        return ()
+    protocol = f"{protocol_dir.parent.name}/{protocol_dir.name}/"
+    return tuple(
+        folder.rstrip("/")[len(protocol):] + "/"
+        for folder in recorded
+        if isinstance(folder, str) and folder.rstrip("/").startswith(protocol)
+    )
+
+
+def _path_in_workspace(path: str, workspace_root: str) -> str:
+    """Write *path* relative to the workspace root, as the engine compares it.
+
+    Mirrors the engine's ``path_in_workspace``
+    (``ivy_lsp/infra/utils/folder_exclusion.py``): only an absolute path outside the
+    root stays absolute, and no link below the root is followed.
+    """
+    written = path = os.path.normpath(path)
+    if path.split(os.sep, 1)[0] == os.pardir:
+        path = os.path.abspath(os.path.join(workspace_root, path))
+    if not os.path.isabs(path):
+        return written
+    root = os.path.realpath(workspace_root)
+    for folder in (*reversed(Path(path).parents), path):
+        if os.path.realpath(folder) == root:
+            return os.path.relpath(path, folder)
+    return written
+
+
+def _holds_the_workspace(place: str, workspace_root: str) -> bool:
+    """Whether *place* is the workspace root or a folder above it."""
+    if not os.path.isabs(place) and place.split(os.sep, 1)[0] not in (os.curdir, os.pardir):
+        return False
+    folder = os.path.realpath(os.path.join(workspace_root, place))
+    root = os.path.realpath(workspace_root)
+    return root == folder or root.startswith(folder + os.sep)
+
+
+def _excluded_in_one_form(paths: Iterable[str], workspace_root: str) -> List[str]:
+    """Write excluded paths in the one form that a comparison needs.
+
+    Mirrors the engine's ``paths_in_one_form`` without its warning: an empty name,
+    and a path that holds the workspace itself, exclude nothing.
+    """
+    places = [
+        _path_in_workspace(path, workspace_root) for path in paths if path.rstrip(os.sep)
+    ]
+    return [place for place in places if not _holds_the_workspace(place, workspace_root)]
+
+
+def _root_of_a_marker(folder: str, data: dict) -> str:
+    """The workspace root that the marker in *folder* gives."""
+    offset = data.get("workspace_root_offset")
+    own_root = os.path.abspath(folder)
+    return own_root if offset is None else os.path.normpath(os.path.join(own_root, offset))
+
+
+def _is_a_name(value: Any) -> bool:
+    """Whether *value* is text that a path and a reply can hold, as the engine asks it."""
+    if not isinstance(value, str) or "\0" in value:
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:  # half of a character, which JSON can write
+        return False
+    return True
+
+
+def _exclusions_of_a_marker(folder: str, workspace_root: str) -> Optional[List[str]]:
+    """The folders that the marker in *folder* excludes, or None when it is faulty.
+
+    It is, as in the engine, also when its offset leads to no folder.
+    """
+    try:
+        data = load_ivyworkspace(folder)
+        if not isinstance(data, dict) or data.get("version", 1) < 3:
+            return None
+        written = data.get("exclude_paths", [])
+        if not isinstance(written, list) or not all(map(_is_a_name, written)):
+            return None
+        own_root = _root_of_a_marker(folder, data)
+        if not os.path.isdir(own_root):
+            return None
+        places = _excluded_in_one_form(written, own_root)
+        if os.path.realpath(own_root) != os.path.realpath(workspace_root):
+            places = _excluded_in_one_form(
+                [os.path.join(own_root, place) for place in places], workspace_root
+            )
+        return places
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def _has_a_marker(folder: str) -> bool:
+    """Whether *folder* holds a marker, one that may not be looked at included."""
+    try:
+        os.lstat(os.path.join(folder, _MARKER_NAME))  # also a link that leads nowhere
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass  # it is there for all that can be said, and it is faulty
+    return True
+
+
+def _folders_with_a_marker(workspace_root: str) -> List[str]:
+    """The folders whose markers say what the workspace excludes.
+
+    The root, a folder above it whose marker gives this root by its offset, and each
+    protocol's folder, by name.
+    """
+    root = os.path.realpath(workspace_root)
+    folders = [workspace_root]
+    for above in map(str, Path(root).parents):
+        try:
+            data = load_ivyworkspace(above)
+            if data and os.path.realpath(_root_of_a_marker(above, data)) == root:
+                folders.append(above)
+        except (AttributeError, TypeError, ValueError, RecursionError):
+            continue  # it names no root, so not this one
+    protocol_testing = os.path.join(workspace_root, "protocol-testing")
+    try:
+        names = sorted(os.listdir(protocol_testing))
+    except OSError:
+        names = []
+    folders += [
+        os.path.join(protocol_testing, name)
+        for name in names
+        if not name.startswith(".") and name not in NO_PROTOCOLS_NAMES
+    ]
+    return [folder for folder in folders if _has_a_marker(folder)]
+
+
+def workspace_exclude_paths(workspace_root: str) -> Tuple[str, ...]:
+    """Every folder that a marker of the workspace excludes.
+
+    Mirrors the engine's function of the same name
+    (``ivy_lsp/core/workspace/detection.py``), which every reader of the engine asks: a
+    folder that the root's ``.ivyworkspace``, which can stand above it, or any
+    protocol's excludes is left out for all of them. The engine warns of a faulty
+    marker; here it adds nothing.
+
+    Args:
+        workspace_root: The folder that holds ``protocol-testing/``.
+
+    Returns:
+        The folders relative to *workspace_root*, each once: the root's marker's first,
+        then the protocols' by name.
+    """
+    return tuple(
+        dict.fromkeys(
+            place
+            for folder in _folders_with_a_marker(workspace_root)
+            for place in _exclusions_of_a_marker(folder, workspace_root) or ()
+        )
+    )
+
+
+def _written_place(path: str, folder: str) -> str:
+    """The absolute place of *path* from *folder*, with no link in *path* followed."""
+    return os.path.normpath(os.path.join(os.path.realpath(folder), path))
+
+
+def _written_and_real(path: str, folder: str) -> Set[str]:
+    """The absolute place of *path* from *folder*, and where its links lead."""
+    written = _written_place(path, folder)
+    try:
+        return {written, os.path.realpath(written)}
+    except ValueError:  # a name that no disk can hold
+        return {written}
+
+
+def _folders_of_foreign_files(manifest: dict, protocol_dir: str) -> Set[str]:
+    """The folder of each file outside the protocol that its index includes."""
+    foreign = manifest.get("foreign_files")
+    folders: Set[str] = set()
+    # A build writes these relative to the place that a linked protocol leads to.
+    for relative in set(map(os.path.dirname, foreign if isinstance(foreign, dict) else ())):
+        folders |= _written_and_real(relative, os.path.realpath(protocol_dir))
+    return folders
+
+
+def _lies_in(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder + os.sep)
+
+
+def _one_holds_the_other(first: str, second: str) -> bool:
+    return _lies_in(first, second) or _lies_in(second, first)
+
+
+def _not_covered(places: Set[str], others: Set[str]) -> List[str]:
+    """The places that lie in none of *others* and below no other of their own."""
+    return [
+        place
+        for place in sorted(places)
+        if not any(_lies_in(place, other) for other in others | (places - {place}))
+    ]
+
+
+def excluded_folders_changed(
+    manifest: dict, protocol_dir: str, workspace_root: str
+) -> Optional[str]:
+    """Say which excluded folders differ from those a stored index was built with.
+
+    Mirrors the engine's function of the same name
+    (``ivy_lsp/core/workspace/context.py``), with the same text. The lists are compared
+    by what they exclude: a folder below one that the other list names changes nothing,
+    and one below another folder of its own list adds nothing. A folder counts when it
+    can hold a file or a requirement list of this index: when it lies in or above the
+    protocol's own folder, or in or above the folder of a file of ``foreign_files``.
+    Where a link leads counts for those files only: the protocol's own are left out by
+    their place below its folder.
+
+    Args:
+        manifest: A stored index's manifest.
+        protocol_dir: The protocol directory that holds the index.
+        workspace_root: The workspace root its ``exclude_paths`` are relative to.
+
+    Returns:
+        A clause that names the folders, or None when none of them changes what the
+        index can hold, and when the manifest records no list. When a folder is no
+        longer excluded it names the faulty markers too, one of which may be why.
+    """
+    recorded = manifest.get("exclude_paths")
+    if not isinstance(recorded, list):
+        return None
+    texts = [path for path in recorded if isinstance(path, str)]
+    try:
+        then = set(_excluded_in_one_form(texts, workspace_root))
+    except ValueError:  # a name that no disk can hold
+        then = set(texts)
+    now = set(workspace_exclude_paths(workspace_root))
+    added, dropped = _not_covered(now, then), _not_covered(then, now)
+    if not added and not dropped:
+        return None
+    own = _written_place(
+        _path_in_workspace(os.path.abspath(protocol_dir), workspace_root), workspace_root
+    )
+    foreign = _folders_of_foreign_files(manifest, protocol_dir)
+
+    def _that_count(changed: List[str]) -> str:
+        return ", ".join(
+            place
+            for place in changed
+            if _one_holds_the_other(_written_place(place, workspace_root), own)
+            or any(
+                _one_holds_the_other(path, folder)
+                for path in _written_and_real(place, workspace_root)
+                for folder in foreign
+            )
+        )
+
+    changes = []
+    since = _that_count(added)
+    if since:
+        changes.append(f"excluded since: {since}")
+    no_longer = _that_count(dropped)
+    if no_longer:
+        changes.append(f"no longer excluded: {no_longer}")
+        faulty = [
+            os.path.relpath(os.path.join(folder, _MARKER_NAME), workspace_root)
+            for folder in _folders_with_a_marker(workspace_root)
+            if _exclusions_of_a_marker(folder, workspace_root) is None
+        ]
+        if faulty:
+            changes.append(f"faulty and excluding nothing: {', '.join(faulty)}")
+    if not changes:
+        return None
+    told = f"it was built with other excluded folders ({'; '.join(changes)})"
+    # A recorded name can hold half of a character, which no reply can carry.
+    return told.encode(errors="backslashreplace").decode()
+
+
 def index_freshness(protocol_dir: Path) -> Freshness:
     """Does ``<protocol_dir>/.ivy-index/`` still describe the files on disk?
 
@@ -281,13 +592,22 @@ def index_freshness(protocol_dir: Path) -> Freshness:
     comparison over every file it vouches for (:func:`_vouched_files`), then
     counts ``.ivy`` files present in the protocol directory that the manifest
     never saw -- a new file is a change to what the index covers, and the
-    engine's `check_status` misses it because it iterates the manifest.
+    engine's `check_status` misses it because it iterates the manifest. A file
+    in a folder that the manifest says was excluded from the build is none.
 
     **An index stored in another format is ``stale_major`` whatever its files
     say.** The engine loads only a manifest whose ``version`` is
     `INDEX_FORMAT_VERSION` and rebuilds any other whole, so, as its
     `check_status` does, every file the manifest vouches for counts as changed
-    and in the total, nothing is walked, and the detail names both formats.
+    and in the total, nothing is walked, and the detail names both formats. An
+    index built for a protocol of another name, one that was copied or renamed
+    with its folder, is refused and graded in the same way.
+
+    **An index is ``stale_major`` too when a folder that can hold a file of it is
+    excluded since the build, or no longer is**, with the files that did change as its
+    count and a detail that names the folders (:func:`excluded_folders_changed`): it
+    holds files or requirements that no reader counts any more, or lacks some that
+    they do. That is the one ``stale_major`` with a count of 0.
 
     The walk for those files is :func:`walk_ivy_files` under
     `INDEX_WALK_BUDGET_S`, so a dot-directory or ``__pycache__`` file is not
@@ -309,7 +629,8 @@ def index_freshness(protocol_dir: Path) -> Freshness:
         tree nobody indexed -- and, with a detail saying so, when the walk was
         cut short before it proved ``stale_major``. ``stale_major`` with every
         vouched file changed when the manifest records a format other than the
-        engine's.
+        engine's, or another protocol's name; ``stale_major`` with its true count
+        when other folders that can hold its files are excluded now.
     """
     manifest_path = protocol_dir / _INDEX_DIR_NAME / _MANIFEST_NAME
     try:
@@ -332,6 +653,17 @@ def index_freshness(protocol_dir: Path) -> Freshness:
             len(vouched),
             detail=_other_format_detail(stored_format),
         )
+    built_for = manifest.get("protocol")
+    if built_for is not None and built_for != protocol_dir.name:
+        return Freshness(
+            STALE_MAJOR,
+            len(vouched),
+            len(vouched),
+            detail=(
+                f"built for the protocol {json.dumps(built_for)}; the engine does "
+                f"not load it for {json.dumps(protocol_dir.name)}"
+            ),
+        )
 
     changed = 0
     for rel_path, record in vouched.items():
@@ -350,11 +682,21 @@ def index_freshness(protocol_dir: Path) -> Freshness:
             changed += 1
 
     paths, cut_short = walk_ivy_files(protocol_dir, INDEX_WALK_BUDGET_S)
-    on_disk = {str(path.relative_to(protocol_dir)) for path in paths}
+    excluded = _excluded_prefixes(manifest, protocol_dir)
+    on_disk = {
+        rel
+        for rel in (path.relative_to(protocol_dir).as_posix() for path in paths)
+        if not rel.startswith(excluded)
+    }
     unindexed = len(on_disk - set(files))
 
     total = len(vouched)
-    verdict = grade(changed + unindexed, total)
+    other_folders = excluded_folders_changed(
+        manifest,
+        str(protocol_dir),
+        os.path.dirname(os.path.dirname(os.path.abspath(protocol_dir))),
+    )
+    verdict = STALE_MAJOR if other_folders else grade(changed + unindexed, total)
     if cut_short and verdict != STALE_MAJOR:
         return Freshness(
             ABSENT,
@@ -364,8 +706,10 @@ def index_freshness(protocol_dir: Path) -> Freshness:
             ),
         )
     mark = "+" if cut_short else ""
-    detail = f"{unindexed}{mark} not indexed" if unindexed or cut_short else ""
-    return Freshness(verdict, changed + unindexed, total, detail=detail)
+    details = [other_folders] if other_folders else []
+    if unindexed or cut_short:
+        details.append(f"{unindexed}{mark} not indexed")
+    return Freshness(verdict, changed + unindexed, total, detail="; ".join(details))
 
 
 #: Wall-clock ceiling on :func:`index_freshness`'s walk. Larger than the

@@ -29,6 +29,9 @@ from pathlib import Path
 
 import pytest
 
+from tests._hook_run import plugin_python
+from tests._statusline_files import door, group_file, session_file
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -78,8 +81,8 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "panther_ivy"
     (root / "protocol-testing").mkdir(parents=True)
     monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(root))
-    outcome = sc.update_session_section(
-        str(root), SID, "lsp", {"status": "not started", "last_checked_at": OLD_STAMP}
+    outcome = door(root, SID).write(
+        {"lsp": {"status": "not started", "last_checked_at": OLD_STAMP}}
     )
     assert outcome.written, outcome
     return root
@@ -87,7 +90,7 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _lsp_quiet(ws: Path) -> str:
     """What the line says of ``lsp`` when no LSP log of this session's was seeded."""
-    return f"lsp unchanged (not started); nothing written to {sc.session_path_for(str(ws), SID)}"
+    return f"lsp unchanged (not started); nothing written to {session_file(ws, SID)}"
 
 
 @pytest.fixture(autouse=True)
@@ -98,7 +101,7 @@ def _owner_alive(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, capsys, payload: dict, *, heal=None) -> dict:
+def _run_in_process(monkeypatch: pytest.MonkeyPatch, capsys, payload: dict, *, heal=None) -> dict:
     """Run the real hook in-process and return its envelope.
 
     ``heal`` stands in for the heal rule, for an outcome no seeded state reaches (a failed write).
@@ -123,13 +126,11 @@ def _payload(event: str, sid: str | None = SID) -> dict:
 
 
 def _session_file(ws: Path) -> Path:
-    return sc.session_path_for(str(ws), SID)
+    return session_file(ws, SID)
 
 
 def _seed_model(ws: Path, section: dict) -> None:
-    outcome = sc.update_session_section(
-        str(ws), SID, "model", {**section, "last_checked_at": OLD_STAMP}
-    )
+    outcome = door(ws, SID).write({"model": {**section, "last_checked_at": OLD_STAMP}})
     assert outcome.written, outcome
 
 
@@ -169,9 +170,7 @@ def ps(monkeypatch: pytest.MonkeyPatch) -> _Ps:
 
 
 def _seed_mcp(ws: Path, section: dict, stamp: str = MCP_STAMP) -> None:
-    outcome = sc.update_session_section(
-        str(ws), SID, "mcp", {**section, "last_checked_at": stamp}
-    )
+    outcome = door(ws, SID).write({"mcp": {**section, "last_checked_at": stamp}})
     assert outcome.written, outcome
 
 
@@ -202,7 +201,7 @@ def test_a_landed_model_is_recorded_with_no_ivy_tools_call(
     _seed_model(ws, {"status": "building"})
     server_evidence_seeds.log(SID, os.getpid(), _READY_MCP)
 
-    out = _run(monkeypatch, capsys, _payload(event))
+    out = _run_in_process(monkeypatch, capsys, _payload(event))
 
     assert _model(ws) == {"status": "ready"}
     message = out["systemMessage"]
@@ -219,7 +218,7 @@ def test_the_line_never_reaches_the_model(ws, server_evidence_seeds, monkeypatch
     _seed_model(ws, {"status": "building"})
     server_evidence_seeds.log(SID, os.getpid(), _READY_MCP)
 
-    out = _run(monkeypatch, capsys, _payload(event))
+    out = _run_in_process(monkeypatch, capsys, _payload(event))
 
     assert "model: ready" in out["systemMessage"], out
     assert "additionalContext" not in json.dumps(out), out
@@ -232,7 +231,7 @@ def test_the_line_never_reaches_the_model(ws, server_evidence_seeds, monkeypatch
 def test_a_first_reading_says_there_was_none(ws, server_evidence_seeds, monkeypatch, capsys):
     server_evidence_seeds.log(SID, os.getpid(), _BUILDING_MCP)
 
-    out = _run(monkeypatch, capsys, _payload("UserPromptSubmit"))
+    out = _run_in_process(monkeypatch, capsys, _payload("UserPromptSubmit"))
 
     assert _model(ws) == {"status": "building"}
     assert "[ivy-statusline] model: building (was: <none>) recorded to " in out["systemMessage"]
@@ -246,7 +245,7 @@ def test_an_unchanged_value_writes_nothing_and_says_so(
     before = _session_file(ws).read_bytes()
     server_evidence_seeds.log(SID, os.getpid(), _READY_MCP)
 
-    out = _run(monkeypatch, capsys, _payload(event))
+    out = _run_in_process(monkeypatch, capsys, _payload(event))
 
     assert _session_file(ws).read_bytes() == before
     assert out["systemMessage"].startswith("[ivy-noop] model unchanged (ready); nothing written"), out
@@ -278,7 +277,7 @@ def test_late_coming_or_going_is_a_change(
     _seed_model(ws, seeded)
     server_evidence_seeds.log(SID, os.getpid(), log)
 
-    out = _run(monkeypatch, capsys, _payload("Stop"))
+    out = _run_in_process(monkeypatch, capsys, _payload("Stop"))
 
     assert _model(ws) == expected
     assert out["systemMessage"].startswith(line), out
@@ -288,7 +287,7 @@ def test_no_mcp_log_records_no_model(ws, server_evidence_seeds, monkeypatch, cap
     """52's rule: an unread MCP log records no ``model``, so ``model:?`` keeps meaning no evidence."""
     _seed_model(ws, {"status": "building"})
 
-    out = _run(monkeypatch, capsys, _payload("UserPromptSubmit"))
+    out = _run_in_process(monkeypatch, capsys, _payload("UserPromptSubmit"))
 
     assert _model(ws) == {"status": "building"}
     assert out["systemMessage"].startswith(
@@ -308,7 +307,7 @@ def test_a_payload_naming_no_session_reads_and_writes_nothing(
     server_evidence_seeds.log(SID, os.getpid(), _READY_MCP)
     before = _session_file(ws).read_bytes()
 
-    out = _run(monkeypatch, capsys, _payload("UserPromptSubmit", sid))
+    out = _run_in_process(monkeypatch, capsys, _payload("UserPromptSubmit", sid))
 
     assert _session_file(ws).read_bytes() == before
     assert out["systemMessage"] == (
@@ -323,7 +322,7 @@ def test_no_workspace_root_writes_nothing(tmp_path, server_evidence_seeds, monke
     monkeypatch.chdir(bare)
     server_evidence_seeds.log(SID, os.getpid(), _READY_MCP)
 
-    out = _run(monkeypatch, capsys, _payload("Stop"))
+    out = _run_in_process(monkeypatch, capsys, _payload("Stop"))
 
     assert out["systemMessage"] == (
         "[ivy-noop] no panther_ivy workspace detected; model+lsp+claim+mcp not refreshed"
@@ -341,7 +340,7 @@ def test_a_payload_naming_no_session_heals_nothing(
     _seed_server(server_evidence_seeds, ps)
     before = _session_file(ws).read_bytes()
 
-    out = _run(monkeypatch, capsys, _payload("Stop", sid))
+    out = _run_in_process(monkeypatch, capsys, _payload("Stop", sid))
 
     assert _session_file(ws).read_bytes() == before
     assert ps.asked == []
@@ -363,12 +362,12 @@ def test_the_workflow_mirror_does_not_run_at_a_turn_boundary(
         "workflow: build\nphase: init\nstarted: '2026-05-02T12:00:00+00:00'\n"
     )
     stale = {"name": "refine", "phase": "diagnose", "started": "2026-05-01T00:00:00+00:00"}
-    assert sc.update_section(str(ws), "workflow", stale, active_group="default").written
+    assert door(ws, group="default").write({"workflow": stale}).written
     server_evidence_seeds.log(SID, os.getpid(), _READY_MCP)
 
-    _run(monkeypatch, capsys, _payload(event))
+    _run_in_process(monkeypatch, capsys, _payload(event))
 
-    cache = json.loads(sc.cache_path_for(str(ws), "default").read_text())
+    cache = json.loads(group_file(ws).read_text())
     assert cache["workflow"] == stale
 
 
@@ -382,7 +381,7 @@ def test_a_recorded_down_becomes_up_with_no_ivy_tools_call(
     _seed_mcp(ws, _DOWN)
     pid_file = _seed_server(server_evidence_seeds, ps)
 
-    out = _run(monkeypatch, capsys, _payload(event))
+    out = _run_in_process(monkeypatch, capsys, _payload(event))
 
     healed = _mcp(ws)
     assert healed is not None and healed["status"] == "up", healed
@@ -399,7 +398,7 @@ def test_a_recorded_unknown_heals_the_same_way(ws, server_evidence_seeds, ps, mo
     _seed_mcp(ws, {"status": "unknown"})
     _seed_server(server_evidence_seeds, ps)
 
-    out = _run(monkeypatch, capsys, _payload("Stop"))
+    out = _run_in_process(monkeypatch, capsys, _payload("Stop"))
 
     healed = _mcp(ws)
     assert healed is not None and healed["status"] == "up", healed
@@ -414,7 +413,7 @@ def test_the_heal_line_never_reaches_the_model(
     _seed_mcp(ws, _DOWN)
     _seed_server(server_evidence_seeds, ps)
 
-    out = _run(monkeypatch, capsys, _payload(event))
+    out = _run_in_process(monkeypatch, capsys, _payload(event))
 
     assert "mcp: up (was: down)" in out["systemMessage"], out
     assert "additionalContext" not in json.dumps(out), out
@@ -440,7 +439,7 @@ def test_a_record_that_needs_no_heal_writes_nothing_asks_ps_nothing_and_says_so(
     _seed_server(server_evidence_seeds, ps)
     before = _session_file(ws).read_bytes()
 
-    out = _run(monkeypatch, capsys, _payload(event))
+    out = _run_in_process(monkeypatch, capsys, _payload(event))
 
     assert _session_file(ws).read_bytes() == before
     assert ps.asked == []
@@ -455,7 +454,7 @@ def test_no_cached_mcp_records_no_mcp_and_says_so(
     _seed_server(server_evidence_seeds, ps)
     before = _session_file(ws).read_bytes()
 
-    out = _run(monkeypatch, capsys, _payload("UserPromptSubmit"))
+    out = _run_in_process(monkeypatch, capsys, _payload("UserPromptSubmit"))
 
     assert _session_file(ws).read_bytes() == before
     assert _mcp(ws) is None
@@ -488,7 +487,7 @@ def test_a_down_that_is_not_healed_is_left_and_names_its_check(
         _seed_server(server_evidence_seeds, ps, **server)
     before = _session_file(ws).read_bytes()
 
-    out = _run(monkeypatch, capsys, _payload("UserPromptSubmit"))
+    out = _run_in_process(monkeypatch, capsys, _payload("UserPromptSubmit"))
 
     assert _session_file(ws).read_bytes() == before
     assert out["systemMessage"] == (
@@ -505,7 +504,7 @@ def test_a_record_rewritten_while_ps_ran_is_kept(
     newer = {"status": "down", "last_error": "tcp-unreachable"}
     ps.before_answer = lambda: _seed_mcp(ws, newer, LATER_MCP_STAMP)
 
-    out = _run(monkeypatch, capsys, _payload("Stop"))
+    out = _run_in_process(monkeypatch, capsys, _payload("Stop"))
 
     assert _mcp(ws) == {**newer, "last_checked_at": LATER_MCP_STAMP}
     assert out["systemMessage"] == (
@@ -521,7 +520,7 @@ def test_a_heal_that_could_not_be_written_is_not_a_quiet_line(ws, monkeypatch, c
         sc.WriteOutcome(path=_session_file(ws), written=False, reason="write failed: OSError"),
     )
 
-    out = _run(monkeypatch, capsys, _payload("UserPromptSubmit"), heal=lambda session_id: refused)
+    out = _run_in_process(monkeypatch, capsys, _payload("UserPromptSubmit"), heal=lambda session_id: refused)
 
     assert out["systemMessage"] == (
         f"[ivy-statusline] mcp: up not recorded (write failed: OSError); "
@@ -537,7 +536,7 @@ def test_one_line_carries_a_changed_model_and_a_healed_mcp(
     _seed_server(server_evidence_seeds, ps)
     server_evidence_seeds.log(SID, os.getpid(), _READY_MCP)
 
-    out = _run(monkeypatch, capsys, _payload("Stop"))
+    out = _run_in_process(monkeypatch, capsys, _payload("Stop"))
 
     assert _model(ws) == {"status": "ready"}
     healed = _mcp(ws)
@@ -556,7 +555,7 @@ def test_a_changed_model_beside_a_healthy_mcp_is_one_statusline_line(
     _seed_mcp(ws, {"status": "up"})
     server_evidence_seeds.log(SID, os.getpid(), _READY_MCP)
 
-    out = _run(monkeypatch, capsys, _payload("UserPromptSubmit"))
+    out = _run_in_process(monkeypatch, capsys, _payload("UserPromptSubmit"))
 
     assert out["systemMessage"] == (
         f"[ivy-statusline] model: ready (was: building) recorded to {_session_file(ws)}; "
@@ -600,7 +599,7 @@ def test_a_held_ticket_is_recorded_at_a_turn_boundary(ws, tmp_path, monkeypatch,
     checkout = tmp_path / "checkout"
     _held_ticket(checkout)
 
-    out = _run(monkeypatch, capsys, _at(event, checkout / "below"))
+    out = _run_in_process(monkeypatch, capsys, _at(event, checkout / "below"))
 
     assert out["systemMessage"] == (
         f"[ivy-statusline] claim: a-map/01 (was: <none>) recorded to {_session_file(ws)}; "
@@ -614,10 +613,10 @@ def test_an_unchanged_claim_leaves_an_idle_run_idle(ws, tmp_path, monkeypatch, c
     monkeypatch.setenv("PANTHER_IVY_TICKET_CLAIM", "1")
     checkout = tmp_path / "checkout"
     _held_ticket(checkout)
-    _run(monkeypatch, capsys, _at("UserPromptSubmit", checkout))
+    _run_in_process(monkeypatch, capsys, _at("UserPromptSubmit", checkout))
     before = _session_file(ws).read_bytes()
 
-    out = _run(monkeypatch, capsys, _at("Stop", checkout))
+    out = _run_in_process(monkeypatch, capsys, _at("Stop", checkout))
 
     assert _session_file(ws).read_bytes() == before
     assert out["systemMessage"] == (
@@ -632,10 +631,10 @@ def test_a_ticket_resolved_during_the_turn_leaves_the_file_at_its_end(
     monkeypatch.setenv("PANTHER_IVY_TICKET_CLAIM", "1")
     checkout = tmp_path / "checkout"
     _held_ticket(checkout)
-    _run(monkeypatch, capsys, _at("UserPromptSubmit", checkout))
+    _run_in_process(monkeypatch, capsys, _at("UserPromptSubmit", checkout))
     _held_ticket(checkout, status="resolved")
 
-    out = _run(monkeypatch, capsys, _at("Stop", checkout))
+    out = _run_in_process(monkeypatch, capsys, _at("Stop", checkout))
 
     assert out["systemMessage"] == (
         f"[ivy-statusline] claim: <none> (was: a-map/01) removed from {_session_file(ws)}; "
@@ -647,9 +646,9 @@ def test_a_ticket_resolved_during_the_turn_leaves_the_file_at_its_end(
 def test_with_the_option_off_a_claim_left_from_before_is_removed(ws, tmp_path, monkeypatch, capsys):
     checkout = tmp_path / "checkout"
     _held_ticket(checkout)
-    assert sc.update_session_section(str(ws), SID, "claim", _HELD).written
+    assert door(ws, SID).write({"claim": _HELD}).written
 
-    out = _run(monkeypatch, capsys, _at("UserPromptSubmit", checkout))
+    out = _run_in_process(monkeypatch, capsys, _at("UserPromptSubmit", checkout))
 
     assert out["systemMessage"] == (
         f"[ivy-statusline] claim: <none> (was: a-map/01) removed from {_session_file(ws)} "
@@ -668,7 +667,7 @@ def test_the_claim_is_recorded_before_the_heal_runs(ws, tmp_path, monkeypatch, c
         raise RuntimeError("the run ended in the heal")
 
     with pytest.raises(RuntimeError):
-        _run(monkeypatch, capsys, _at("Stop", checkout), heal=_killed)
+        _run_in_process(monkeypatch, capsys, _at("Stop", checkout), heal=_killed)
 
     assert _claim(ws) == _HELD
 
@@ -687,7 +686,7 @@ def test_a_payload_naming_no_session_reads_no_ticket(ws, tmp_path, monkeypatch, 
 
     before = _session_file(ws).read_bytes()
 
-    out = _run(monkeypatch, capsys, {**_payload("Stop", sid), "cwd": str(checkout)})
+    out = _run_in_process(monkeypatch, capsys, {**_payload("Stop", sid), "cwd": str(checkout)})
 
     assert out["systemMessage"] == (
         "[ivy-noop] the hook input names no session — model+lsp+claim+mcp not refreshed"
@@ -751,7 +750,7 @@ def test_with_the_option_off_a_typed_ivy_status_hands_the_model_nothing(
     checkout = tmp_path / "checkout"
     _held_ticket(checkout)
 
-    out = _run(monkeypatch, capsys, _typed("/ivy status", checkout))
+    out = _run_in_process(monkeypatch, capsys, _typed("/ivy status", checkout))
 
     assert _context(out) is None, out
     assert out["systemMessage"] == (
@@ -777,7 +776,7 @@ def test_any_other_prompt_hands_the_model_nothing(ws, tmp_path, monkeypatch, cap
     checkout = tmp_path / "checkout"
     _held_ticket(checkout)
 
-    out = _run(monkeypatch, capsys, _typed(prompt, checkout))
+    out = _run_in_process(monkeypatch, capsys, _typed(prompt, checkout))
 
     assert _context(out) is None, out
     assert "maps" not in out["systemMessage"], out
@@ -790,7 +789,7 @@ def test_a_turn_end_never_lists_the_maps(ws, tmp_path, monkeypatch, capsys):
     checkout = tmp_path / "checkout"
     _held_ticket(checkout)
 
-    out = _run(monkeypatch, capsys, _typed("/ivy status", checkout, event="Stop"))
+    out = _run_in_process(monkeypatch, capsys, _typed("/ivy status", checkout, event="Stop"))
 
     assert _context(out) is None, out
     assert "maps" not in out["systemMessage"], out
@@ -855,7 +854,7 @@ def test_a_typed_ivy_status_reads_the_headers_once(ws, tmp_path, monkeypatch, ca
         ticket_claim, "held_tickets", lambda *a, **k: pytest.fail("a second scan")
     )
 
-    out = _run(monkeypatch, capsys, _typed("/ivy status", checkout))
+    out = _run_in_process(monkeypatch, capsys, _typed("/ivy status", checkout))
 
     assert len(calls) == 1, calls
     assert _claim(ws) == _HELD
@@ -872,7 +871,7 @@ def test_sync_is_registered_on_both_turn_boundary_events():
             hook
             for group in hooks[event]
             for hook in group["hooks"]
-            if hook["command"].endswith("/hooks/scripts/statusline/sync.py")
+            if hook["command"].endswith('/hooks/scripts/statusline/sync.py"')
         ]
         assert len(entries) == 1, (event, entries)
         assert entries[0]["timeout"] == 5, entries
@@ -969,7 +968,7 @@ def test_a_crash_is_reported_under_the_event_the_run_served(ws, tmp_path, event)
         )
     )
     proc = subprocess.run(
-        [sys.executable, str(wrapper)],
+        [plugin_python(), str(wrapper)],
         input=json.dumps(_payload(event)),
         capture_output=True,
         text=True,
@@ -1008,18 +1007,18 @@ def test_a_running_language_server_is_recorded_with_no_ivy_tools_call(
 ):
     """After a ``/clear`` nothing else rewrites ``lsp`` until an ivy-tools call; a turn boundary does."""
     server_evidence_seeds.log(SID, os.getpid(), "Indexed 5 files\n", mode="lsp")
-    out = _run(monkeypatch, capsys, _payload(event))
+    out = _run_in_process(monkeypatch, capsys, _payload(event))
     assert _lsp(ws) == {"status": "ready"}
     assert "lsp: ready (was: not started) recorded to " in out["systemMessage"], out
 
 
 def test_an_unchanged_lsp_writes_nothing(ws, server_evidence_seeds, monkeypatch, capsys):
     server_evidence_seeds.log(SID, os.getpid(), "Indexed 5 files\n", mode="lsp")
-    outcome = sc.update_session_section(
-        str(ws), SID, "lsp", {"status": "ready", "last_checked_at": OLD_STAMP}
+    outcome = door(ws, SID).write(
+        {"lsp": {"status": "ready", "last_checked_at": OLD_STAMP}}
     )
     assert outcome.written, outcome
-    out = _run(monkeypatch, capsys, _payload("Stop"))
+    out = _run_in_process(monkeypatch, capsys, _payload("Stop"))
     assert "lsp unchanged (ready); nothing written to " in out["systemMessage"], out
     stored = json.loads(_session_file(ws).read_text())["lsp"]
     assert stored["last_checked_at"] == OLD_STAMP
@@ -1029,7 +1028,7 @@ def test_borrowed_lsp_logs_alone_record_nothing(ws, server_evidence_seeds, monke
     server_evidence_seeds.log(
         SID, os.getpid(), f"[ivy-lsp] Session id resolved: {SID} (source: session file)\n", mode="lsp"
     )
-    out = _run(monkeypatch, capsys, _payload("Stop"))
+    out = _run_in_process(monkeypatch, capsys, _payload("Stop"))
     assert _lsp(ws) == {"status": "not started"}
     assert "lsp not read (no attributable LSP log of this session's); nothing recorded" in (
         out["systemMessage"]

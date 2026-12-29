@@ -1,10 +1,9 @@
 {
   "name": "panther-ivy-plugin",
   "description": "Ivy formal protocol tester. LSP + MCP servers, NCT/NACT/NSCT methodology, and 14-layer templates for writing, compiling, verifying, and running protocol specs against real implementations.",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "author": {
-    "name": "ElNiak",
-    "email": "elniak@github.com"
+    "name": "ElNiak"
   },
   "repository": "https://github.com/ElNiak/panther-ivy-plugin",
   "license": "MIT",
@@ -119,15 +118,15 @@
     "enable_prewarm_model": {
       "title": "Pre-warm the Semantic Model",
       "type": "boolean",
-      "description": "Build each server's semantic model in the background when the server starts, before any ivy-tools call asks for it. On by default. Off, the first ivy-tools call that needs the model starts its build, and waits for it or is asked to retry; the status bar reads model:off. The variable IVY_LSP_PREWARM_MODEL=0 also turns it off; while this option is off, the variable cannot turn it on. A change applies at the next server start.",
-      "default": true,
+      "description": "Build each server's semantic model in the background when the server starts, before any ivy-tools call asks for it; on, the ivy-tools MCP server also loads its stored indexes at start. Off by default: the MCP server loads its stored indexes at the first call that needs them, unless one is out of date or was built by another engine, which pre-warms as before, and the first ivy-tools call that needs the model starts its build, and waits for it or is asked to retry; the status bar reads model:off. The variable IVY_LSP_PREWARM_MODEL=1 also turns it on; while this option is on, the variable cannot turn it off. A change applies at the next server start.",
+      "default": false,
       "sensitive": false
     },
     "enable_prewarm_graph": {
       "title": "Pre-warm the Requirement Graph",
       "type": "boolean",
-      "description": "Build the ivy-tools MCP server's requirement graph in the background when it starts. On by default. Off, the first ivy-tools call that needs the graph starts its build, and waits for it or is asked to retry. Only the MCP server pre-warms a graph; the language server has none. The variable IVY_LSP_PREWARM_GRAPH=0 also turns it off; while this option is off, the variable cannot turn it on. A change applies at the next server start.",
-      "default": true,
+      "description": "Build the ivy-tools MCP server's requirement graph in the background when it starts; on, it also loads its stored indexes at start. Off by default: the first ivy-tools call that needs the graph loads the stored indexes and starts its build, and waits for it or is asked to retry; a start whose stored index is out of date or was built by another engine pre-warms as before. Only the MCP server pre-warms a graph; the language server has none. The variable IVY_LSP_PREWARM_GRAPH=1 also turns it on; while this option is on, the variable cannot turn it off. A change applies at the next server start.",
+      "default": false,
       "sensitive": false
     }
   }

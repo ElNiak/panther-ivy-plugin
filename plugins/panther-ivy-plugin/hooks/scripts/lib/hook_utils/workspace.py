@@ -104,7 +104,10 @@ def resolve_log_dir_with_source(
     Priority:
       1. ``$IVY_OBSERVABILITY_DIR/sessions/<session_id>/``
       2. ``<workspace root>/.observability/sessions/<session_id>/``
-      3. ``<tempfile.gettempdir()>/ivy-observability/sessions/<session_id>/``
+      3. ``<tempfile.gettempdir()>/ivy-observability-<user id>/sessions/<session_id>/``
+
+    The user's id is in the last name because the temp folder can be shared,
+    and one user cannot write in the folder another made there.
 
     The workspace root is :func:`session_root`'s: the walk starts at the
     working directory, except in a SessionEnd hook, where it starts at the
@@ -137,7 +140,10 @@ def resolve_log_dir_with_source(
 
     return (
         os.path.join(
-            tempfile.gettempdir(), "ivy-observability", "sessions", session_id
+            tempfile.gettempdir(),
+            f"ivy-observability-{os.getuid()}",
+            "sessions",
+            session_id,
         ),
         LOG_DIR_FROM_TEMPDIR,
     )

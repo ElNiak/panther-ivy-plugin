@@ -8,8 +8,8 @@ Writes:
   <protocol-dir>/PROJECT.md
 
 Usage:
-  python3 render-project-md.py --protocol-dir protocol-testing/bgp
-  python3 render-project-md.py --protocol bgp  # resolves under cwd/protocol-testing/
+  scripts/start-python.sh scripts/render-project-md.py --protocol-dir protocol-testing/bgp
+  scripts/start-python.sh scripts/render-project-md.py --protocol bgp  # resolves under cwd/protocol-testing/
 """
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ from lib.workflow_state.active import get_active_workflow  # noqa: E402
 from lib.workflow_state.schema import (  # noqa: E402
     JournalUnreadableError,
     load_entries,
+    readable_rows,
 )
 
 
@@ -54,20 +55,23 @@ def _load_journal(protocol_dir: Path) -> List[Dict[str, Any]]:
         protocol_dir: The protocol directory holding ``.panther-ivy/``.
 
     Returns:
-        The journal entries, or ``[]`` when no journal exists or it cannot
+        The journal entries that can be read, or ``[]`` when no journal exists or it cannot
         be parsed. The unreadable case pushes a warning that the caller
         drains to stderr and the PostToolUse hook folds into its
         ``systemMessage``.
     """
     try:
-        return load_entries(protocol_dir / ".panther-ivy" / "workflow-journal.yaml")
+        return readable_rows(
+            load_entries(protocol_dir / ".panther-ivy" / "workflow-journal.yaml")
+        )
     except JournalUnreadableError as exc:
         push_warning(f"[ivy-project-md] {exc}; rendering from an empty history")
         return []
 
 
 def _latest_of_type(events: List[Dict[str, Any]], event_type: str) -> Optional[Dict[str, Any]]:
-    candidates = [e for e in events if e.get("type") == event_type]
+    # A row with an empty payload says nothing, and hides no row before it.
+    candidates = [e for e in events if e.get("type") == event_type and e.get("payload")]
     return candidates[-1] if candidates else None
 
 
@@ -80,12 +84,13 @@ def _read_protocol_version(protocol_dir: Path) -> str:
     'unknown' explicitly, and a future contributor can populate the
     version file when the protocol's RFC stabilises. Avoids a scan of
     every ``*.ivy`` file (which would be N syscalls per regen and a
-    loose regex match).
+    loose regex match). A file that cannot be read counts as absent.
     """
-    candidate = protocol_dir / ".panther-ivy" / "version"
-    if candidate.is_file():
-        return candidate.read_text().strip() or "unknown"
-    return "unknown"
+    try:
+        text = (protocol_dir / ".panther-ivy" / "version").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return "unknown"
+    return text.strip() or "unknown"
 
 
 def _collect_decisions(events: List[Dict[str, Any]], kind: str) -> List[Any]:
@@ -106,18 +111,12 @@ def _collect_decisions(events: List[Dict[str, Any]], kind: str) -> List[Any]:
 # the other two FAIL reasons -- `diagnostic_error` (the model never loaded)
 # and `gate_failed` -- refuted something other than a check, and opening a
 # counterexample for them sends the orchestrator hunting at session entry for
-# a trace that was never produced. `None` is the pre-cutover payload shape,
-# which only a refuted check ever wrote.
-_COUNTEREXAMPLE_REASONS = frozenset({None, "check_failed", "counterexample"})
-
-# A journal verdict of NOT_RUN predates the outcome contract and meant "the
-# run timed out or died", which the contract calls INCOMPLETE. Translated on
-# read rather than migrated: the journal is append-only, and rewriting history
-# to avoid reading two words is the worse trade.
-_LEGACY_VERIFY_STATUS = {"NOT_RUN": "INCOMPLETE"}
+# a trace that was never produced.
+_COUNTEREXAMPLE_REASONS = frozenset({"check_failed", "counterexample"})
 
 # The statuses `last_verify` skips (USER RULING P6, 2026-10-04). An ERROR row is
-# a refused call -- ERROR `unknown_action` from a mistyped `action=` -- not a
+# a refused call -- ERROR `unknown_action` or `invalid_argument` from a mistyped
+# `action=` or `isolate=` -- or a crash of Ivy, ERROR `ivy_crashed`, not a
 # verdict, so it never replaces the last real one. Skipped rather than clamped:
 # PROJECT.md's status set (`VALID_VERIFY_STATUS`) deliberately has no ERROR, and
 # clamping the latest row to NOT_RUN made the SessionStart card say "no
@@ -126,21 +125,26 @@ _LEGACY_VERIFY_STATUS = {"NOT_RUN": "INCOMPLETE"}
 # PASS alone.
 _SKIPPED_VERIFY_STATUS = frozenset({"ERROR"})
 
+# The statuses a row may give `last_verify`. NOT_RUN is PROJECT.md's own word for
+# "no verification recorded", so a row that carries it is an unknown status.
+_ROW_VERIFY_STATUS = VALID_VERIFY_STATUS - {"NOT_RUN"}
+
 
 def _latest_verify_verdict(events: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The latest ``verify_result`` row, skipping `_SKIPPED_VERIFY_STATUS` rows.
+    """The latest ``verify_result`` row, skipping `_SKIPPED_VERIFY_STATUS` rows and empty ones.
 
     Args:
         events: The journal entries, oldest first.
 
     Returns:
-        The newest ``verify_result`` entry whose status is not skipped, or None
-        when there is none -- no row at all, or ERROR rows only.
+        The newest ``verify_result`` entry with a payload whose status is not skipped, or
+        None when there is none -- no row at all, or ERROR rows and empty payloads only.
     """
     for e in reversed(events):
         if e.get("type") != "verify_result":
             continue
-        if (e.get("payload") or {}).get("status") not in _SKIPPED_VERIFY_STATUS:
+        payload = e.get("payload")
+        if payload and payload.get("status") not in _SKIPPED_VERIFY_STATUS:
             return e
     return None
 
@@ -224,9 +228,9 @@ def derive_state(protocol_dir: Path) -> Dict[str, Any]:
 
     vp = (verify or {}).get("payload", {})
     raw_status = vp.get("status")
-    if raw_status in VALID_VERIFY_STATUS:
+    if raw_status in _ROW_VERIFY_STATUS:
         last_verify = {
-            "status": _LEGACY_VERIFY_STATUS.get(raw_status, raw_status),
+            "status": raw_status,
             "timestamp": (verify or {}).get("ts"),
             "isolate": vp.get("isolate"),
         }
@@ -238,7 +242,7 @@ def derive_state(protocol_dir: Path) -> Dict[str, Any]:
             last_verify["action"] = vp["action"]
     else:
         # verify is None (no verify_result event ever written, or only ERROR
-        # rows, which `_latest_verify_verdict` skips) clamps here too, but
+        # rows and empty ones, which `_latest_verify_verdict` skips) clamps here too, but
         # that's the ordinary idle state, not an anomaly -- only
         # warn when a real event's status value fell outside the enum,
         # since that's the case where a stale/garbage status would
@@ -248,7 +252,7 @@ def derive_state(protocol_dir: Path) -> Dict[str, Any]:
         if verify is not None:
             push_warning(
                 f"[ivy-project-md] verify_result status {raw_status!r} not in "
-                f"{sorted(VALID_VERIFY_STATUS)}; treating last_verify as "
+                f"{sorted(_ROW_VERIFY_STATUS)}; treating last_verify as "
                 "NOT_RUN and dropping its timestamp/isolate"
             )
         last_verify = {"status": "NOT_RUN", "timestamp": None, "isolate": None}

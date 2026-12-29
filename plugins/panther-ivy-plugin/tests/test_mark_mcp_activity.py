@@ -10,10 +10,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+
+from tests._hook_run import plugin_python, run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -22,27 +23,17 @@ SCRIPT = PLUGIN_ROOT / "hooks" / "scripts" / "mcp/activity.py"
 
 
 def _run_hook(tmp_path: Path, tool_name: str, *, session_id: str = "test-mcp-activity-42") -> dict:
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    env["IVY_SESSION_ID"] = session_id
-    env["TMPDIR"] = str(tmp_path)
+    env = {
+        "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
+        "IVY_SESSION_ID": session_id,
+        "TMPDIR": str(tmp_path),
+    }
 
     # The payload names the session too, as the runtime's always does: an id
     # from the environment alone is ambient, and the outcome record then writes
     # no row and says so ahead of the line these cases pin (hook-review ticket 44).
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        input=json.dumps(
-            {"session_id": session_id, "tool_name": tool_name, "tool_input": {}}
-        ),
-        capture_output=True,
-        text=True,
-        timeout=10,
-        env=env,
-        cwd=str(tmp_path),
-    )
-    assert proc.returncode == 0, f"Hook exited {proc.returncode}: {proc.stderr}"
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+    payload = {"session_id": session_id, "tool_name": tool_name, "tool_input": {}}
+    return run_hook_script(SCRIPT, payload, env=env, cwd=tmp_path, timeout=10)
 
 
 def _flag_path(tmp_path: Path, session_id: str = "test-mcp-activity-42") -> Path:
@@ -125,7 +116,7 @@ class TestTheLineNamesWhatWasWritten:
         env.pop("CLAUDE_SESSION_ID", None)
         env.pop("CLAUDE_CODE_SESSION_ID", None)
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT)],
+            [plugin_python(), str(SCRIPT)],
             input=json.dumps({"tool_name": tool, "tool_input": {}}),
             capture_output=True,
             text=True,
@@ -162,7 +153,7 @@ class TestTheLineNamesWhatWasWritten:
         env["TMPDIR"] = str(tmp_path)
         env["IVY_SESSION_ID"] = "peer"
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT)],
+            [plugin_python(), str(SCRIPT)],
             input=json.dumps({"tool_name": tool, "tool_input": {}}),
             capture_output=True,
             text=True,

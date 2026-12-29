@@ -14,6 +14,8 @@ is advisory by design (``iron-laws.md``), and a deny from it would block a legit
 from __future__ import annotations
 
 import importlib.util
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -158,24 +160,57 @@ def _load_hook(source: str | None = None):
     return module
 
 
-def test_the_programs_it_names_are_the_suggestion_tables_keys():
+def _run_main(hook, monkeypatch, capsys, command: str) -> tuple[dict, list[str]]:
+    """Run a loaded hook's ``main`` on one Bash command.
+
+    Returns:
+        The envelope it printed, and the details it gave the outcome record.
+    """
+    details: list[str] = []
+    payload = {
+        "session_id": SESSION_ID,
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    }
+    monkeypatch.setattr(hook, "read_stdin", lambda: payload)
+    monkeypatch.setattr(hook, "set_outcome_detail", details.append)
+    hook.main()
+    return json.loads(capsys.readouterr().out), details
+
+
+@pytest.mark.parametrize("program", _IVY_PROGRAMS)
+def test_the_programs_it_names_are_the_suggestions_rows(monkeypatch, capsys, program):
+    """A program, run or merely named, counts only when the suggestion has its row."""
     hook = _load_hook()
-    assert isinstance(hook._SUGGESTION_TABLE, dict)
-    assert hook._IVY_CLI_TOOLS == frozenset(hook._SUGGESTION_TABLE)
-    for program in _IVY_PROGRAMS:
-        named = hook._NAMED_RE.fullmatch(program) is not None
-        assert named == (program in hook._SUGGESTION_TABLE), program
-        assert hook._NAMED_RE.search(f"my_{program}_wrapper") is None, program
+    replaced = program in re.findall(r"^\| `(\w+)`", _SUGGESTION_TEXT, re.MULTILINE)
+
+    assert hook.direct_ivy_call(f"{program} x.ivy") == (program if replaced else None)
+
+    envelope, details = _run_main(hook, monkeypatch, capsys, f'echo "{program}"')
+    assert "no direct Ivy CLI call detected" in envelope["systemMessage"]
+    assert details == (
+        [f"{program} named but not in command position"] if replaced else []
+    )
+
+    # One longer name for each side, so that each end of the name is checked alone.
+    for longer in (f"my_{program}", f"{program}_wrapper"):
+        envelope, details = _run_main(hook, monkeypatch, capsys, f'echo "{longer}"')
+        assert "no direct Ivy CLI call detected" in envelope["systemMessage"]
+        assert details == [], longer
 
 
-def test_a_program_added_to_the_table_is_detected_and_named():
+def test_a_program_added_to_the_table_is_detected_and_named(monkeypatch, capsys):
     source = SCRIPT.read_text(encoding="utf-8")
     row = '    "ivy_to_cpp": "ivy_compile",\n'
     assert source.count(row) == 1, "the table's last row is not where this test inserts"
     hook = _load_hook(source.replace(row, row + '    "ivy_to_md": "ivy_model_info",\n'))
-    assert hook.direct_ivy_call("cd a && ivy_to_md x.ivy") == "ivy_to_md"
-    assert hook._NAMED_RE.search('echo "ivy_to_md"') is not None
-    assert "| `ivy_to_md`  | `ivy_model_info`     |" in hook._SUGGESTION_TEXT
+
+    envelope, details = _run_main(hook, monkeypatch, capsys, "cd a && ivy_to_md x.ivy")
+    assert details == ["ivy_to_md in command position"]
+    assert "| `ivy_to_md`  | `ivy_model_info`     |" in _context(envelope)
+
+    _envelope, details = _run_main(hook, monkeypatch, capsys, 'echo "ivy_to_md"')
+    assert details == ["ivy_to_md named but not in command position"]
 
 
 # A PreToolUse payload in its recorded shape: the hook-payload recordings carry

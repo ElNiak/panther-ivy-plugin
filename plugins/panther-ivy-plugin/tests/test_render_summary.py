@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._hook_run import plugin_python, run_hook_script
+
 pytestmark = pytest.mark.unit
 
 SCRIPT = str(
@@ -68,11 +70,12 @@ def run_hook(
     ``payload_session`` says otherwise, and None omits the key (hook-review
     ticket 47).
     """
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = PLUGIN_ROOT
-    env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-    env["IVY_SESSION_ID"] = session_id
-    env["TMPDIR"] = str(tmp_path)
+    env = {
+        "CLAUDE_PLUGIN_ROOT": PLUGIN_ROOT,
+        "IVY_WORKSPACE_ROOT": str(tmp_path),
+        "IVY_SESSION_ID": session_id,
+        "TMPDIR": str(tmp_path),
+    }
 
     if session_active:
         flag_dir = tmp_path / "observability" / "sessions" / session_id
@@ -122,19 +125,9 @@ def run_hook(
     payload: dict = {} if named is None else {"session_id": named}
     if stop_hook_active:
         payload["stop_hook_active"] = True
-    result = subprocess.run(
-        [sys.executable, SCRIPT],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=10,
-        env=env,
-        cwd=str(tmp_path),
-    )
-    assert result.returncode == 0, f"Hook exited {result.returncode}: {result.stderr}"
-    if result.stdout.strip():
-        return json.loads(result.stdout)
-    return None
+    proc = run_hook_script(SCRIPT, payload, env=env, cwd=tmp_path, timeout=10, raw=True)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout) if proc.stdout.strip() else None
 
 
 class TestNoModifiedFiles:
@@ -429,6 +422,82 @@ _PER_ACTION_FAIL = {
 _PER_ACTION_PASS = {"status": "PASS", "isolate": "this", "action": "keepalive"}
 
 
+def _verdict(ts, gate, verdict, vote, workflow="refine", **more):
+    payload = {"gate": gate, "verdict": verdict, "vote": vote, **more}
+    return _row(ts, "gate_verdict", payload, workflow=workflow)
+
+
+class TestAGateClosedAgain:
+    """A late critic reply files a second verdict of one vote, which is listed once."""
+
+    FIRST = _verdict("2026-09-23T09:00:00+00:00", "g4", "abstain", "3-of-3")
+    OTHER = _verdict("2026-09-23T09:01:00+00:00", "g2", "sound", "3-of-3")
+    AGAIN = _verdict(
+        "2026-09-23T09:02:00+00:00",
+        "g4",
+        "abstain",
+        "2-of-3",
+        supersedes=FIRST["event_id"],
+    )
+    LAST = _verdict(
+        "2026-09-23T09:03:00+00:00",
+        "g4",
+        "sound",
+        "2-of-3",
+        supersedes=AGAIN["event_id"],
+    )
+
+    def test_it_is_listed_once_with_its_last_verdict(self, tmp_path):
+        _seed_rows(tmp_path, [self.FIRST, self.OTHER, self.AGAIN, self.LAST])
+        text = _summary_text(run_hook(tmp_path))
+        assert "- Gate verdicts: g4 sound (2-of-3); g2 sound (3-of-3)\n" in text
+
+    def test_the_run_that_asked_for_the_vote_lists_it(self, tmp_path):
+        """A late row keeps its first vote's workflow, whatever ran in between."""
+        between = _row(
+            "2026-09-23T09:01:30+00:00",
+            "iut_result",
+            {"iut": "picoquic", "verdict": "COMPLIANT"},
+            workflow="experiment",
+        )
+        _seed_rows(tmp_path, [self.FIRST, between, self.AGAIN, self.LAST])
+        output = run_hook(tmp_path)
+        assert "(2 workflow section(s))" in output["systemMessage"]
+        text = _summary_text(output)
+        assert text.count("g4 ") == 1
+        assert text.index("g4 sound (2-of-3)") < text.index("## Experiment (bgp)")
+
+    @pytest.mark.parametrize("named", ["0123456789ab", ["x"], None])
+    def test_a_verdict_that_names_no_row_of_this_session_stands_alone(
+        self, tmp_path, named
+    ):
+        again = _verdict(
+            "2026-09-23T09:02:00+00:00", "g4", "sound", "2-of-3", supersedes=named
+        )
+        _seed_rows(tmp_path, [self.FIRST, again])
+        text = _summary_text(run_hook(tmp_path))
+        assert "g4 abstain (3-of-3); g4 sound (2-of-3)\n" in text
+
+    def test_the_first_row_keeps_all_but_its_payload(self, monkeypatch):
+        """The late row can stand in another home, workflow and phase."""
+        monkeypatch.syspath_prepend(str(Path(PLUGIN_ROOT) / "hooks" / "scripts"))
+        from render.summary.helpers import votes_closed_once
+
+        late = {**self.AGAIN, "workflow": "experiment", "phase": "3"}
+        ((home, row),) = votes_closed_once([("bgp", self.FIRST), ("plugin", late)])
+        assert home == "bgp"
+        assert row == {**self.FIRST, "payload": late["payload"]}
+
+    @pytest.mark.parametrize("event_id", [None, ["x"], {"x": 1}])
+    def test_two_votes_of_rows_with_no_usable_id_are_both_listed(
+        self, tmp_path, event_id
+    ):
+        rows = [self.FIRST, self.OTHER]
+        _seed_rows(tmp_path, [{**row, "event_id": event_id} for row in rows])
+        text = _summary_text(run_hook(tmp_path))
+        assert "g4 abstain (3-of-3); g2 sound (3-of-3)\n" in text
+
+
 class TestPerActionVerification:
     """Controller Ruling 28: a per-action row is never a whole-isolate word.
 
@@ -542,6 +611,15 @@ class TestPerActionVerification:
         assert "- Failed isolates: this" not in lines
 
 
+def _two_homes(monkeypatch, tmp_path: Path) -> tuple[str, str]:
+    """Make and return the homes of ``bgp`` and ``quic`` in the test's own workspace."""
+    monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
+    homes = [tmp_path / "protocol-testing" / name for name in ("bgp", "quic")]
+    for home in homes:
+        home.mkdir(parents=True)
+    return str(homes[0]), str(homes[1])
+
+
 class TestAnUnreadableJournal:
     """Engine Landing 22's P3: ``session_rows``' broad handler keeps failing open, loudly."""
 
@@ -551,13 +629,13 @@ class TestAnUnreadableJournal:
         from lib.hook_utils import drain_warnings
         from render.summary import helpers
 
-        bad, good = str(tmp_path / "bgp"), str(tmp_path / "quic")
-        monkeypatch.setattr(helpers, "_find_protocol_testing_root", lambda: (str(tmp_path), None))
-        monkeypatch.setattr(helpers, "_homes", lambda _root: [bad, good])
+        bad, good = _two_homes(monkeypatch, tmp_path)
 
         def entries(home, last_n):
             if home == bad:
                 raise ValueError("torn yaml")
+            if home != good:
+                return []
             return [_row("2026-10-04T09:00:00+00:00", "decision", {"summary": "a", "context": "b"})]
 
         monkeypatch.setattr(helpers, "get_journal_entries", entries)
@@ -629,12 +707,6 @@ def _run_hook_with_activity(
     session_id: str = "test-render-summary-42",
 ) -> dict | None:
     """Variant of run_hook that controls the session-activity flag."""
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = PLUGIN_ROOT
-    env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-    env["IVY_SESSION_ID"] = session_id
-    env["TMPDIR"] = str(tmp_path)
-
     flag_dir = tmp_path / "observability" / "sessions" / session_id
     if session_active:
         flag_dir.mkdir(parents=True, exist_ok=True)
@@ -654,19 +726,15 @@ def _run_hook_with_activity(
             f.write_text(content)
         subprocess.run(["git", "add", "-A"], cwd=str(tmp_path), capture_output=True, env=os.environ.copy())
 
-    result = subprocess.run(
-        [sys.executable, SCRIPT],
-        input=json.dumps({"session_id": session_id}),
-        capture_output=True,
-        text=True,
-        timeout=10,
-        env=env,
-        cwd=str(tmp_path),
-    )
-    assert result.returncode == 0, f"Hook exited {result.returncode}: {result.stderr}"
-    if result.stdout.strip():
-        return json.loads(result.stdout)
-    return None
+    env = {
+        "CLAUDE_PLUGIN_ROOT": PLUGIN_ROOT,
+        "IVY_WORKSPACE_ROOT": str(tmp_path),
+        "IVY_SESSION_ID": session_id,
+        "TMPDIR": str(tmp_path),
+    }
+    return run_hook_script(
+        SCRIPT, {"session_id": session_id}, env=env, cwd=tmp_path, timeout=10
+    ) or None
 
 
 class TestActivityGate:
@@ -780,10 +848,13 @@ class TestGatherToolMetricsFileSelection:
         assert result.startswith("Tool calls: 1 ")
 
 
-def test_session_start_mtime_reads_what_the_slot_wrote(tmp_path, monkeypatch):
+def test_an_untracked_file_is_dated_against_the_start_the_slot_wrote(
+    tmp_path, monkeypatch
+):
     """Writer and reader agree by construction, through the payload.
 
-    The reader used to compose ``<sessions_root>/<session_id>/hook-events.jsonl``
+    An untracked ``.ivy`` file older than the session's start is not this session's
+    work. The reader used to compose ``<sessions_root>/<session_id>/hook-events.jsonl``
     by hand from an ambiently resolved id, so a rename of the slot, or a peer
     session in the same workspace, would have made it read the wrong file (or
     none) in silence. Both ends now name ``HOOK_EVENTS`` and let the store
@@ -791,19 +862,27 @@ def test_session_start_mtime_reads_what_the_slot_wrote(tmp_path, monkeypatch):
     """
     monkeypatch.syspath_prepend(str(Path(PLUGIN_ROOT) / "hooks" / "scripts"))
     monkeypatch.setenv("IVY_OBSERVABILITY_DIR", str(tmp_path / "obs"))
+    monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
 
     from lib.side_state import HOOK_EVENTS, side_state
-    from render.summary.helpers import _resolve_session_start_mtime
+    from render.summary.helpers import find_modified_ivy_files
 
     payload = {"session_id": "s-t"}
     started = "2026-09-17T08:00:00+00:00"
     assert side_state(payload).append_record(
         HOOK_EVENTS, {"event_type": "SessionStart", "timestamp": started}
     )
+    _git(tmp_path, "init")
+    bgp = tmp_path / "protocol-testing" / "bgp"
+    (bgp / ".panther-ivy").mkdir(parents=True)
+    for name, offset in (("before.ivy", -1), ("at-the-start.ivy", 0), ("after.ivy", 1)):
+        (bgp / name).write_text("#lang ivy1.7\n")
+        written = datetime.fromisoformat(started).timestamp() + offset
+        os.utime(bgp / name, (written, written))
 
-    assert _resolve_session_start_mtime(payload) == datetime.fromisoformat(
-        started
-    ).timestamp()
+    found = [Path(path).name for path in find_modified_ivy_files(payload)]
+
+    assert found == ["after.ivy", "at-the-start.ivy"]
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -884,7 +963,7 @@ class TestSuperprojectTopology:
         (flag_dir / "session-activity").touch()
 
         result = subprocess.run(
-            [sys.executable, SCRIPT],
+            [plugin_python(), SCRIPT],
             input=json.dumps({"session_id": session_id}),
             capture_output=True,
             text=True,
@@ -1246,17 +1325,50 @@ class TestTheAgentsDispatchedLine:
             "4 (general-purpose=2, Explore=1, fork=1)"
         )
 
-    def test_a_row_with_no_type_is_counted_in_words_that_say_why(self, monkeypatch):
+    def test_a_call_that_named_no_type_is_counted_under_the_default_agent(
+        self, monkeypatch
+    ):
+        """Such a call starts ``general-purpose``, so it joins the calls that named it.
+
+        A row with no ``keys`` counts there too: nothing in it says that the call
+        sent a type.
+        """
         helpers = self._helpers(monkeypatch)
-        blank = _agent_row({"keys": ["description", "prompt", "subagent_type"], "subagent_type": ""})
+        blank = _typed(" ")
         _write_rows(
             _event_log(monkeypatch),
-            [_typed("Explore"), _KEYS_ONLY_ROW, _NO_TYPE_ROW, blank],
+            [
+                _typed("general-purpose"),
+                _NO_TYPE_ROW,
+                blank,
+                _agent_row({}),
+                _typed("Explore"),
+            ],
         )
 
         assert helpers.dispatched_agents(self.PAYLOAD) == (
-            "4 (no type given=2, Explore=1, type not recorded=1)"
+            "5 (general-purpose=4, Explore=1)"
         )
+
+    def test_a_row_that_kept_the_types_key_and_no_value_says_so(self, monkeypatch):
+        helpers = self._helpers(monkeypatch)
+        _write_rows(
+            _event_log(monkeypatch),
+            [_KEYS_ONLY_ROW, _NO_TYPE_ROW, _KEYS_ONLY_ROW],
+        )
+
+        assert helpers.dispatched_agents(self.PAYLOAD) == (
+            "3 (type not recorded=2, general-purpose=1)"
+        )
+
+    def test_the_summary_file_names_the_default_agent_for_a_call_with_no_type(
+        self, tmp_path, monkeypatch
+    ):
+        _write_rows(_event_log(monkeypatch), [_NO_TYPE_ROW, _typed("general-purpose")])
+
+        text = _summary_text(run_hook(tmp_path))
+
+        assert "- Agents dispatched: 2 (general-purpose=2)" in text
 
     def test_every_generation_of_a_rotated_log_is_read_oldest_first(self, monkeypatch):
         helpers = self._helpers(monkeypatch)
@@ -1409,14 +1521,14 @@ class TestAMissingCParser:
         from render.summary import helpers
 
         missing = helpers.JournalParserMissingError
-        bad, good = str(tmp_path / "bgp"), str(tmp_path / "quic")
-        monkeypatch.setattr(helpers, "_find_protocol_testing_root", lambda: (str(tmp_path), None))
-        monkeypatch.setattr(helpers, "_homes", lambda _root: [bad, good])
+        bad, good = _two_homes(monkeypatch, tmp_path)
         failure: list[Exception] = [ValueError("torn yaml")]
 
         def entries(home, last_n):
             if home == bad:
                 raise failure[0]
+            if home != good:
+                return []
             return [_row("2026-10-04T09:00:00+00:00", "decision", {"summary": "a", "context": "b"})]
 
         monkeypatch.setattr(helpers, "get_journal_entries", entries)

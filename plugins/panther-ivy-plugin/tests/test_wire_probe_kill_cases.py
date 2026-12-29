@@ -28,7 +28,7 @@ if str(PROBE) not in sys.path:
 
 from wire_probe import Roots, StagedCase, load, stage  # noqa: E402
 
-SID = "f69c45a5-2ba0-4deb-a162-e778c512fab2"
+SID = "0123abcd-4567-489a-bcde-f0123456789a"
 
 
 def _case(name: str) -> dict:
@@ -244,7 +244,7 @@ class TestTheFailedRelaunchCase:
         assert done.returncode == 3
 
     def test_the_poison_spares_the_launchers_own_python(self, poison, tmp_path):
-        # After the prepend the launcher still runs ``python3 -c`` helpers and the
+        # After the prepend the launcher still runs Python helpers and the
         # engine-snapshot export with this argv; were either to exit, the launcher would
         # take a path this case does not measure before it ever reached the exec.
         inline = self._python(poison, "-c", "print('reached')")

@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._stand_in_claude import search_path, write_claude
+
 pytestmark = pytest.mark.unit
 
 PROBE_DIR = Path(__file__).resolve().parent.parent / "scripts" / "probe"
@@ -44,10 +46,7 @@ class Probe:
         )
         (self.dir / "cases").mkdir()
         self.bin = root / "bin"
-        self.bin.mkdir()
-        claude = self.bin / "claude"
-        claude.write_text(_STUB_CLAUDE)
-        claude.chmod(0o755)
+        write_claude(self.bin, _STUB_CLAUDE)
         self.work = root / "work"
         self.work.mkdir()
         self.out = root / "out"
@@ -59,7 +58,7 @@ class Probe:
         self.env = {
             k: v for k, v in os.environ.items() if not k.startswith(("IVY_", "GIT_"))
         }
-        self.env["PATH"] = f"{self.bin}{os.pathsep}{self.env.get('PATH', '')}"
+        self.env["PATH"] = search_path(self.bin)
         self.env["TMPDIR"] = str(temp)
 
     def case(self, name: str, body: dict) -> None:

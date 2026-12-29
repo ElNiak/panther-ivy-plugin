@@ -7,15 +7,17 @@ and invoking the function in various directory structures.
 import importlib
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
 
-from tests._launchers import serena_launch
+from tests._launchers import serena_launch, uv_naming
 from tests._selection import write_selection
-from tests.test_session_snapshot import _engine_repo, _git
+from tests._shared_helpers import engine_repo as _engine_repo, git as _git
+from tests._statusline_files import session_file
 
 pytestmark = pytest.mark.unit
 
@@ -162,7 +164,7 @@ _LAYOUTS = {
 
 def _clean_env(home: Path) -> dict[str, str]:
     """A minimal environment: no inherited ``IVY_WORKSPACE_ROOT`` or plugin root."""
-    return {"PATH": "/usr/bin:/bin", "HOME": str(home)}
+    return {"PATH": f"/usr/bin:/bin:{uv_naming(home / 'uv')}", "HOME": str(home)}
 
 
 class TestDetectIvyWorkspace:
@@ -208,6 +210,23 @@ class TestDetectIvyWorkspace:
         result = _run_workspace_detection(workspace_common_sh, cwd, env=env)
         assert result.returncode == 0, f"Script failed: {result.stderr}"
         assert _parse_detection_output(result) == {"type": kind, "root": str(root)}
+
+    def test_a_startup_file_that_prints_changes_no_answer(self, workspace_common_sh, tmp_path):
+        """A session may name one in ``BASH_ENV``. The bash walk does not find this tree."""
+        base = tmp_path.resolve()
+        project = base / "project"
+        (project / "protocol-testing").mkdir(parents=True)
+        startup = base / "startup.sh"
+        startup.write_text("echo noise\n")
+        result = _run_workspace_detection(
+            workspace_common_sh,
+            project,
+            extra_script='echo "FOUND=$(find_panther_ivy "$PWD")"',
+            env={**_clean_env(base), "BASH_ENV": str(startup)},
+        )
+        assert result.stdout.splitlines() == [
+            "noise", f"FOUND={project}", "TYPE=panther", f"ROOT={project}"
+        ]
 
     def test_ivy_files_without_a_marker_are_not_adopted(
         self, workspace_common_sh, tmp_path
@@ -262,6 +281,7 @@ def _failing_python(directory: Path) -> Path:
         f"#!/bin/sh\necho call >> '{calls}'\necho 'RuntimeError: the shim refuses' >&2\nexit 1\n"
     )
     shim.chmod(0o755)
+    uv_naming(directory, shim)
     return calls
 
 
@@ -284,6 +304,7 @@ echo "ROOT=$DETECTED_ROOT"
 printf '%s' "$_LAUNCHER_HELD_LINES"
 """
         (cwd / "tmp").mkdir(exist_ok=True)
+        path = f"{path}:{uv_naming(cwd / 'uv')}"
         env = {"PATH": path, "HOME": str(cwd), "TMPDIR": str(cwd / "tmp")}
         return subprocess.run(
             ["bash", "-c", script], capture_output=True, text=True, timeout=10, cwd=str(cwd), env=env
@@ -686,6 +707,59 @@ class TestSerenaEnginePin:
         assert "[serena] Engine runs LIVE by choice" in log
 
 
+class TestAnEngineFolderThatIsNotItsOwnWorkTree:
+    """``pin_engine_snapshot`` runs such a folder in place and names no commit."""
+
+    @staticmethod
+    def _pin(script: Path, tmp_path: Path, tree: Path) -> tuple[list[str], str]:
+        """Pin ``tree``; return mode, commit, count and search path, and stderr."""
+        (tmp_path / "tmp").mkdir()
+        body = f"""
+set -euo pipefail
+source "{script}"
+IVY_LSP_SRC="{tree}"
+pin_engine_snapshot $$ ""
+printf '%s\\n' "$IVY_ENGINE_MODE" "${{IVY_ENGINE_COMMIT-unset}}" \\
+    "$IVY_ENGINE_UNCOMMITTED" "$PYTHONPATH"
+"""
+        result = subprocess.run(
+            ["bash", "-c", body],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            cwd=str(tmp_path),
+            env={
+                "PATH": f"/usr/bin:/bin:{uv_naming(tmp_path / 'uv')}",
+                "HOME": str(tmp_path),
+                "TMPDIR": str(tmp_path / "tmp"),
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.splitlines(), result.stderr
+
+    def test_a_copy_of_a_submodule_runs_in_place_with_an_unknown_count(
+        self, plugin_root, tmp_path
+    ):
+        """Git answers for the submodule, whose commit the copy need not hold."""
+        outer = tmp_path / "outer"
+        _git(tmp_path, "init", "-q", str(outer))
+        allow = ("-c", "protocol.file.allow=always")
+        engine = str(_engine_repo(tmp_path))
+        _git(outer, *allow, "submodule", "--quiet", "add", engine, "ivy-lsp")
+        copy = outer / "ivy-lsp-copy"
+        shutil.copytree(outer / "ivy-lsp", copy)
+        (copy / "ivy_lsp" / "__init__.py").write_text("COMMITTED = False\n")
+
+        script = plugin_root / "scripts" / "workspace-common.sh"
+        handed, said = self._pin(script, tmp_path, copy)
+
+        assert handed == ["live-fallback", "unset", "unknown", str(copy)]
+        [line] = said.splitlines()
+        assert "not the top of its own git work tree" in line
+        assert f"the live engine tree runs: {copy}" in line
+        assert not list(tmp_path.rglob(".engine-snapshots"))
+
+
 # ---------------------------------------------------------------------------
 # 2026-05-02: SessionStart workspace banner regression
 # ---------------------------------------------------------------------------
@@ -757,8 +831,8 @@ class TestTheCardSaysWhichSelection:
         out = self._run(run_hook, plugin_root, tmp_path, IVY_STARTING_WORKSPACE="bgp")
         assert (
             "Active workspace restored: apt (set by: explicit), this session's own "
-            "choice. Use /set-workspace to change or /clear-workspace to remove "
-            "restrictions." in self._context(out)
+            "choice. Use /set-workspace to choose another for this session or "
+            "/clear-workspace to have none." in self._context(out)
         ), out
         assert "Active workspace: apt." in out.get("systemMessage", ""), out
 
@@ -774,7 +848,7 @@ class TestTheCardSaysWhichSelection:
         out = self._run(run_hook, plugin_root, tmp_path, IVY_STARTING_WORKSPACE="bgp")
         assert (
             "No active workspace: this session cleared its selection. Use "
-            "/set-workspace <protocol> to restrict edits. Available: bgp, apt."
+            "/set-workspace <protocol> to be warned of edits outside it. Available: bgp, apt."
             in self._context(out)
         ), out
 
@@ -800,28 +874,15 @@ class TestTheCardSaysWhichSelection:
     def test_the_selection_is_seeded_as_a_session_section(
         self, run_hook, plugin_root: Path, tmp_path: Path, monkeypatch
     ):
-        """The renderer's partition key: this session's ``selection``, not ``workspace``."""
+        """The renderer's partition key; the hook writes no shared cache file for it."""
         panther_ivy = tmp_path / "panther_ivy"
         write_selection(panther_ivy, self.SID, "apt")
         self._run(run_hook, plugin_root, tmp_path)
 
         monkeypatch.setenv("PANTHER_IVY_STATUSLINE_CACHE_ROOT", str(tmp_path / "cache"))
-        sc = _statusline_cache()
-        session = json.loads(sc.session_path_for(str(panther_ivy), self.SID).read_text())
+        session = json.loads(session_file(panther_ivy, self.SID).read_text())
         assert session["selection"] == {"group": "apt", "set_by": "explicit"}
-        default = json.loads(sc.cache_path_for(str(panther_ivy), "default").read_text())
-        assert "protocol" not in default["workspace"], default
-
-
-def _statusline_cache():
-    """The hooks' statusline cache library, as the hook imports it."""
-    import importlib
-    import sys
-
-    scripts = str(Path(__file__).resolve().parent.parent / "hooks" / "scripts")
-    if scripts not in sys.path:
-        sys.path.insert(0, scripts)
-    return importlib.import_module("lib.statusline_cache")
+        assert not list((tmp_path / "cache").rglob("statusline.json"))
 
 
 # ---------------------------------------------------------------------------
@@ -916,22 +977,38 @@ class TestMcpStatusDoesNotBelieveADeadServersLog:
         server_evidence_seeds.log(_CARD_SID, 4242, "booting\n")
         assert module._mcp_status(_CARD_SID) == ("starting", " (log owner undetermined)")
 
-    def _capture(self, module, monkeypatch) -> tuple[dict, list]:
-        """Capture the two seed writes: ``workspace`` (shared) and ``mcp`` (session)."""
-        shared: dict[str, dict] = {}
+    def test_a_project_that_is_not_panther_seeds_nothing(
+        self, plugin_root, monkeypatch
+    ):
+        module = self._module(plugin_root)
+        session = self._capture(module, monkeypatch)
+        outcomes = module._seed_statusline(
+            "generic",
+            module.SessionSelection(group="bgp", set_by="explicit"),
+            "ready",
+            _CARD_SID,
+        )
+        assert outcomes == []
+        assert session == []
+
+    def _capture(self, module, monkeypatch) -> list:
+        """Capture the seed's two writes to the session's file."""
         session: list[tuple] = []
-        monkeypatch.setattr(
-            module, "_statusline_update_sections", lambda sections: shared.update(sections)
-        )
-        monkeypatch.setattr(
-            module,
-            "_session_update",
-            lambda sid, section, data, **kw: session.append((sid, section, data)),
-        )
-        return shared, session
+
+        class Recorder:
+            def __init__(self, sid):
+                self.sid = sid
+
+            def write(self, sections):
+                session.extend(
+                    (self.sid, name, data) for name, data in sections.items()
+                )
+
+        monkeypatch.setattr(module, "Statusline", Recorder)
+        return session
 
     def test_the_statusline_gets_the_status_without_the_note(
-        self, plugin_root, tmp_path, monkeypatch, server_evidence_seeds
+        self, plugin_root, monkeypatch, server_evidence_seeds
     ):
         """The note is for the card. ``_seed_statusline`` maps the exact strings
         ``ready`` / ``starting``, so a note inside the status would have dropped an
@@ -945,17 +1022,14 @@ class TestMcpStatusDoesNotBelieveADeadServersLog:
         self._owner(plugin_root, monkeypatch, "unknown")
         module = self._module(plugin_root)
         server_evidence_seeds.log(_CARD_SID, 4242, "[MCP-READY] tools registered\n")
-        shared, session = self._capture(module, monkeypatch)
+        session = self._capture(module, monkeypatch)
         status, _note = module._mcp_status(_CARD_SID)
         module._seed_statusline(
-            str(tmp_path),
             "panther",
             module.SessionSelection(group="bgp", set_by="explicit"),
             status,
             _CARD_SID,
         )
-        assert "mcp" not in shared
-        assert shared["workspace"]["root"] == str(tmp_path)
         assert session == [
             (_CARD_SID, "selection", {"group": "bgp", "set_by": "explicit"}),
             (_CARD_SID, "mcp", {"status": "starting", "provisional": True}),
@@ -964,19 +1038,17 @@ class TestMcpStatusDoesNotBelieveADeadServersLog:
     @pytest.mark.parametrize(
         "status", ["not started", "stale (previous server)", "anything else"]
     )
-    def test_no_hard_evidence_writes_no_mcp(self, plugin_root, tmp_path, monkeypatch, status):
+    def test_no_hard_evidence_writes_no_mcp(self, plugin_root, monkeypatch, status):
         """P1: detect.py reads mtimes only, never ``ps``, so it holds no hard evidence of death;
         a status that is neither ``ready`` nor ``starting`` seeds no ``mcp`` at all."""
         module = self._module(plugin_root)
-        shared, session = self._capture(module, monkeypatch)
+        session = self._capture(module, monkeypatch)
         module._seed_statusline(
-            str(tmp_path),
             "panther",
             module.SessionSelection(group="bgp", set_by="explicit"),
             status,
             _CARD_SID,
         )
-        assert "workspace" in shared
         # The selection is seeded whatever the server's status; no mcp is.
         assert session == [
             (_CARD_SID, "selection", {"group": "bgp", "set_by": "explicit"})
@@ -1031,19 +1103,18 @@ class TestMcpStatusDoesNotBelieveADeadServersLog:
         server_evidence_seeds.log("a-peer-session", 4242, "[MCP-READY] tools registered\n")
         assert module._mcp_status(_CARD_SID) == ("not started", "")
 
-    def test_a_payload_naming_no_session_is_not_judged(self, plugin_root, tmp_path, monkeypatch):
+    def test_a_payload_naming_no_session_is_not_judged(self, plugin_root, monkeypatch):
         """No session, no server of its own; the cache maps the words to ``unknown``."""
         module = self._module(plugin_root)
         status, note = module._mcp_status(None)
         assert (status, note) == ("not judged (the hook input names no session)", "")
-        shared, session = self._capture(module, monkeypatch)
-        module._seed_statusline(
-            str(tmp_path),
+        session = self._capture(module, monkeypatch)
+        outcomes = module._seed_statusline(
             "panther",
             module.SessionSelection(group="bgp", set_by="explicit"),
             status,
             None,
         )
-        # No session, no session file: the workspace section alone.
-        assert set(shared) == {"workspace"}
+        # No session, no session file: nothing to seed.
+        assert outcomes == []
         assert session == []

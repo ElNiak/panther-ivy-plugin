@@ -32,15 +32,15 @@ This skill consolidates four lifecycle-related knowledge surfaces invoked when v
 - `references/mapping-claim.md` — claim-discussion template for `ivy_extract_requirements` or RFC mapping decisions.
 - `references/coverage-claim.md` — claim-discussion template for `ivy_coverage(mode="gaps")` results.
 
-If verification fails but no counterexample is present, the failure is likely a type error, unresolved symbol, or Z3 timeout — load `methodology` instead. For C++ serializer / deserializer state-machine issues, the methodology routes to `ivy-syntax` → `references/serializer-patterns.md`. For the full 9-step health-check runbook (log paths, common failures, process liveness), dispatch the triage agent via `Agent(subagent_type="panther-ivy-plugin:ivy-triage-agent", prompt="Run the 9-step Ivy LSP + MCP health-check runbook.")`.
+If verification fails but no counterexample is present, the failure is likely a type error, unresolved symbol, or Z3 timeout — load `methodology` instead. For C++ serializer / deserializer state-machine issues, the methodology routes to `ivy-syntax` → `references/serializer-patterns.md`. For the full 9-step health-check runbook (log paths, common failures, process liveness), the triage agent runs it: the user types `/nct-health`, or a specialist names it in its hint, `triage: <what looks broken>`.
 
 ## Integration
 
-- **Loaded by:** `verify` (Phase 6 Diagnose), `build` (Phase 3 on compile error), `review` (Phase 3 on contested findings); G4 verification critics, G5 trace-analysis critics, and the `ivy-reviewer-agent` / `ivy-refiner-agent` agents during their dispatch phases.
+- **Loaded by:** `refine` (Phase 6 Diagnose), `build` (Phase 3 on compile error), `review` (Phase 3 on contested findings); G4 verification critics, G5 trace-analysis critics, and the `ivy-reviewer-agent` / `ivy-refiner-agent` agents during their dispatch phases.
 - **Precedes:** the G4 verification gate cites `references/debugging-methodology.md` (catalog entry `#405`); fixes proposed without those steps are UNSOUND by gate criteria.
 
 **Related skills:** `ivy-syntax` (language reference), `ivy-toolkit` (MCP tool inventory), `methodology` (verification-cycle context, per-methodology counterexample interpretation), `.claude/rules/gate-verdicts.md` (adversarial-gate discipline layer).
 
 **Related agents:** `ivy-refiner-agent` (automated diagnosis — consumes the catalog and the debugging methodology), `ivy-reviewer-agent` (adversarial review — consumes the catalog and the claim-discussion templates).
 
-**MCP tools used:** `ivy_verify` (counterexample source), `ivy_diagnostics` (structural check + full diagnostic array), `ivy_model_info` (symbol look-up), `ivy_visualize(mode="state_machine")` (state-transition view), `ivy_coverage(mode="gaps")` (gap discovery); LSP `hover` / `findReferences` / `goToDefinition` (symbol look-up across includes).
+**MCP tools used:** `ivy_verify` (counterexample source), `ivy_diagnostics` (structural check + full diagnostic array), `ivy_model_info` (symbol look-up), `ivy_visualize(mode="state_machine")` (state-transition view), `ivy_coverage(mode="gaps")` (gap discovery); LSP `hover` / `findReferences` / `goToDefinition` (symbol look-up across includes). A specialist that does not hold one of them hands the look-up back in `next_dispatch_hint`.

@@ -1,9 +1,9 @@
 """Tests for hooks/scripts/mcp/unknown-params.py and lib/hook_utils/tool_params.py.
 
-The guard exists because of one measured fact (wire probe
-``unknown-key-20260910-124020``): Claude Code sends an ivy-tools call with an
-undeclared parameter unchanged, the engine's argument model drops the key, and
-the tool runs with its defaults. Two things are pinned here:
+Claude Code sends an ivy-tools call with an undeclared parameter unchanged
+(wire probe ``unknown-key-20260910-124020``). The server refuses it and runs
+nothing; an engine from before that drops the key, and the tool runs with its
+defaults. The guard says both before the call. Two things are pinned here:
 
 * the hook's behaviour on the four inputs it can receive -- a non-ivy-tools
   call, an ivy-tools call it knows with clean parameters, one with undeclared
@@ -18,16 +18,14 @@ the tool runs with its defaults. Two things are pinned here:
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
 from tests import _parity
+from tests._hook_run import run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -45,51 +43,13 @@ from lib.hook_utils.tool_params import (  # noqa: E402
 _PREFIX = "mcp__plugin_panther-ivy-plugin_ivy-tools__"
 
 
-def _load_hook_module():
-    """Import the hyphenated hook script so its helpers can be called directly."""
-    spec = importlib.util.spec_from_file_location("ivy_unknown_params_hook", HOOK)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def test_card_survives_a_tool_absent_from_the_table() -> None:
-    """``_card`` composes a card for a tool the table does not declare.
-
-    ``main`` guards the unknown-tool case before it reaches ``_card``, so the
-    ``TOOL_PARAMS[tool]`` subscript was unreachable *today* — and a guard one
-    caller away is not a property. Regenerating the table against a renamed
-    engine tool, or a second caller, turns it into a ``KeyError`` inside a
-    PreToolUse hook. The ``declared:`` line is the only part that needs the
-    table, so it is the only part that is dropped.
-    """
-    mod = _load_hook_module()
-    card = mod._card("no_such_tool", ["target"])
-    assert "no_such_tool does not declare: target" in card
-    assert "declared:" not in card
-
-
-def test_card_lists_declared_parameters_for_a_known_tool() -> None:
-    """The ``declared:`` line survives for every tool the table does carry."""
-    mod = _load_hook_module()
-    card = mod._card("ivy_workspace", ["target"])
-    assert f"  declared: {', '.join(TOOL_PARAMS['ivy_workspace'])}" in card
-
-
 def _run_hook(tmp_path: Path, payload: dict) -> dict:
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-    env["IVY_OBSERVABILITY_DIR"] = str(tmp_path / "obs")
-    proc = subprocess.run(
-        [sys.executable, str(HOOK)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=20,
-        env=env,
-    )
+    env = {
+        "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
+        "IVY_WORKSPACE_ROOT": str(tmp_path),
+        "IVY_OBSERVABILITY_DIR": str(tmp_path / "obs"),
+    }
+    proc = run_hook_script(HOOK, payload, env=env, raw=True)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
@@ -120,19 +80,56 @@ def test_unknown_parameters_is_empty_for_a_tool_it_does_not_know() -> None:
         ("ivy_workflow_state", "payload"),
     ],
 )
-def test_card_gives_no_hint_for_a_parameter_name_no_tool_declares(tool: str, key: str) -> None:
+def test_card_gives_no_hint_for_a_parameter_name_no_tool_declares(
+    tmp_path: Path, tool: str, key: str
+) -> None:
     """A name that was a parameter once gets the same card as any other undeclared key.
 
-    The card still names the dropped key and lists what the tool does declare, so the
+    The card still names the undeclared key and lists what the tool does declare, so the
     model can re-issue the call; it carries no ``->`` line, because nothing declared is
     close to these names by spelling.
     """
-    mod = _load_hook_module()
-    card = mod._card(tool, [key])
+    out = _run_hook(
+        tmp_path,
+        {"session_id": "s", "tool_name": f"{_PREFIX}{tool}", "tool_input": {key: "x"}},
+    )
+    card = out["hookSpecificOutput"]["additionalContext"]
     assert f"{tool} does not declare: {key}." in card
     assert f"  declared: {', '.join(TOOL_PARAMS[tool])}" in card
     assert not [line for line in card.splitlines() if "->" in line]
     assert suggest_parameter(tool, key) is None
+
+
+_OLDER_SERVER = "whose ivy_index lists no action builds instead: /mcp comes first there."
+
+
+def test_the_card_for_an_index_call_says_what_an_older_server_does_with_action(
+    tmp_path: Path,
+) -> None:
+    """The card declares ``action``, and a server without it would build for any value."""
+    out = _run_hook(
+        tmp_path,
+        {
+            "session_id": "s",
+            "tool_name": f"{_PREFIX}ivy_index",
+            "tool_input": {"protocol": "bgp", "status": True},
+        },
+    )
+    card = out["hookSpecificOutput"]["additionalContext"].splitlines()
+    declared = card.index("  declared: protocol, action, fast, force")
+    assert card[declared + 1].endswith(_OLDER_SERVER)
+
+
+def test_no_other_tools_card_speaks_of_an_older_index_tool(tmp_path: Path) -> None:
+    out = _run_hook(
+        tmp_path,
+        {
+            "session_id": "s",
+            "tool_name": f"{_PREFIX}ivy_status",
+            "tool_input": {"banana": 1},
+        },
+    )
+    assert "ivy_index" not in out["hookSpecificOutput"]["additionalContext"]
 
 
 def test_suggest_parameter_catches_a_near_miss_by_spelling() -> None:
@@ -162,8 +159,11 @@ def test_hook_warns_and_never_denies_on_an_undeclared_parameter(tmp_path: Path) 
     assert "updatedInput" not in hso
     assert out["systemMessage"].startswith("[ivy-params] ivy_workspace")
     assert "protocol" in out["systemMessage"]
+    assert "the server refuses such a call" in out["systemMessage"]
     card = hso["additionalContext"]
-    assert "ran with its defaults" in card
+    assert "The server refuses such a call: it answers ERROR invalid_argument and runs nothing" in card
+    assert "an older one dropped the parameter, and the result does NOT reflect it" in card
+    assert "a newer one may have it" in card
     assert "protocol= ->" not in card
     assert "declared: action, group, relative_path, roles" in card
 

@@ -18,10 +18,9 @@ from pathlib import Path
 
 import pytest
 from tests._launchers import env_value, ivy_server_launch, serena_launch
+from tests._shared_helpers import LAUNCHERS
 
 pytestmark = pytest.mark.unit
-
-LAUNCHERS = ["lsp", "mcp", "serena"]
 
 
 def _panther_ivy_workspace(tmp_path: Path) -> Path:

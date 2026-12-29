@@ -123,8 +123,7 @@ from lib.hook_utils import (
     run_hook_main,
 )
 from lib import mcp_heal, server_evidence
-from lib.statusline_cache import UNCHANGED, WriteOutcome
-from lib.statusline_cache import update_session_section_from_hook as _session_update
+from lib.statusline_cache import UNCHANGED, Statusline, WriteOutcome
 
 # The session's PID files and MCP log (in its Session folder), the port directory -- and
 # ``IVY_OBSERVABILITY_DIR`` and ``IVY_LSP_RUNTIME_DIR`` that redirect them -- are owned by
@@ -155,8 +154,8 @@ _LOG_HEADER_RE = re.compile(
 
 # What each definitive failure means, in words, for the user's line (Statusline Repair ticket 60,
 # plan-time ruling P1). The keys are the ``last_error`` tokens ``main`` records beside ``down``.
-# ``died`` is what a crash leaves; Claude Code usually relaunches the server on the
-# next call, which this hook cannot know yet, so the words claim no relaunch (ticket 45's R2).
+# ``died`` is what a crash leaves; in a headless session Claude Code relaunches the server on
+# the next call, which this hook cannot know yet, so the words claim no relaunch (ticket 45's R2).
 _FAILURE_CAUSES = {
     "died": "this session's MCP server process is dead",
     "tcp-unreachable": "this workspace's MCP sidecar port refuses connections",
@@ -531,12 +530,12 @@ def _unchanged_since_read(port: server_evidence.PortEvidence) -> bool:
 def _kept_down(recorded: WriteOutcome) -> bool:
     """True when ``recorded`` is a skipped write that left a recorded ``down`` in place.
 
-    A one-section write's ``previous`` is that section's value as read under the lock.
+    The outcome's prior ``mcp`` is the section as read under the lock.
     """
     return (
         not recorded.written
         and recorded.reason == UNCHANGED
-        and mcp_heal.records_down(recorded.previous)
+        and mcp_heal.records_down(recorded.prior("mcp"))
     )
 
 
@@ -548,7 +547,7 @@ def _record_mcp_status(session_id: str, data: dict) -> WriteOutcome:
     a ``latency_ms`` an earlier probe measured. An ``unknown`` never replaces a
     recorded ``down``: keep-down (``lib/mcp_heal.py``) is the write's condition,
     checked under the cache lock, and a skipped write's outcome is
-    ``written=False, reason=UNCHANGED`` with the kept section as ``previous``.
+    ``written=False, reason=UNCHANGED`` with the kept section in ``previous``.
 
     ``mcp`` describes **this session's own server** (Statusline Repair ticket 10,
     Q1 and Q9, landed by 19), so it is filed in the session's file,
@@ -568,7 +567,7 @@ def _record_mcp_status(session_id: str, data: dict) -> WriteOutcome:
         Statusline Repair ticket 12 this returned the path the hook computed
         for itself, so a write that failed was cited as recorded.
     """
-    return _session_update(session_id, "mcp", data, skip_if=mcp_heal.keep_down(data))
+    return Statusline(session_id).write({"mcp": data}, skip_if=mcp_heal.keep_down(data))
 
 
 def main():

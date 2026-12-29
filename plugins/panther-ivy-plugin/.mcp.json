@@ -3,6 +3,7 @@
     "ivy-tools": {
       "command": "bash",
       "args": [
+        "-p",
         "${CLAUDE_PLUGIN_ROOT}/scripts/start-ivy-server.sh",
         "--mode",
         "mcp"
@@ -24,6 +25,7 @@
     "serena": {
       "command": "bash",
       "args": [
+        "-p",
         "${CLAUDE_PLUGIN_ROOT}/scripts/start-serena.sh"
       ],
       "env": {

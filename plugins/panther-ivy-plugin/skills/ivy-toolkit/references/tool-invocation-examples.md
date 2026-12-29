@@ -43,7 +43,7 @@ mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_propagation(
 ```
 Returns the `auto_propagate` / `manual_review` / `unaffected` classification. Single source of truth for which files to edit on a type change; see the `propagation-patterns` skill (Authority Rule) for the full rule set. The skill must not independently classify files.
 
-Variants and serdes modes use the same call shape with `mode="variants"` or `mode="serdes"`. Both are FAST tier and do not require the impact-mode arguments.
+Variants and serdes modes use the same call shape with `mode="variants"` or `mode="serdes"`. Both have the tier `fast` and do not require the impact-mode arguments.
 
 ## ivy_iut_test
 
@@ -54,7 +54,7 @@ mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_iut_test(
   iut_name="<iut>"
 )
 ```
-The active workspace must be set via `ivy_workspace(action="set", group="<protocol>")` before invocation. Exit-code interpretation and the 9-step output analysis procedure are documented in the `verify` skill's `references/iut-output-analysis.md`.
+The active workspace must be set via `ivy_workspace(action="set", group="<protocol>")` before invocation. Exit-code interpretation and the 9-step output analysis procedure are documented in `skills/experiment-ops/references/iut-output-analysis.md`.
 
 ## ivy_compile
 
@@ -64,7 +64,7 @@ mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_compile(
   target="test"
 )
 ```
-Produces a test-mode binary. Compilation failures return `diagnostics`; consult the `ivy-debugging-methodology` skill for the pre-fix research workflow.
+Produces a test-mode binary. Compilation failures return `diagnostics`; consult `skills/verification-failures/references/debugging-methodology.md` for the pre-fix research.
 
 ## See also
 

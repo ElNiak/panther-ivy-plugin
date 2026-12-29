@@ -5,6 +5,8 @@ entries across one live file and seven archives), not a hypothetical one.
 """
 from __future__ import annotations
 
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -25,10 +27,13 @@ from lib.workflow_state.journal import (  # noqa: E402
 from lib.workflow_state.schema import (  # noqa: E402
     JournalUnreadableError,
     dump_entries,
+    leads_nowhere,
     load_entries,
 )
 
 _CORRUPT = "{ this is not: valid: yaml: ["
+#: The bytes of a journal that cannot be read: no YAML, not UTF-8, and no such date.
+_UNREADABLE = (_CORRUPT.encode(), b"- caf\xe9\n", b"- ts: 2026-99-99\n")
 
 
 def _journal(protocol_dir: Path) -> Path:
@@ -42,14 +47,14 @@ def _drain_for(fn) -> list[str]:
     and ``context.py`` bind ``push_warning`` at their own import, so the buffer
     a lazily imported function writes to is the one that was live when ITS
     module was imported. After a peer test purges ``lib.*`` from
-    ``sys.modules`` (``test_tree_check.py``'s autouse teardown does), that lazy
-    import builds fresh modules, while this file's module-level
-    ``drain_warnings`` still drains the buffer bound at collection -- which is
+    ``sys.modules`` (``test_tree_check.py``'s autouse teardown did, before it put
+    them back), that lazy import builds fresh modules, while this file's
+    module-level ``drain_warnings`` still drains the buffer bound at collection -- which is
     how the serial pair ``test_tree_check.py`` then this file failed two cases
     here, each green alone (hook-review ticket 44; ticket 22 fixed the same
     class in ``test_observability.py``). A call-time
-    ``import_module("lib.hook_utils")`` is not enough on its own: the suite's
-    other purgers remove ``lib.hook_utils*`` only, leaving a cached journal
+    ``import_module("lib.hook_utils")`` is not enough on its own: some
+    test files drop ``lib.hook_utils`` alone, leaving a cached journal
     module bound to the OLD buffer while the import returns a new one. Going
     through the function's own globals meets its ``push_warning`` on the one
     object whichever purger ran first. Tests that use the module-level imports
@@ -147,7 +152,7 @@ def test_rotation_keeps_legacy_rows_spelled_as_written(tmp_path):
 # Hook-review ticket 44: an idempotent writer's "already recorded?" check and
 # its append must share one critical section, and `journal_lock` is not
 # reentrant, so the check runs inside the append. The race itself is pinned by
-# tests/test_g1_blueprint_done_hook.py with real processes.
+# tests/test_phase_gates_hook.py with real processes.
 
 
 def test_skip_if_declines_with_none_and_writes_nothing(tmp_path):
@@ -218,12 +223,74 @@ def test_load_entries_returns_empty_for_missing_file(tmp_path):
     assert load_entries(tmp_path / "absent.yaml") == []
 
 
-def test_append_quarantines_corrupt_journal_instead_of_overwriting(tmp_path):
+def test_load_entries_returns_empty_in_a_linked_state_folder_with_no_journal(tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / ".panther-ivy").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    assert load_entries(_journal(tmp_path)) == []
+
+
+@pytest.mark.parametrize("name", [".panther-ivy", ".panther-ivy/workflow-journal.yaml"])
+def test_load_entries_raises_on_a_link_that_leads_nowhere(tmp_path, name):
+    link = tmp_path / name
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(tmp_path / "gone")
+    with pytest.raises(JournalUnreadableError, match="cannot read journal at .*No such file"):
+        load_entries(_journal(tmp_path))
+
+
+def test_load_entries_raises_on_a_link_that_leads_to_itself(tmp_path):
+    journal = _journal(tmp_path)
+    journal.parent.mkdir(parents=True)
+    journal.symlink_to(journal)
+    with pytest.raises(JournalUnreadableError, match="cannot read journal at .*symbolic links"):
+        load_entries(journal)
+
+
+def test_load_entries_raises_when_the_state_folder_is_a_file(tmp_path):
+    (tmp_path / ".panther-ivy").write_text("a file, where the folder should be")
+    with pytest.raises(JournalUnreadableError, match="cannot read journal at .*Not a directory"):
+        load_entries(_journal(tmp_path))
+
+
+def test_load_entries_raises_when_the_state_folder_may_not_be_searched(tmp_path, monkeypatch):
+    """What a state folder with no rights gives, staged so that root sees it too."""
+    journal = _journal(tmp_path)
+    stat = Path.stat
+
+    def refused(path, **kwargs):
+        if path == journal:
+            raise PermissionError(13, "Permission denied", str(path))
+        return stat(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", refused)
+    with pytest.raises(JournalUnreadableError, match="cannot read journal at .*Permission denied"):
+        load_entries(journal)
+
+
+def test_append_moves_a_journal_link_that_leads_nowhere_aside(tmp_path):
+    from lib.workflow_state.journal import append_journal_event
+
+    _drain_for(append_journal_event)
+    journal = _journal(tmp_path)
+    journal.parent.mkdir(parents=True)
+    journal.symlink_to(tmp_path / "gone.yaml")
+
+    assert append_journal_event(str(tmp_path), "turn_end", {"reason": "clean_stop"}, "refine", "1")
+
+    (aside,) = journal.parent.glob("*.corrupt-*")
+    assert aside.readlink() == tmp_path / "gone.yaml"
+    assert not journal.is_symlink()
+    assert [entry["type"] for entry in load_entries(journal)] == ["turn_end"]
+    assert any(aside.name in warning for warning in _drain_for(append_journal_event))
+
+
+@pytest.mark.parametrize("corrupt", _UNREADABLE, ids=["yaml", "utf-8", "date"])
+def test_append_quarantines_corrupt_journal_instead_of_overwriting(tmp_path, corrupt):
     """The 826-entry data-loss defect: an unparseable journal must be kept."""
     drain_warnings()
     panther = tmp_path / ".panther-ivy"
     panther.mkdir(parents=True)
-    _journal(tmp_path).write_text(_CORRUPT)
+    _journal(tmp_path).write_bytes(corrupt)
 
     ok = append_journal_event(
         str(tmp_path),
@@ -236,7 +303,7 @@ def test_append_quarantines_corrupt_journal_instead_of_overwriting(tmp_path):
     assert ok is True
     quarantined = list(panther.glob("workflow-journal.yaml.corrupt-*"))
     assert len(quarantined) == 1, "corrupt bytes must be preserved, not discarded"
-    assert quarantined[0].read_text() == _CORRUPT
+    assert quarantined[0].read_bytes() == corrupt
 
     entries = yaml.safe_load(_journal(tmp_path).read_text())
     assert len(entries) == 1
@@ -246,6 +313,180 @@ def test_append_quarantines_corrupt_journal_instead_of_overwriting(tmp_path):
     assert any(
         "corrupt-" in w for w in warnings
     ), f"the operator must be told where the bytes went; got {warnings}"
+
+
+#: A payload the C parser reads and the dumper cannot write back.
+_DEEP = "{deep: " + "[" * 3000 + "]" * 3000 + "}"
+
+
+def test_append_moves_a_journal_it_cannot_write_back_aside(tmp_path):
+    drain_warnings()
+    journal = _journal(tmp_path)
+    journal.parent.mkdir(parents=True)
+    old = f"- {{type: decision, payload: {_DEEP}}}\n".encode()
+    journal.write_bytes(old)
+    assert [e["type"] for e in get_journal_entries(str(tmp_path))] == ["decision"]
+
+    assert append_journal_event(str(tmp_path), "turn_end", {"reason": "clean_stop"}, "refine", "1")
+
+    (aside,) = journal.parent.glob("workflow-journal.yaml.corrupt-*")
+    assert aside.read_bytes() == old
+    assert [e["type"] for e in load_entries(journal)] == ["turn_end"]
+    (warning,) = drain_warnings()
+    assert "nests too deep to be written back" in warning and aside.name in warning
+
+
+def test_a_new_row_too_deep_to_write_leaves_the_journal_where_it_is(tmp_path):
+    """The dumper raises the same error, but the fault is the caller's row."""
+    dump_entries(_journal(tmp_path), [_entry(1)])
+    before = _journal(tmp_path).read_bytes()
+    row = yaml.load(_DEEP, Loader=yaml.CSafeLoader)
+
+    with pytest.raises(RecursionError):
+        append_journal_event(str(tmp_path), "progress", row, "refine", "1")
+
+    assert _journal(tmp_path).read_bytes() == before
+    assert list(_journal(tmp_path).parent.glob("*.corrupt-*")) == []
+
+
+def test_a_rotation_onto_an_archive_it_cannot_write_back_is_skipped(tmp_path):
+    drain_warnings()
+    dump_entries(_journal(tmp_path), [_entry(i) for i in range(5)])
+    before = _journal(tmp_path).read_bytes()
+    rotate_journal(str(tmp_path), max_entries=2)
+    (archive,) = (tmp_path / ".panther-ivy" / "journal-archive").iterdir()
+    old = f"- {{type: decision, payload: {_DEEP}}}\n"
+    archive.write_text(old)
+    _journal(tmp_path).write_bytes(before)
+
+    rotate_journal(str(tmp_path), max_entries=2)
+
+    assert (archive.read_text(), _journal(tmp_path).read_bytes()) == (old, before)
+    (warning,) = drain_warnings()
+    assert "skipping rotation: " in warning and "nests too deep" in warning
+
+
+def test_a_rotation_into_a_folder_link_that_leads_nowhere_is_skipped(tmp_path):
+    drain_warnings()
+    dump_entries(_journal(tmp_path), [_entry(i) for i in range(5)])
+    before = _journal(tmp_path).read_bytes()
+    folder = tmp_path / ".panther-ivy" / "journal-archive"
+    folder.symlink_to(tmp_path / "gone")
+
+    rotate_journal(str(tmp_path), max_entries=2)
+
+    assert _journal(tmp_path).read_bytes() == before
+    assert folder.is_symlink() and not folder.exists()
+    (warning,) = drain_warnings()
+    assert "skipping rotation: " in warning
+
+
+def _nested(levels: int) -> dict:
+    value: list = []
+    for _ in range(levels):
+        value = [value]
+    return {"kind": "x", "deep": value}
+
+
+#: Nestings from one the dumper writes to one it does not, whatever the stack a test runs on. Every
+#: one is tried: near the limit, a few frames more or less change what can be written.
+_LEVELS = range(100, 421)
+
+
+def test_no_new_row_moves_a_healthy_journal_aside(tmp_path):
+    """The new row is at fault at every nesting, up to the last one the dumper writes."""
+    refused = set()
+    for levels in _LEVELS:
+        dump_entries(_journal(tmp_path), [_entry(i) for i in range(5)])
+        before = _journal(tmp_path).read_bytes()
+        try:
+            append_journal_event(str(tmp_path), "progress", _nested(levels), "refine", "1")
+        except RecursionError:
+            refused.add(levels)
+            assert _journal(tmp_path).read_bytes() == before, levels
+        else:
+            assert len(load_entries(_journal(tmp_path))) == 6, levels
+        names = {p.name for p in _journal(tmp_path).parent.iterdir()}
+        assert names == {"workflow-journal.yaml", "workflow-journal.yaml.lock"}, levels
+    assert refused == set(range(min(refused), _LEVELS.stop)) and min(refused) > _LEVELS.start
+
+
+def test_an_old_row_never_stops_the_append_whatever_its_nesting(tmp_path):
+    """A journal is moved aside at the first nesting it cannot be written back with."""
+    moved = set()
+    for levels in _LEVELS:
+        home = tmp_path / str(levels)
+        journal = _journal(home)
+        journal.parent.mkdir(parents=True)
+        journal.write_text(f"- {{type: decision, payload: {json.dumps(_nested(levels))}}}\n")
+        assert append_journal_event(str(home), "turn_end", {"reason": "clean_stop"}, "refine", "1")
+        aside = list(journal.parent.glob("*.corrupt-*"))
+        types = [e["type"] for e in load_entries(journal)]
+        assert types == (["turn_end"] if aside else ["decision", "turn_end"]), levels
+        if aside:
+            moved.add(levels)
+    assert moved == set(range(min(moved), _LEVELS.stop)) and min(moved) > _LEVELS.start
+
+
+def test_a_new_row_too_deep_to_write_leaves_a_journal_as_deep_where_it_is(tmp_path):
+    """Moved aside, the journal would leave nothing behind: the row cannot start a fresh one."""
+    refused = set()
+    for levels in _LEVELS:
+        home = tmp_path / str(levels)
+        journal = _journal(home)
+        journal.parent.mkdir(parents=True)
+        old = f"- {{type: decision, payload: {json.dumps(_nested(levels))}}}\n"
+        journal.write_text(old)
+        try:
+            append_journal_event(str(home), "progress", _nested(levels), "refine", "1")
+        except RecursionError:
+            refused.add(levels)
+            assert journal.read_text() == old, levels
+            assert list(journal.parent.glob("*.corrupt-*")) == [], levels
+    assert refused == set(range(min(refused), _LEVELS.stop)) and min(refused) > _LEVELS.start
+
+
+def test_a_journal_another_writer_started_meanwhile_is_kept(tmp_path, monkeypatch):
+    """The deep journal is moved aside by a writer that takes no lock; its fresh row stays."""
+    journal = _journal(tmp_path)
+    journal.parent.mkdir(parents=True)
+    journal.write_text(f"- {{type: decision, payload: {_DEEP}}}\n")
+
+    def already_moved(path, target):
+        dump_entries(path, [_entry(7)])
+        raise FileNotFoundError(2, "No such file or directory", str(path))
+
+    monkeypatch.setattr(Path, "rename", already_moved)
+    assert append_journal_event(str(tmp_path), "turn_end", {"reason": "clean_stop"}, "refine", "1")
+    first, second = load_entries(journal)
+    assert first == _entry(7) and second["type"] == "turn_end"
+
+
+def test_a_rotation_that_cannot_write_the_kept_half_changes_nothing(tmp_path):
+    """At each nesting the journal is rotated whole or not at all."""
+    drain_warnings()
+    skipped = set()
+    for levels in _LEVELS:
+        home = tmp_path / str(levels)
+        journal = _journal(home)
+        journal.parent.mkdir(parents=True)
+        flow = json.dumps([_entry(0), _entry(1), _entry(2) | {"payload": _nested(levels)}])
+        journal.write_text(flow)
+
+        rotate_journal(str(home), max_entries=2)
+
+        warnings = drain_warnings()
+        archives = list((journal.parent / "journal-archive").glob("*"))
+        if warnings:
+            skipped.add(levels)
+            assert "skipping rotation: " in warnings[0] and "nests too deep" in warnings[0]
+            assert (journal.read_text(), archives) == (flow, []), levels
+        else:
+            assert len(load_entries(journal)) == 2, levels
+            assert load_entries(archives[0]) == [_entry(0)], levels
+        names = {p.name for p in journal.parent.iterdir()} - {"journal-archive"}
+        assert names == {"workflow-journal.yaml", "workflow-journal.yaml.lock"}, levels
+    assert skipped == set(range(min(skipped), _LEVELS.stop)) and min(skipped) > _LEVELS.start
 
 
 class _Unserializable:
@@ -318,15 +559,201 @@ def test_rotate_does_not_truncate_the_journal_when_the_journal_write_fails(
 
     monkeypatch.setattr(schema_mod.os, "replace", _fail_on_journal)
 
-    with pytest.raises(OSError):
-        rotate_journal(str(tmp_path))
+    _drain_for(rotate_journal)
+    rotate_journal(str(tmp_path))
 
+    (warning,) = _drain_for(rotate_journal)
+    assert "not rotated: OSError: simulated crash" in warning
     assert len(load_entries(_journal(tmp_path))) == 250, (
         "a failed journal write must leave the journal intact; the archived "
         "half is recoverable from the archive file"
     )
     leftovers = [p.name for p in panther.rglob("*") if ".tmp" in p.name]
     assert not leftovers, f"the temp file must be cleaned up; found {leftovers}"
+
+
+def _refuse_writes_of(journal: Path, monkeypatch) -> None:
+    """Every later write of *journal* fails; one of any other file is made."""
+    real_replace = os.replace
+
+    def refused(src, dst):
+        # The real journal alone: the kept half's trial beside it is written.
+        if Path(dst) == journal:
+            raise OSError("no space left")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", refused)
+
+
+def test_a_rotation_tried_again_archives_each_row_once(tmp_path, monkeypatch):
+    """The archive was written and the journal was not, so the same half comes round again.
+
+    A row is known by its id, also when it changed after it was archived. Rows with no id of
+    their own are compared whole, and two of them that are alike in one half are two rows.
+    """
+    drain_warnings()
+    journal = _journal(tmp_path)
+    no_id = {"ts": "2026-05-01T00:00:00+00:00", "type": "decision", "payload": {}}
+    older = [_entry(0), no_id, no_id, "bare text", _entry(4) | {"event_id": ["a", "list"]}]
+    rows = older + [_entry(i) for i in range(5, 10)]
+    dump_entries(journal, rows)
+    with monkeypatch.context() as broken:
+        _refuse_writes_of(journal, broken)
+        for _ in range(3):
+            rotate_journal(str(tmp_path), max_entries=5)
+        (archive,) = (journal.parent / "journal-archive").iterdir()
+        assert load_entries(archive) == rows[:5]
+        assert load_entries(journal) == rows
+
+    rows += [_entry(10), _entry(11)]
+    dump_entries(journal, [rows[0] | {"session_id": "stamped-later"}, *rows[1:]])
+    rotate_journal(str(tmp_path), max_entries=5)
+    assert load_entries(archive) == rows[:6]
+    assert load_entries(journal) == rows[6:]
+    assert len(drain_warnings()) == 3
+
+
+def _earlier_archive(protocol_dir: Path, day: str, rows: list) -> Path:
+    """An archive of an earlier day, as a rotation of that day left it."""
+    archive = _journal(protocol_dir).parent / "journal-archive" / f"{day}.yaml"
+    dump_entries(archive, rows)
+    return archive
+
+
+def _archive_of_today(folder: Path, *earlier: Path) -> Path:
+    (today,) = set(folder.iterdir()) - set(earlier)
+    return today
+
+
+def test_a_rotation_tried_again_on_a_later_day_archives_each_row_once(tmp_path):
+    """The archive of the day before holds rows that its rotation could not take out."""
+    drain_warnings()
+    journal = _journal(tmp_path)
+    no_id = {"ts": "2026-05-01T00:00:00+00:00", "type": "decision", "payload": {}}
+    rows = [_entry(0), no_id, "bare text", *(_entry(i) for i in range(3, 12))]
+    earlier = _earlier_archive(tmp_path, "2026-05-02", rows[:4])
+    dump_entries(journal, [rows[0] | {"session_id": "stamped-later"}, *rows[1:]])
+
+    rotate_journal(str(tmp_path), max_entries=5)
+
+    today = _archive_of_today(earlier.parent, earlier)
+    assert load_entries(earlier) == rows[:4]
+    assert load_entries(today) == rows[4:6]
+    assert load_entries(journal) == rows[6:]
+    assert drain_warnings() == []
+
+
+def test_a_rotation_tried_twice_on_the_later_day_archives_each_row_once(tmp_path, monkeypatch):
+    """The day's own archive is there by then, and the one of the day before is still read."""
+    drain_warnings()
+    journal = _journal(tmp_path)
+    rows = [_entry(i) for i in range(10)]
+    earlier = _earlier_archive(tmp_path, "2026-05-02", rows[:3])
+    dump_entries(journal, rows)
+    with monkeypatch.context() as broken:
+        _refuse_writes_of(journal, broken)
+        rotate_journal(str(tmp_path), max_entries=5)
+    today = _archive_of_today(earlier.parent, earlier)
+    assert load_entries(today) == rows[3:5]
+    assert load_entries(journal) == rows
+
+    rotate_journal(str(tmp_path), max_entries=5)
+
+    assert load_entries(today) == rows[3:5]
+    assert load_entries(earlier) == rows[:3]
+    assert load_entries(journal) == rows[5:]
+    (warning,) = drain_warnings()
+    assert "no space left" in warning
+
+
+def test_a_rotation_whose_rows_an_earlier_day_holds_writes_no_archive(tmp_path):
+    """An empty archive would be the newest one, and hide the rows from the next rotation."""
+    journal = _journal(tmp_path)
+    rows = [_entry(i) for i in range(6)]
+    earlier = _earlier_archive(tmp_path, "2026-05-02", rows[:3])
+    dump_entries(journal, rows)
+
+    rotate_journal(str(tmp_path), max_entries=5)
+
+    assert list(earlier.parent.iterdir()) == [earlier]
+    assert load_entries(earlier) == rows[:3]
+    assert load_entries(journal) == rows[3:]
+
+
+def test_a_rotation_reads_the_newest_earlier_archive_and_no_other(tmp_path):
+    """Neither an older archive, nor a later one, nor a file of another name is read."""
+    drain_warnings()
+    rows = [_entry(i) for i in range(6)]
+    newest = _earlier_archive(tmp_path, "2026-05-02", rows[:1])
+    others = [
+        newest.with_name(name)
+        for name in ("2026-05-01.yaml", "2999-01-01.yaml", "2026-05-03-copy.yaml", "notes.yaml")
+    ]
+    for other in others:
+        other.write_text(_CORRUPT)
+    dump_entries(_journal(tmp_path), rows)
+
+    rotate_journal(str(tmp_path), max_entries=5)
+
+    today = _archive_of_today(newest.parent, newest, *others)
+    assert load_entries(today) == rows[1:3]
+    assert drain_warnings() == []
+
+
+def test_a_journal_that_needs_no_rotation_reads_no_earlier_archive(tmp_path):
+    drain_warnings()
+    _earlier_archive(tmp_path, "2026-05-02", []).write_text(_CORRUPT)
+    dump_entries(_journal(tmp_path), [_entry(i) for i in range(5)])
+
+    rotate_journal(str(tmp_path), max_entries=5)
+
+    assert drain_warnings() == []
+
+
+def test_an_earlier_archive_that_cannot_be_read_does_not_stop_the_rotation(tmp_path):
+    """It stays unreadable on every later day, and the journal must not grow for it."""
+    drain_warnings()
+    rows = [_entry(i) for i in range(6)]
+    earlier = _earlier_archive(tmp_path, "2026-05-02", rows[:3])
+    earlier.write_text(_CORRUPT)
+    dump_entries(_journal(tmp_path), rows)
+
+    rotate_journal(str(tmp_path), max_entries=5)
+
+    assert earlier.read_text() == _CORRUPT
+    assert load_entries(_archive_of_today(earlier.parent, earlier)) == rows[:3]
+    assert load_entries(_journal(tmp_path)) == rows[3:]
+    (warning,) = drain_warnings()
+    assert warning.startswith("[ivy-journal] earlier archive 2026-05-02.yaml not compared: ")
+
+
+def test_an_archive_folder_that_cannot_be_listed_does_not_stop_the_rotation(tmp_path):
+    drain_warnings()
+    rows = [_entry(i) for i in range(6)]
+    earlier = _earlier_archive(tmp_path, "2026-05-02", rows[:3])
+    dump_entries(_journal(tmp_path), rows)
+    earlier.parent.chmod(0o333)
+    try:
+        rotate_journal(str(tmp_path), max_entries=5)
+    finally:
+        earlier.parent.chmod(0o755)
+
+    assert load_entries(_archive_of_today(earlier.parent, earlier)) == rows[:3]
+    assert load_entries(_journal(tmp_path)) == rows[3:]
+    (warning,) = drain_warnings()
+    assert warning.startswith("[ivy-journal] earlier archives not compared: ")
+
+
+def test_an_empty_id_is_no_id_in_a_rotation(tmp_path):
+    """Two rows with an empty id are two rows, and one equal to an archived row is that row."""
+    journal = _journal(tmp_path)
+    held, other = (_entry(i) | {"event_id": ""} for i in range(2))
+    for rows in ([held, _entry(2), _entry(3), _entry(4)], [held, other, _entry(5), _entry(6)]):
+        dump_entries(journal, rows)
+        rotate_journal(str(tmp_path), max_entries=3)
+    (archive,) = (journal.parent / "journal-archive").iterdir()
+    assert load_entries(archive) == [held, _entry(2), other]
+    assert load_entries(journal) == [_entry(5), _entry(6)]
 
 
 def test_rotate_uses_atomic_writes_and_preserves_every_entry(tmp_path):
@@ -413,7 +840,38 @@ def test_concurrent_appends_from_separate_processes_lose_nothing(tmp_path):
     assert len({e["event_id"] for e in entries}) == per_proc * procs_n
 
 
-def test_get_journal_entries_warns_when_the_journal_is_unreadable(tmp_path):
+def test_a_hand_edited_journal_is_kept_by_an_append_under_an_ascii_locale(tmp_path):
+    """Read by the locale, its text would pass for a broken file and be moved aside."""
+    import os
+    import subprocess
+
+    _journal(tmp_path).parent.mkdir(parents=True)
+    _journal(tmp_path).write_text("- text: caf\u00e9\n", encoding="utf-8")
+    ascii_only = (
+        "import codecs, locale\n"
+        "assert codecs.lookup(locale.getpreferredencoding(False)).name == 'ascii'\n"
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            ascii_only + _JOURNAL_WRITER,
+            str(PLUGIN_ROOT / "hooks" / "scripts"),
+            str(tmp_path),
+            "1",
+        ],
+        env={**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"},
+        check=True,
+        timeout=60,
+    )
+
+    assert not list(_journal(tmp_path).parent.glob("*.corrupt-*"))
+    kept, added = load_entries(_journal(tmp_path))
+    assert kept == {"text": "caf\u00e9"} and added["payload"] == {"detail": "w0"}
+
+
+@pytest.mark.parametrize("corrupt", _UNREADABLE, ids=["yaml", "utf-8", "date"])
+def test_get_journal_entries_warns_when_the_journal_is_unreadable(tmp_path, corrupt):
     """Warm-resume reads this; a silent [] makes corrupt look like fresh."""
     from lib.workflow_state.journal import get_journal_entries
 
@@ -421,7 +879,7 @@ def test_get_journal_entries_warns_when_the_journal_is_unreadable(tmp_path):
 
     panther = tmp_path / ".panther-ivy"
     panther.mkdir(parents=True)
-    _journal(tmp_path).write_text(_CORRUPT)
+    _journal(tmp_path).write_bytes(corrupt)
 
     assert get_journal_entries(str(tmp_path)) == []
     warnings = _drain_for(get_journal_entries)
@@ -644,7 +1102,8 @@ def test_readers_sweep_every_home_with_no_ambiguity_to_warn_about(
     assert _drain_for(journal_destination) == []
 
 
-def test_rotate_leaves_an_unreadable_journal_untouched(tmp_path):
+@pytest.mark.parametrize("corrupt", _UNREADABLE, ids=["yaml", "utf-8", "date"])
+def test_rotate_leaves_an_unreadable_journal_untouched(tmp_path, corrupt):
     """Rotation is maintenance: it must not consume the quarantine path's input."""
     from lib.workflow_state.journal import rotate_journal
 
@@ -652,11 +1111,11 @@ def test_rotate_leaves_an_unreadable_journal_untouched(tmp_path):
 
     panther = tmp_path / ".panther-ivy"
     panther.mkdir(parents=True)
-    _journal(tmp_path).write_text(_CORRUPT)
+    _journal(tmp_path).write_bytes(corrupt)
 
     rotate_journal(str(tmp_path))
 
-    assert _journal(tmp_path).read_text() == _CORRUPT
+    assert _journal(tmp_path).read_bytes() == corrupt
     assert not (panther / "journal-archive").exists()
     assert any("rotation" in w for w in _drain_for(rotate_journal))
 
@@ -716,3 +1175,128 @@ def test_without_the_c_parser_the_read_door_and_the_rotation_raise(tmp_path, mon
 
     assert _journal(tmp_path).read_bytes() == before
     assert not (panther / "journal-archive").exists()
+
+
+_ROW = ("turn_end", {"reason": "clean_stop"}, "refine", "1")
+
+
+@pytest.mark.parametrize("lock_there", [False, True])
+def test_an_append_in_a_folder_it_may_not_write_warns_and_returns_false(tmp_path, lock_there):
+    """Refused at the lock file while there is none, and at the journal's own write beside one."""
+    drain_warnings()
+    journal = _journal(tmp_path)
+    dump_entries(journal, [_entry(1)])
+    if lock_there:
+        journal.with_name(journal.name + ".lock").touch()
+    before = journal.read_bytes()
+    journal.parent.chmod(0o555)
+    try:
+        appended = append_journal_event(str(tmp_path), *_ROW)
+    finally:
+        journal.parent.chmod(0o755)
+
+    assert appended is False
+    assert journal.read_bytes() == before
+    (warning,) = drain_warnings()
+    assert warning.startswith(f"[ivy-journal] turn_end not written to {journal}: PermissionError: ")
+
+
+def test_an_append_whose_state_folder_is_a_link_that_leads_nowhere_returns_false(tmp_path):
+    drain_warnings()
+    folder = tmp_path / ".panther-ivy"
+    folder.symlink_to(tmp_path / "gone")
+
+    assert append_journal_event(str(tmp_path), *_ROW) is False
+
+    assert folder.is_symlink() and not folder.exists()
+    (warning,) = drain_warnings()
+    assert f"turn_end not written to {_journal(tmp_path)}: FileExistsError: " in warning
+
+
+def test_an_append_that_cannot_move_a_broken_journal_aside_returns_false(tmp_path):
+    drain_warnings()
+    journal = _journal(tmp_path)
+    journal.parent.mkdir(parents=True)
+    journal.write_text(_CORRUPT)
+    journal.with_name(journal.name + ".lock").touch()
+    journal.parent.chmod(0o555)
+    try:
+        appended = append_journal_event(str(tmp_path), *_ROW)
+    finally:
+        journal.parent.chmod(0o755)
+
+    assert appended is False
+    assert journal.read_text() == _CORRUPT
+    (warning,) = drain_warnings()
+    assert "turn_end not written to " in warning and "a fresh journal" not in warning
+
+
+@pytest.mark.parametrize("lock_there", [False, True])
+def test_a_rotation_in_a_folder_it_may_not_write_warns_and_changes_nothing(tmp_path, lock_there):
+    drain_warnings()
+    journal = _journal(tmp_path)
+    dump_entries(journal, [_entry(i) for i in range(5)])
+    if lock_there:
+        journal.with_name(journal.name + ".lock").touch()
+    before = journal.read_bytes()
+    journal.parent.chmod(0o555)
+    try:
+        rotate_journal(str(tmp_path), max_entries=2)
+    finally:
+        journal.parent.chmod(0o755)
+
+    assert journal.read_bytes() == before
+    assert not (journal.parent / "journal-archive").exists()
+    (warning,) = drain_warnings()
+    assert warning.startswith(f"[ivy-journal] {journal} not rotated: PermissionError: ")
+
+
+@pytest.mark.parametrize(
+    "path, answer",
+    [("whole", False), ("link", False), ("absent", False), ("dead", True), ("loop", True)],
+)
+def test_only_a_link_with_nothing_behind_it_leads_nowhere(tmp_path, path, answer):
+    (tmp_path / "whole").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "whole")
+    (tmp_path / "dead").symlink_to(tmp_path / "gone")
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+
+    assert leads_nowhere(tmp_path / path) is answer
+
+
+def test_an_append_in_a_folder_it_may_not_list_is_written_and_says_so(tmp_path):
+    """Such a folder takes the rename but cannot be opened to sync it: the row is there."""
+    drain_warnings()
+    journal = _journal(tmp_path)
+    dump_entries(journal, [_entry(1)])
+    journal.parent.chmod(0o300)
+    try:
+        appended = append_journal_event(str(tmp_path), *_ROW)
+    finally:
+        journal.parent.chmod(0o755)
+
+    assert appended is True
+    assert [row["type"] for row in load_entries(journal)][1:] == ["turn_end"]
+    assert drain_warnings() == []
+
+
+def test_a_broken_journal_moved_aside_before_a_failed_write_is_not_said_to_be_replaced(
+    tmp_path, monkeypatch
+):
+    """The disk is full once the broken file is out of the way: there is no journal then."""
+    drain_warnings()
+    journal = _journal(tmp_path)
+    journal.parent.mkdir(parents=True)
+    journal.write_text(_CORRUPT)
+
+    def full(*args):
+        raise OSError("no space left")
+
+    monkeypatch.setattr("os.replace", full)
+    assert append_journal_event(str(tmp_path), *_ROW) is False
+
+    assert not journal.exists()
+    moved, refused = drain_warnings()
+    assert "moved to workflow-journal.yaml.corrupt-" in moved
+    assert ", and the next event starts a fresh journal" in moved
+    assert "turn_end not written to " in refused

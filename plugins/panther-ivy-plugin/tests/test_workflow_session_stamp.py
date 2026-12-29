@@ -6,10 +6,8 @@ needs the latter tells the two apart; ``prompt/style.py`` is the first such
 consumer, and ``tests/test_compose_style.py`` covers the reading side.
 """
 
-import importlib
+import importlib.util
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -17,6 +15,8 @@ import pytest
 import yaml
 
 from tests._active_workflow import seed_active_workflow
+from tests._hook_run import run_hook_script
+from tests._module_table import drop_modules
 
 pytestmark = pytest.mark.unit
 
@@ -32,9 +32,7 @@ def _patch_sys_path():
     sys.path.remove(_HOOK_SCRIPTS_DIR)
     # The package goes with every submodule: a submodule left loaded without
     # its parent package cannot be reloaded by the next test that tries.
-    for name in list(sys.modules):
-        if name == "lib.workflow_state" or name.startswith("lib.workflow_state."):
-            del sys.modules[name]
+    drop_modules("lib.workflow_state")
 
 
 def _import_module():
@@ -112,23 +110,43 @@ class TestStampWorkflowSession:
         assert mod.stamp_workflow_session(str(tmp_path), bad) is False
         assert "session_id" not in _read_state(tmp_path)
 
+    def test_a_flag_too_deep_to_write_back_is_a_warning(self, tmp_path, monkeypatch):
+        """The parser reads nesting that the dumper cannot write, so each step is tried."""
+        mod = _import_module()
+        warnings: list[str] = []
+        active = importlib.import_module("lib.workflow_state.active")
+        monkeypatch.setattr(active, "push_warning", warnings.append)
+        folder = tmp_path / ".panther-ivy"
+        folder.mkdir()
+        flag = folder / "active-workflow"
+        stamped, refused = [], []
+        for levels in range(100, 421, 10):
+            text = f"workflow: refine\nphase: compile\ndeep: {'[' * levels}{']' * levels}\n"
+            flag.write_text(text)
+            warnings.clear()
+            if mod.stamp_workflow_session(str(tmp_path), "sess-abc"):
+                stamped.append(levels)
+                assert warnings == [], levels
+                continue
+            assert flag.read_text() == text, levels
+            if warnings:
+                refused.append(levels)
+                (warning,) = warnings
+                assert warning.startswith("active-workflow flag not stamped (RecursionError: ")
+            assert [p.name for p in folder.iterdir()] == ["active-workflow"], levels
+        assert stamped and refused and max(stamped) < min(refused), (stamped, refused)
+
 
 class TestWorkflowSessionHook:
     def _run(self, tmp_path, payload, env_extra=None):
-        env = os.environ.copy()
-        env["CLAUDE_PLUGIN_ROOT"] = str(_PLUGIN_ROOT)
-        env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-        env.update(env_extra or {})
-        result = subprocess.run(
-            [sys.executable, _HOOK],
-            input=json.dumps(payload),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            env=env,
-        )
-        assert result.returncode == 0, result.stderr
-        return result
+        env = {
+            "CLAUDE_PLUGIN_ROOT": str(_PLUGIN_ROOT),
+            "IVY_WORKSPACE_ROOT": str(tmp_path),
+            **(env_extra or {}),
+        }
+        proc = run_hook_script(_HOOK, payload, env=env, timeout=10, raw=True)
+        assert proc.returncode == 0, proc.stderr
+        return proc
 
     def _seed(self, tmp_path):
         protocol_dir = tmp_path / "protocol-testing"
@@ -288,3 +306,151 @@ class TestWorkflowSessionHook:
             },
         )
         assert result.returncode == 0
+
+    def test_a_flag_it_cannot_remove_is_not_called_superseded(self, tmp_path):
+        root = tmp_path / "protocol-testing"
+        mod = _import_module()
+        for name in ("bgp", "minip", "quic"):
+            (root / name).mkdir(parents=True)
+            seed_active_workflow(str(root / name), "refine", "compile")
+        assert mod.stamp_workflow_session(str(root / "bgp"), "sess-hook")
+        assert mod.stamp_workflow_session(str(root / "minip"), "sess-hook")
+        folder = root / "bgp" / ".panther-ivy"
+        folder.chmod(0o555)
+        try:
+            result = self._run(
+                tmp_path,
+                {
+                    "session_id": "sess-hook",
+                    "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+                    "tool_input": {
+                        "action": "set", "workflow": "build", "phase": "init", "protocol": "quic",
+                    },
+                },
+            )
+        finally:
+            folder.chmod(0o755)
+
+        assert _read_state(root / "bgp")["session_id"] == "sess-hook"
+        assert _read_state(root / "quic")["session_id"] == "sess-hook"
+        message = json.loads(result.stdout)["systemMessage"]
+        assert (
+            "stamped to this session (sess-hoo); superseded refine in minip -- workflow_ended "
+            "appended to journal at each of those homes; refine in bgp not superseded: its flag "
+            "could not be removed (see warning); journal append REJECTED"
+        ) in message, message
+
+    def test_a_flag_removed_with_no_row_written_says_so(self, tmp_path):
+        root = tmp_path / "protocol-testing"
+        mod = _import_module()
+        for name in ("bgp", "quic"):
+            (root / name).mkdir(parents=True)
+            seed_active_workflow(str(root / name), "refine", "compile")
+        assert mod.stamp_workflow_session(str(root / "bgp"), "sess-hook")
+        folder = root / "bgp" / ".panther-ivy"
+        (folder / "workflow-journal.yaml.lock").touch(mode=0o444)
+        result = self._run(
+            tmp_path,
+            {
+                "session_id": "sess-hook",
+                "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+                "tool_input": {
+                    "action": "set", "workflow": "build", "phase": "init", "protocol": "quic",
+                },
+            },
+        )
+
+        assert [p.name for p in folder.iterdir()] == ["workflow-journal.yaml.lock"]
+        message = json.loads(result.stdout)["systemMessage"]
+        assert (
+            "stamped to this session (sess-hoo); superseded refine in bgp; journal append REJECTED "
+            "(see warning)"
+        ) in message, message
+        assert "appended to journal" not in message
+
+    def test_a_flag_another_session_set_meanwhile_is_not_the_superseded_one(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        root = tmp_path / "protocol-testing"
+        for name in ("bgp", "quic"):
+            (root / name).mkdir(parents=True)
+            seed_active_workflow(str(root / name), "refine", "compile")
+        monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
+        spec = importlib.util.spec_from_file_location("workflow_session_hook", _HOOK)
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        assert hook.stamp_workflow_session(str(root / "bgp"), "sess-hook")
+        call = {"action": "set", "workflow": "build", "phase": "init", "protocol": "quic"}
+        monkeypatch.setattr(
+            hook, "read_stdin", lambda: {"session_id": "sess-hook", "tool_input": call}
+        )
+        clear = hook.clear_active_workflow
+
+        def cleared_then_set_again(home, **kwargs):
+            recorded = clear(home, **kwargs)
+            assert not (root / "bgp" / ".panther-ivy" / "active-workflow").exists()
+            seed_active_workflow(home, "build", "init")
+            return recorded
+
+        monkeypatch.setattr(hook, "clear_active_workflow", cleared_then_set_again)
+        hook.main()
+
+        message = json.loads(capsys.readouterr().out)["systemMessage"]
+        assert "; superseded refine in bgp -- workflow_ended appended to journal" in message, message
+        assert "not superseded" not in message, message
+
+    @pytest.mark.parametrize("bgp_may_be_written", [True, False])
+    def test_a_stamp_it_cannot_write_still_says_what_became_of_the_other_flags(
+        self, tmp_path, bgp_may_be_written
+    ):
+        root = tmp_path / "protocol-testing"
+        mod = _import_module()
+        for name in ("bgp", "quic"):
+            (root / name).mkdir(parents=True)
+            seed_active_workflow(str(root / name), "refine", "compile")
+        assert mod.stamp_workflow_session(str(root / "bgp"), "sess-hook")
+        folders = [root / "quic" / ".panther-ivy"]
+        if not bgp_may_be_written:
+            folders.append(root / "bgp" / ".panther-ivy")
+        for folder in folders:
+            folder.chmod(0o555)
+        try:
+            result = self._run(
+                tmp_path,
+                {
+                    "session_id": "sess-hook",
+                    "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+                    "tool_input": {
+                        "action": "set", "workflow": "build", "phase": "init", "protocol": "quic",
+                    },
+                },
+            )
+        finally:
+            for folder in folders:
+                folder.chmod(0o755)
+
+        assert "session_id" not in _read_state(root / "quic")
+        message = json.loads(result.stdout)["systemMessage"]
+        skipped = "[ivy-session] session stamp skipped (session_id='sess-hook'); "
+        if bgp_may_be_written:
+            assert not (root / "bgp" / ".panther-ivy" / "active-workflow").exists()
+            became = "superseded refine in bgp -- workflow_ended appended to journal"
+        else:
+            became = "refine in bgp not superseded: its flag could not be removed (see warning)"
+        assert skipped + became in message, message
+
+    def test_a_refused_stamp_with_no_other_flag_is_a_noop(self, tmp_path):
+        home = tmp_path / "protocol-testing" / "quic"
+        home.mkdir(parents=True)
+        seed_active_workflow(str(home), "build", "init")
+        call = {"action": "set", "workflow": "build", "phase": "init", "protocol": "quic"}
+        folder = home / ".panther-ivy"
+        folder.chmod(0o555)
+        try:
+            result = self._run(tmp_path, {"session_id": "sess-hook", "tool_input": call})
+        finally:
+            folder.chmod(0o755)
+
+        message = json.loads(result.stdout)["systemMessage"]
+        assert "[ivy-noop] session stamp skipped (session_id='sess-hook')" in message, message
+        assert "[ivy-session]" not in message, message

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._module_table import drop_modules
+
 pytestmark = pytest.mark.unit
 
 _HOOK_SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent / "hooks" / "scripts")
@@ -16,8 +18,7 @@ def _patch_sys_path():
     sys.path.insert(0, _HOOK_SCRIPTS_DIR)
     yield
     sys.path.remove(_HOOK_SCRIPTS_DIR)
-    if "lib.style_utils" in sys.modules:
-        del sys.modules["lib.style_utils"]
+    drop_modules("lib.style_utils")
 
 
 def _import():

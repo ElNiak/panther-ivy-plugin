@@ -7,8 +7,8 @@ reports it fixed (or that it applied none).
 
 **One spawn, budgeted inside the registration** (hook-review ticket 30,
 sites 1-2). Until then the hook ran ruff twice -- a ``--no-fix`` JSON pre-pass
-to count fixable findings, then ``--fix`` -- each with a 10 s timeout under a
-15 s ``hooks.json`` registration, so a slow pair could run 20 s and be
+to count fixable findings, then ``--fix`` -- each with a 10 s timeout, so a slow
+pair could run 20 s, past the hook's ``timeout`` in ``hooks.json``, and be
 SIGTERMed with nothing emitted (observed once, 2026-09-13). The pre-pass was
 also the wrong count: it included unsafe fixes ``--fix`` does not apply and
 missed the findings a fix creates, so "N issues auto-fixed" was an estimate.
@@ -58,14 +58,12 @@ from lib.hook_utils import (  # noqa: E402
     set_outcome_detail,
 )
 
-#: This hook's ``timeout`` in ``hooks.json``. The runtime SIGTERMs the hook
-#: there, and nothing a killed hook prints reaches anyone (``output-style.md``,
-#: "A hook cannot report its own timeout"); ``tests/test_post_edit_python_format.py``
-#: pins the two numbers together.
-_REGISTRATION_S = 15
-
-#: The one ruff spawn's budget: 5 s inside the registration are left for
-#: interpreter start-up, the outcome record, and the line that says ruff timed out.
+#: The one ruff spawn's budget. The runtime SIGTERMs this hook at its ``timeout``
+#: in ``hooks.json``, and nothing a killed hook prints reaches anyone
+#: (``output-style.md``, "A hook cannot report its own timeout"). So the budget
+#: leaves time inside that registration for interpreter start-up, the outcome
+#: record, and the line that says ruff timed out;
+#: ``tests/test_post_edit_python_format.py`` checks it against ``hooks.json``.
 _RUFF_TIMEOUT_S = 10
 
 #: ruff's summary line for a pass that applied fixes, e.g.

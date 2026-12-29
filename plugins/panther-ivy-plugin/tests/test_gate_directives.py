@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import re
 from pathlib import Path
 
 import pytest
 
 from hooks.scripts.posttooluse.gates import gate_handlers as gh
+from tests._shared_helpers import (
+    assert_numbered_without_a_gap as _assert_numbered_without_a_gap,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -32,17 +34,6 @@ _WORKFLOW_ERROR = (
     / "record"
     / "workflow-error.py"
 )
-
-#: A step marker at the start of a line: its number, and its letter if it has one.
-_STEP = re.compile(r"(?m)^(\d+)([a-z]?)\. ")
-
-
-def _assert_numbered_without_a_gap(directive: str) -> None:
-    steps = _STEP.findall(directive)
-    assert steps, "the directive lost its numbered steps"
-    assert [f"{n}{letter}" for n, letter in steps if letter] == [], steps
-    numbers = [int(n) for n, _ in steps]
-    assert numbers == list(range(1, len(numbers) + 1)), numbers
 
 
 def _g4_directive() -> str:

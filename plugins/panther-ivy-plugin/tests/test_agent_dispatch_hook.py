@@ -40,12 +40,14 @@ import json
 import os
 import re
 import subprocess
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests._gate_votes import dispatch_gate, vote_unsound
+from tests._hook_run import run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -68,10 +70,10 @@ def _seed_active_workflow(
     ``last_activity``, plus the ``session_id`` stamp the PostToolUse hook
     adds: a writer files by the flag its session owns (journal map ticket
     16), so the flag must name the session the payload carries. Written
-    directly (not via importing ``lib.workflow_state``) so this test file
-    stays purely subprocess-driven and avoids the module-level state leakage
-    ``test_workflow_context.py`` had to work around with an autouse
-    ``sys.modules``-purge fixture.
+    directly (not via importing ``lib.workflow_state``) to avoid the
+    module-level state leakage ``test_workflow_context.py`` had to work around
+    with an autouse ``sys.modules``-purge fixture. The library is imported in
+    this process only where ``tests/_gate_votes.py`` writes a vote's records.
     """
     state_dir = protocol_dir / ".panther-ivy"
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -131,14 +133,15 @@ def _run(
     # the sandbox so entries cannot leak between tests or into the real
     # temp dir.
     env["TMPDIR"] = str(tmp_path)
-    return subprocess.run(
-        [sys.executable, str(HOOK), "--event", event],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(tmp_path),
+    return run_hook_script(
+        HOOK,
+        payload,
+        argv=["--event", event],
         env=env,
+        inherit=False,
+        cwd=tmp_path,
+        timeout=None,
+        raw=True,
     )
 
 
@@ -1194,11 +1197,11 @@ def _gate_dispatched(protocol_dir: Path) -> list[dict]:
     ]
 
 
-def test_journalled_gates_stay_g0_g7_g8():
-    """`_JOURNALLED_GATES` records FAN-OUTS, and G1/G6 are recorded at their trigger.
+def test_the_only_gate_journalled_at_its_fan_out_is_g0():
+    """`_JOURNALLED_GATES` records FAN-OUTS, and the others are recorded at their trigger.
 
     Ticket 15's ruling 2 (landed by hook-review ticket 33): one writer per gate.
-    `record/g1-blueprint-done.py` writes g1 when a `set` ends the builder's blueprint phase and
+    `record/phase-gates.py` writes g1, g7 and g8 when a `set` ends the phase each judges and
     `record/turn-end.py` writes g6 at a turn end with a fresh batch, so adding
     either here would give that gate a second writer at its fan-out. Read off
     the AST so this file stays subprocess-only.
@@ -1215,96 +1218,29 @@ def test_journalled_gates_stay_g0_g7_g8():
     assert len(values) == 1, "_JOURNALLED_GATES is no longer one module-level assignment"
     call = values[0]
     assert isinstance(call, ast.Call) and getattr(call.func, "id", None) == "frozenset"
-    assert ast.literal_eval(call.args[0]) == {"g0", "g7", "g8"}
+    assert ast.literal_eval(call.args[0]) == {"g0"}
 
 
-class TestTriageGatesAreJournalled:
-    """G7 and G8 dispatches reached the journal as nothing.
+class TestAGateRecordedAtItsTriggerIsNotRecordedAgain:
+    @pytest.mark.parametrize("gate", ["g7", "g8"])
+    def test_a_triage_gates_critic_binds_the_row_and_writes_none(self, tmp_path, gate):
+        """The phase write recorded the gate; the fan-out answers that row."""
+        protocol_dir = _minip(tmp_path, [_owed(gate)], workflow=False)
 
-    Every other gate is recorded when it fires, so a reader auditing "was
-    this triage diagnosis reviewed before the user was asked to restart?"
-    found no entry at all. G0 had a writer; G7/G8 were excluded because
-    their artifact has no derivable path -- unlike every other gate they are
-    not triggered by a tool result carrying one.
-    """
+        result = _run(_critic(f"{gate.upper()} critic 1"), event="PreToolUse", tmp_path=tmp_path)
+
+        assert result.returncode == 0, result.stderr
+        assert len(_gate_dispatched(protocol_dir)) == 1
+        assert "recorded 1 tally binding" in _envelope(result)["systemMessage"]
 
     @pytest.mark.parametrize("gate", ["g7", "g8"])
-    def test_a_triage_gate_dispatch_is_recorded(self, tmp_path, gate):
-        protocol_dir = tmp_path / "protocol-testing" / "bgp"
-        protocol_dir.mkdir(parents=True)
-        _seed_active_workflow(protocol_dir, "triage", "diagnose", session_id="s-gate")
+    def test_a_triage_gate_no_row_owes_votes_unrecorded_and_says_so(self, tmp_path, gate):
+        protocol_dir = _minip(tmp_path, [])
 
-        result = _run(
-            _critic_payload(f"{gate.upper()} critic"),
-            event="PreToolUse",
-            tmp_path=tmp_path,
-        )
+        result = _run(_critic(f"{gate.upper()} critic 1"), event="PreToolUse", tmp_path=tmp_path)
 
-        assert result.returncode == 0, result.stderr
-        entries = _gate_dispatched(protocol_dir)
-        assert [e["payload"]["gate"] for e in entries] == [gate]
-
-    def test_the_diagnosed_component_is_recorded_from_the_xml_form(self, tmp_path):
-        protocol_dir = tmp_path / "protocol-testing" / "bgp"
-        protocol_dir.mkdir(parents=True)
-        _seed_active_workflow(protocol_dir, "triage", "diagnose", session_id="s-gate")
-
-        result = _run(
-            _critic_payload(
-                "G7 critic",
-                prompt='<dispatch-context>\n'
-                '  <field name="artifact">ivy-lsp language server</field>\n'
-                "</dispatch-context>",
-            ),
-            event="PreToolUse",
-            tmp_path=tmp_path,
-        )
-
-        assert result.returncode == 0, result.stderr
-        assert (
-            _gate_dispatched(protocol_dir)[0]["payload"]["artifact"]
-            == "ivy-lsp language server"
-        )
-
-    def test_the_diagnosed_component_is_recorded_from_a_plain_line(self, tmp_path):
-        protocol_dir = tmp_path / "protocol-testing" / "bgp"
-        protocol_dir.mkdir(parents=True)
-        _seed_active_workflow(protocol_dir, "triage", "diagnose", session_id="s-gate")
-
-        result = _run(
-            _critic_payload("G7 critic", prompt="artifact: mcp-server"),
-            event="PreToolUse",
-            tmp_path=tmp_path,
-        )
-
-        assert result.returncode == 0, result.stderr
-        assert _gate_dispatched(protocol_dir)[0]["payload"]["artifact"] == "mcp-server"
-
-    def test_an_unreadable_artifact_is_null_rather_than_the_protocol_dir(
-        self, tmp_path
-    ):
-        """The F4 defect was an artifact that always answered the same thing.
-
-        Substituting the protocol directory here would make the field look
-        populated while carrying no information. Until journal map ticket 15
-        the admission was the string ``(component not recorded)``; 04 ruled
-        the field a path or ``null``, and a sentinel in a path field is the
-        same class of problem as a heredoc.
-        """
-        protocol_dir = tmp_path / "protocol-testing" / "bgp"
-        protocol_dir.mkdir(parents=True)
-        _seed_active_workflow(protocol_dir, "triage", "diagnose", session_id="s-gate")
-
-        result = _run(
-            _critic_payload("G7 critic", prompt="no context block here"),
-            event="PreToolUse",
-            tmp_path=tmp_path,
-        )
-
-        assert result.returncode == 0, result.stderr
-        payload = _gate_dispatched(protocol_dir)[0]["payload"]
-        assert "artifact" in payload, "the key is required; its value is null"
-        assert payload["artifact"] is None
+        assert _gate_dispatched(protocol_dir) == []
+        assert f"recorded 1 unbound {gate.upper()} tally" in _envelope(result)["systemMessage"]
 
     def test_a_gate_with_its_own_writer_is_still_not_double_recorded(self, tmp_path):
         """g2 is written by posttooluse/gates; this hook must stay out of it."""
@@ -1398,12 +1334,12 @@ class TestAMissingCParser:
             raise failure[0]
 
         monkeypatch.setattr(dispatch, "load_entries", entries)
-        dispatch._journal_gate_dispatched("g0", {}, "sess-c-parser")
+        dispatch._journal_gate_dispatched("g0", "sess-c-parser")
         assert [p["artifact"] for p in appended] == [None]
 
         failure[0] = missing("no C parser")
         with pytest.raises(missing):
-            dispatch._journal_gate_dispatched("g0", {}, "sess-c-parser")
+            dispatch._journal_gate_dispatched("g0", "sess-c-parser")
         assert len(appended) == 1, "nothing is written when the journal cannot be read"
 
     def test_a_failed_read_pushes_one_warning_and_still_writes_the_row(
@@ -1419,7 +1355,7 @@ class TestAMissingCParser:
         monkeypatch.setattr(dispatch, "push_warning", warned.append)
         monkeypatch.setattr(dispatch, "emit_hook_output", lambda *_a, **_k: None)
 
-        dispatch._journal_gate_dispatched("g0", {}, "sess-g0-read")
+        dispatch._journal_gate_dispatched("g0", "sess-g0-read")
 
         assert warned == [self._WARNING]
         assert [p["artifact"] for p in appended] == [None]
@@ -1434,7 +1370,7 @@ class TestAMissingCParser:
 
         dispatch, appended = self._g0(monkeypatch, tmp_path, entries)
 
-        dispatch._journal_gate_dispatched("g0", {}, "sess-g0-read")
+        dispatch._journal_gate_dispatched("g0", "sess-g0-read")
 
         line = json.loads(capsys.readouterr().out)["systemMessage"]
         assert self._WARNING in line
@@ -1461,7 +1397,7 @@ class TestAMissingCParser:
         monkeypatch.setattr(dispatch, "push_warning", warned.append)
         monkeypatch.setattr(dispatch, "emit_hook_output", lambda *_a, **_k: None)
 
-        dispatch._journal_gate_dispatched("g0", {}, "sess-g0-read")
+        dispatch._journal_gate_dispatched("g0", "sess-g0-read")
 
         assert warned == []
         assert [p["artifact"] for p in appended] == [artifact]
@@ -1592,6 +1528,35 @@ class TestAGateRefusesAGatedSpecialist:
         assert message.startswith("[ivy-dispatch] refused ivy-reviewer-agent on minip")
         assert "g2 owed" in message
 
+    def test_a_vote_on_one_file_leaves_the_other_to_refuse(self, tmp_path):
+        first, second = _owed("g2", 30), _owed("g2", 20)
+        first["payload"]["artifact"] = "minip_stack/a.ivy"
+        vote = _verdict_row("g2", 10, "sound", dispatch_event_id=second["event_id"])
+        _minip(tmp_path, [first, second, vote])
+
+        result = _run(
+            _pretooluse_payload("ivy-builder-agent"), event="PreToolUse", tmp_path=tmp_path
+        )
+
+        assert _denied(result)
+        assert "minip_stack/a.ivy" in _reason(result) and "x.ivy" not in _reason(result)
+        assert _envelope(result)["systemMessage"].endswith("on minip: g2 owed on a.ivy")
+
+    @pytest.mark.parametrize("ticket, refused", [(True, False), (False, True)])
+    def test_a_trace_review_its_ticket_refuses_does_not_refuse_the_repairer(
+        self, tmp_path, ticket, refused
+    ):
+        """Its critics cannot run before the repair, so it cannot come first."""
+        protocol_dir = _minip(tmp_path, [_owed("g5")])
+        if ticket:
+            _gap_ticket(protocol_dir, 1, "g5")
+
+        result = _run(
+            _pretooluse_payload("ivy-refiner-agent"), event="PreToolUse", tmp_path=tmp_path
+        )
+
+        assert _denied(result) is refused
+
     @pytest.mark.parametrize(
         "rows",
         [
@@ -1606,6 +1571,16 @@ class TestAGateRefusesAGatedSpecialist:
             ),
             pytest.param([_owed("g2", 60 * 3)], id="owed-gone-stale"),
             pytest.param([_owed("g2", 10, session_id="s-peer")], id="a-peers-gate"),
+            pytest.param([_owed("g7"), _owed("g8")], id="triages-gates-owed"),
+            pytest.param(
+                [
+                    _owed("g7", 30),
+                    _verdict_row("g7", 20, "unsound"),
+                    _owed("g8", 30),
+                    _verdict_row("g8", 20, "abstain"),
+                ],
+                id="triages-gates-not-sound",
+            ),
             pytest.param([], id="nothing"),
         ],
     )
@@ -1664,9 +1639,10 @@ class TestAGateRefusesAGatedSpecialist:
 
         assert not _denied(result)
 
-    def test_an_unreadable_journal_lets_the_dispatch_through_and_says_so(self, tmp_path):
+    @pytest.mark.parametrize("text", [b"{not: [a list", b"- caf\xe9\n"], ids=["yaml", "utf-8"])
+    def test_an_unreadable_journal_lets_the_dispatch_through_and_says_so(self, tmp_path, text):
         protocol_dir = _minip(tmp_path, [])
-        (protocol_dir / ".panther-ivy" / "workflow-journal.yaml").write_text("{not: [a list")
+        (protocol_dir / ".panther-ivy" / "workflow-journal.yaml").write_bytes(text)
 
         result = _run(
             _pretooluse_payload("ivy-reviewer-agent"), event="PreToolUse", tmp_path=tmp_path
@@ -1675,6 +1651,19 @@ class TestAGateRefusesAGatedSpecialist:
         assert result.returncode == 0, result.stderr
         assert not _denied(result)
         assert "gate read failed" in _envelope(result)["systemMessage"]
+
+    def test_a_journal_link_that_leads_nowhere_lets_the_dispatch_through_and_says_so(self, tmp_path):
+        journal = _minip(tmp_path, []) / ".panther-ivy" / "workflow-journal.yaml"
+        journal.unlink()
+        journal.symlink_to(tmp_path / "gone.yaml")
+
+        result = _run(
+            _pretooluse_payload("ivy-reviewer-agent"), event="PreToolUse", tmp_path=tmp_path
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert not _denied(result)
+        assert "gate read failed (JournalUnreadableError: " in _envelope(result)["systemMessage"]
 
     def test_the_stop_event_is_never_refused(self, tmp_path):
         _minip(tmp_path, [_owed("g2")])
@@ -1692,9 +1681,11 @@ class TestAGateRefusesAGatedSpecialist:
 #
 # An UNSOUND vote of G1-G5 opens a GAP work ticket per finding. While any of a
 # gate's tickets in the home is open and not deferred, a critic dispatched for
-# that gate is refused before its tally opens, so a refused fan-out leaves no
-# half-open tally behind. The four specialists are not refused by the tickets:
-# the user's "fix" answer still sends the repairer.
+# that gate on the file the vote judged is refused before its tally opens, so a
+# refused fan-out leaves no half-open tally behind. A ticket whose judged file is
+# not known, as with those `_gap_ticket` writes, refuses its gate on every file. The
+# four specialists are not refused by the tickets: the user's "fix" answer still
+# sends the repairer.
 
 
 def _gap_ticket(protocol_dir: Path, n: int, gate: str = "g2", **fields) -> str:
@@ -1858,7 +1849,7 @@ class TestAGapTicketRefusesTheGatesReRun:
 
         assert not _denied(result)
 
-    def test_with_no_active_workflow_no_critic_is_refused(self, tmp_path):
+    def test_with_no_active_workflow_and_no_dispatch_row_no_critic_is_refused(self, tmp_path):
         protocol_dir = _minip(tmp_path, [], workflow=False)
         _gap_ticket(protocol_dir, 1)
 
@@ -1876,16 +1867,213 @@ class TestAGapTicketRefusesTheGatesReRun:
 
         assert not _denied(result)
 
-    def test_an_unreadable_ticket_file_is_named_on_the_line(self, tmp_path):
+    @pytest.mark.parametrize("text", [b"{not: [", b"text: caf\xe9\n"], ids=["yaml", "utf-8"])
+    def test_an_unreadable_ticket_file_is_named_on_the_line(self, tmp_path, text):
         protocol_dir = _minip(tmp_path, [])
         tid = _gap_ticket(protocol_dir, 1)
-        (protocol_dir / ".panther-ivy" / "tickets" / "t-00000000000f.yaml").write_text("{not: [")
+        (protocol_dir / ".panther-ivy" / "tickets" / "t-00000000000f.yaml").write_bytes(text)
 
         result = _run(_critic("G2 critic 1"), event="PreToolUse", tmp_path=tmp_path)
 
         assert _denied(result)
         message = _envelope(result)["systemMessage"]
         assert "t-00000000000f.yaml" in message and tid in message
+
+    @pytest.mark.parametrize(
+        "citations",
+        [7, [{"kind": "journal_row", "payload_copy": 7}]],
+        ids=["citations", "copy"],
+    )
+    def test_a_ticket_of_the_wrong_shape_is_named_and_hides_no_other_ticket(
+        self, tmp_path, citations
+    ):
+        protocol_dir = _minip(tmp_path, [])
+        broken = _gap_ticket(protocol_dir, 1, opened_citations=citations)
+
+        alone = _run(_critic("G2 critic 1"), event="PreToolUse", tmp_path=tmp_path)
+        whole = _gap_ticket(protocol_dir, 2)
+        beside = _run(_critic("G2 critic 2"), event="PreToolUse", tmp_path=tmp_path)
+
+        assert alone.returncode == beside.returncode == 0, alone.stderr + beside.stderr
+        assert not _denied(alone)
+        assert _denied(beside)
+        assert whole in _reason(beside) and broken not in _reason(beside)
+        for result in (alone, beside):
+            assert (
+                f"1 ticket file(s) unreadable, read as blocking no gate: {broken}.yaml"
+                in _envelope(result)["systemMessage"]
+            )
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            "NotADirectoryError",
+            "FileNotFoundError",
+            pytest.param(
+                "PermissionError",
+                marks=pytest.mark.skipif(os.geteuid() == 0, reason="root lists a mode-000 folder"),
+            ),
+        ],
+    )
+    def test_a_tickets_folder_it_cannot_list_lets_the_critic_through_and_says_so(
+        self, tmp_path, error
+    ):
+        folder = _minip(tmp_path, []) / ".panther-ivy" / "tickets"
+        if error == "PermissionError":
+            folder.mkdir(mode=0)
+        elif error == "FileNotFoundError":
+            folder.symlink_to(tmp_path / "gone")
+        else:
+            folder.write_text("a file, where the folder should be")
+
+        try:
+            result = _run(_critic("G2 critic 1"), event="PreToolUse", tmp_path=tmp_path)
+        finally:
+            if error == "PermissionError":
+                folder.chmod(0o755)
+
+        assert result.returncode == 0, result.stderr
+        assert not _denied(result)
+        message = _envelope(result)["systemMessage"]
+        assert f"GAP tickets of minip not read ({error}: " in message
+        assert "g2 critic allowed, though a ticket may still block it" in message
+
+    def test_a_home_with_no_tickets_folder_is_not_a_failed_read(self, tmp_path):
+        folder = _minip(tmp_path, []) / ".panther-ivy" / "tickets"
+
+        result = _run(_critic("G2 critic 1"), event="PreToolUse", tmp_path=tmp_path)
+
+        assert not folder.exists()
+        assert not _denied(result)
+        assert "GAP tickets" not in _envelope(result)["systemMessage"]
+
+
+class TestAGapTicketRefusesTheFileItsVoteJudged:
+    """The file and the home are those of the row the critic's description names."""
+
+    @pytest.fixture
+    def minip(self, tmp_path) -> Path:
+        protocol_dir = _minip(tmp_path, [])
+        for name in ("one.ivy", "two.ivy"):
+            (protocol_dir / name).write_text("#lang ivy1.7\n")
+        return protocol_dir
+
+    def _critic_on(self, home: Path, gate: str, artifact: str | None, *, named: bool = True):
+        """Dispatch the gate on a file, then run its first critic's PreToolUse."""
+        event_id = dispatch_gate(home, gate, artifact, "s-1")
+        tail = f" (dispatch {event_id})" if named else ""
+        return _run(
+            _critic(f"{gate.upper()} critic 1{tail}"),
+            event="PreToolUse",
+            tmp_path=home.parents[1],
+        )
+
+    @pytest.mark.parametrize("named", [True, False], ids=["by-id", "by-search"])
+    def test_a_re_run_on_the_judged_file_is_refused_and_the_line_names_it(self, minip, named):
+        tid = vote_unsound(minip, "g2", str(minip / "one.ivy"), "s-1")
+
+        result = self._critic_on(minip, "g2", str(minip / "one.ivy"), named=named)
+
+        assert _denied(result)
+        file = "protocol-testing/minip/one.ivy"
+        assert _envelope(result)["systemMessage"].endswith(
+            f"refused g2 re-run on minip: 1 open GAP ticket(s) ({tid}) on {file}"
+        )
+        assert f"an UNSOUND g2 vote on {file} opened" in _reason(result)
+        assert f"The gate does not run again on {file} until each is cleared" in _reason(result)
+
+    @pytest.mark.parametrize("named", [True, False], ids=["by-id", "by-search"])
+    def test_a_run_on_another_file_is_allowed_and_binds_its_tally(self, minip, named):
+        vote_unsound(minip, "g2", str(minip / "one.ivy"), "s-1")
+
+        result = self._critic_on(minip, "g2", str(minip / "two.ivy"), named=named)
+
+        assert result.returncode == 0, result.stderr
+        assert not _denied(result)
+        assert "recorded 1 tally binding" in _envelope(result)["systemMessage"]
+
+    def test_only_the_tickets_that_refuse_this_file_are_named(self, minip):
+        one = vote_unsound(minip, "g2", str(minip / "one.ivy"), "s-1")
+        two = vote_unsound(minip, "g2", str(minip / "two.ivy"), "s-peer")
+        placeless = _gap_ticket(minip, 1)
+
+        reason = _reason(self._critic_on(minip, "g2", str(minip / "two.ivy")))
+
+        assert two in reason and placeless in reason and one not in reason
+        assert "The gate does not run again until each is cleared" in reason
+
+    def test_a_trace_review_of_another_run_is_still_refused(self, minip):
+        tid = vote_unsound(minip, "g5", str(minip / "run-1"), "s-1")
+
+        result = self._critic_on(minip, "g5", str(minip / "run-2"))
+
+        assert _denied(result) and tid in _reason(result)
+
+    def test_a_row_that_names_no_file_is_refused_by_every_ticket_and_says_why(self, minip):
+        tid = vote_unsound(minip, "g4", str(minip / "one.ivy"), "s-1")
+
+        result = self._critic_on(minip, "g4", None)
+
+        assert _denied(result) and tid in _reason(result)
+        assert (
+            "The file this critic would judge is not known (its dispatch row names none), "
+            "so every g4 ticket counts. " in _reason(result)
+        )
+
+    def test_an_unknown_file_is_said_when_one_of_two_tickets_waits_on_a_file(self, minip):
+        """The other ticket blocks every file, so only the first makes the file matter."""
+        one = vote_unsound(minip, "g2", str(minip / "one.ivy"), "s-1")
+        placeless = _gap_ticket(minip, 1)
+
+        reason = _reason(self._critic_on(minip, "g2", None))
+
+        assert one in reason and placeless in reason
+        assert "is not known (its dispatch row names none), so every g2 ticket counts. " in reason
+
+    def test_a_critic_bound_to_no_row_is_refused_by_every_ticket_and_says_why(self, minip):
+        tid = vote_unsound(minip, "g2", str(minip / "one.ivy"), "s-1")
+
+        result = _run(
+            _critic("G2 critic 1 (dispatch 0123456789ab)"),
+            event="PreToolUse",
+            tmp_path=minip.parents[1],
+        )
+
+        assert _denied(result) and tid in _reason(result)
+        assert "not known (no home holds dispatch 0123456789ab)" in _reason(result)
+
+    def test_an_unknown_file_goes_unsaid_when_every_ticket_blocks_every_file(self, minip):
+        """The file would change nothing here, so the reason does not speak of it."""
+        tid = vote_unsound(minip, "g5", str(minip / "run-1"), "s-1")
+
+        result = self._critic_on(minip, "g5", None)
+
+        assert _denied(result) and tid in _reason(result)
+        assert "not known" not in _reason(result)
+
+    def test_the_tickets_read_are_those_of_the_dispatch_rows_home(self, minip):
+        """The live flag names minip; the row, its file and its tickets are bgp's."""
+        bgp = minip.parent / "bgp"
+        bgp.mkdir()
+        (bgp / "one.ivy").write_text("#lang ivy1.7\n")
+        _gap_ticket(minip, 1)
+        tid = vote_unsound(bgp, "g2", str(bgp / "one.ivy"), "s-1")
+
+        refused = self._critic_on(bgp, "g2", str(bgp / "one.ivy"))
+        allowed = self._critic_on(bgp, "g2", str(bgp / "two.ivy"))
+
+        assert _denied(refused) and tid in _reason(refused)
+        assert 'protocol="bgp"' in _reason(refused)
+        assert not _denied(allowed)
+
+    def test_the_refusal_outlasts_the_specialists_flag(self, minip):
+        """A gate is drained once its specialist has returned and cleared the flag."""
+        tid = vote_unsound(minip, "g2", str(minip / "one.ivy"), "s-1")
+        (minip / ".panther-ivy" / "active-workflow").unlink()
+
+        result = self._critic_on(minip, "g2", str(minip / "one.ivy"))
+
+        assert _denied(result) and tid in _reason(result)
 
 
 # ---------------------------------------------------------------------------

@@ -55,11 +55,13 @@ other is the `flock` in `append_journal_event`, not registration order.
 
 A PreToolUse hook blocks a tool call by emitting `permissionDecision: "deny"` via
 `emit_hook_output(deny_reason=...)`. No other event can block: at PostToolUse the tool has already
-run, and at SubagentStop the agent's work is already on disk.
+run, and at SubagentStop the agent's work is already on disk. A subagent's own report is a tool call too:
+`pretooluse/report-object.py` denies a specialist's `SubagentHandback` once when the report holds no JSON
+object.
 
 **`additionalContext` does not reach the model on every event, and the exceptions are not the ones
 this file used to name.** Measured against the 2.1.267 runtime's own zod union — decompiled and then
-confirmed on the wire in `.scratch/hook-tool-contract/research/01-delivery-by-event.md` — of the 12
+confirmed on the wire — of the 12
 events this plugin registers:
 
 - **Nine accept it**: PreToolUse, PostToolUse, **PostToolUseFailure**, SessionStart, SubagentStart,
@@ -79,7 +81,10 @@ that sees all three verdicts — but the reason is the delivery target, not a re
 
 Note also that this plugin's `lib/hook_utils/io.py` keeps its **own** allowlist, narrower than the
 runtime's, and drops `additional_context` before the runtime ever sees it. An in-repo measurement of
-"the runtime rejects this" may really be measuring that allowlist.
+"the runtime rejects this" may really be measuring that allowlist. One kind of `SubagentStop` is let
+through beside it: the first stop of a run, whose input names the agent and says `stop_hook_active` false.
+`record/return-shape.py` uses it to give a specialist that ended on plain text one more turn to send its
+JSON object, and its own mark keeps that to once for each agent.
 
 A hook also **cannot report its own timeout**: SIGTERM arrives, a handler runs, and neither stdout
 nor stderr reaches anyone. The observable signature of a timeout is the *absence* of the hook's line.
@@ -114,6 +119,6 @@ diagnostic prose under `refine` and as a summary table under `review`.
 ### The authoritative list
 
 The `rendering` field in `_TOOL_METADATA` (`ivy_lsp/mcp/tools/__init__.py`) decides which tools are
-hook-rendered. Rule 1's five names are reproduced above because they are short and load-bearing at
+hook-rendered. Rule 1's eight names are reproduced above because they are short and load-bearing at
 the point of use; **for anything else, read `_TOOL_METADATA`** rather than a table here. The
 per-tool `raw`/`hook` table this file used to carry was a third inventory and is gone with the rest.

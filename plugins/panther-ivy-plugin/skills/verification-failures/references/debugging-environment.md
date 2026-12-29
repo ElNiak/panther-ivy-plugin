@@ -8,9 +8,8 @@ debug environment variables, and LSP indexing awareness.
 The full 9-step Ivy LSP + MCP health-check runbook (log file paths, common failures,
 process liveness, workspace access, cross-file resolution) lives in the triage agent's
 preloaded `triage-ops` operating procedure. When a debugging session needs a full
-diagnostic, dispatch the triage agent via
-`Agent(subagent_type="panther-ivy-plugin:ivy-triage-agent", prompt="Run the 9-step Ivy LSP + MCP health-check runbook.")`
-— the agent owns the canonical runbook. This file does not duplicate that runbook.
+diagnostic, the triage agent runs it, since it owns the canonical runbook: the user types
+`/nct-health`, or a specialist names it in its hint, `triage: <what looks broken>`. This file does not duplicate that runbook.
 
 ## Agent Self-Evaluation Protocol
 
@@ -36,7 +35,7 @@ After writing or modifying Ivy specifications, run this verification loop:
 - `PANTHER_IVY_ENABLE_SERENA=1` — enable the Serena MCP server (disabled by default; requires panther-serena submodule with pre-built `.venv`)
 - `IVY_LSP_RFC_OFFLINE=1` — RFC offline mode, also the plugin option `enable_rfc_offline`: no RFC is fetched from the network; a cached RFC is served at any age, and an uncached one, or a search, is refused with `environment_missing`
 - `IVY_LSP_RFC_CACHE_DIR=/path` — override RFC disk cache location (default: `{workspace}/.ivy-cache/rfc/`)
-- `IVY_LSP_RFC_LOCAL_DIR=/path` — directory of local RFC text files (checked before remote fetch)
+- `IVY_LSP_RFC_LOCAL_DIR=/path` — directory of local RFC text files (checked before remote fetch), each named `<id>.txt` after the `number` that asks for it, such as `rfc4271.txt` or `MQTT-3.1.1.txt`; `ivy_rfc` refuses an id that is no RFC number and no draft's name when neither a file here nor the cache holds it
 
 ## LSP Indexing Awareness
 

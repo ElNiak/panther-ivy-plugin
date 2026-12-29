@@ -13,9 +13,9 @@ cross-reference it affects (other skills, agents, hooks, rules).
 - **Change** -- the files touched and what changed in each.
 - **Convention** -- the plugin rule or memory the change follows, cited by name (for example
   `.claude/rules/skill-conventions.md` §3).
-- **Verification** -- the test run and its result; the reviewer verdicts when they ran.
-- **Gate verdict** -- when a reviewer verdict or a gate reported this turn: gate or reviewer, verdict
-  and vote on one line; cited issues as `#NN at file:line -- reason`.
+- **Verification** -- the test run and its result; the verdicts of the two audits.
+- **Gate verdict** -- when an audit or a gate reported this turn: audit or gate, verdict and any vote
+  on one line; cited issues as `#NN at file:line -- reason`.
 
 ## Tool-result presentation
 
@@ -34,9 +34,9 @@ The loop decides; this table informs.
 
 | Outcome | The loop dispatches | Why |
 |---|---|---|
-| The implementer produced a diff | ivy-reviewer-agent twice: spec compliance, then plugin conventions | two review axes, both required |
-| Either review returned UNSOUND or ABSTAIN | the implementer again, with the cited issues | fix before shipping |
-| Both reviews returned SOUND | nobody -- ship after the completion gate | all three loops are sound |
+| Both audits read SOUND | nobody -- it shipped after the completion gate | the meta agent makes the edit and both audits |
+| The run ended on `ask the user: retry …` | ivy-meta-agent again on a yes, nobody on a no | three rounds did not settle the change |
+| The run ended on a `review:` hint | ivy-reviewer-agent, with the scope the hint names | the change needs a protocol model checked |
 
 ## Specialist sections
 
@@ -48,5 +48,5 @@ Show its diff summary as the Change section, then its test results as Verificati
 
 ### When ivy-reviewer-agent returns
 
-Show its verdict as the Gate verdict line, naming which axis it reviewed (spec compliance or plugin
-conventions), then its cited issues.
+Show its verdict as the Gate verdict line, naming the scope it reviewed (coverage, quality or
+traceability), then its cited issues.

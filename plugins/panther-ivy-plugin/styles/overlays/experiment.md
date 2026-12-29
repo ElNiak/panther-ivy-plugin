@@ -9,13 +9,15 @@ numbers, log timestamps and RFC sections. Give one section per IUT run.
 
 ## Mandatory sections
 
-- **IUT verdict** -- `NO_VIOLATION_FOUND` / `NON_COMPLIANT` / `TESTER_CRASH` / `IUT_CRASH`, from the
-  run's `test-results.yaml`.
+- **IUT verdict** -- `NO_VIOLATION_FOUND` / `NON_COMPLIANT` / `TESTER_CRASH` / `IUT_CRASH` / `INCONCLUSIVE`,
+  from the run's `analysis/ivy_tester_results.json`, or the class the trace analysis gave it when the
+  two differ. On `INCONCLUSIVE`, say that the run did not test the implementation, and why.
 - **Trace analysis** -- the steps of `skills/experiment-ops/references/iut-output-analysis.md`, in its
   order; that file is the one recipe.
 - **Gate verdict** -- when the G5 gate reported this turn: gate, verdict and vote on one line; on
-  UNSOUND, each cited pattern as `#NN at spec-file:line -- reason`; on ABSTAIN, name the trace
-  dimension that could not be attributed, and never call the run clean.
+  UNSOUND, each cited pattern as `#NN at spec-file:line -- reason`; on ABSTAIN, say that the
+  trace audit is unresolved, name the trace dimension that could not be attributed, and never call
+  the run clean.
 
 ## Tool-result presentation
 
@@ -23,7 +25,6 @@ numbers, log timestamps and RFC sections. Give one section per IUT run.
   "Analyse the trace before concluding the model is wrong." A conformance verdict belongs to the
   model-and-implementation pair, not to the model alone: a locally verified model can still fail
   against a running implementation.
-- `panther run`: progress plus the verdict line; suppress raw container logs.
 - pcap analysis: a table by message type, with counts.
 
 ## Procedure reminders
@@ -39,6 +40,7 @@ The loop decides; this table informs.
 | NON_COMPLIANT, attributed to the spec or the tester | ivy-refiner-agent | a model defect is refine work |
 | PASS, the user wants coverage or quality reviewed | ivy-reviewer-agent | coverage verdicts need their own tools |
 | NO_VIOLATION_FOUND | nobody | the experiment is complete |
+| INCONCLUSIVE | nobody until the user picks: repair the test model, more time, or stop | the run did not test the implementation |
 
 ## Specialist sections
 

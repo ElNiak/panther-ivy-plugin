@@ -8,9 +8,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._module_table import drop_modules
+from tests._parity import assert_quotes_the_engine
+
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 AGENT = PLUGIN_ROOT / "agents" / "ivy-readback-auditor.md"
 PROMPT = PLUGIN_ROOT / "skills" / "ivy" / "references" / "critic_prompts" / "readback_auditor.md"
+CONTRACT = PLUGIN_ROOT / ".claude" / "rules" / "journaling-contract.md"
 HOOK_SCRIPTS_DIR = str(PLUGIN_ROOT / "hooks" / "scripts")
 
 # Mirrors _GATE_RE in hooks/scripts/lib/gate_tally.py:22 -- character for
@@ -173,7 +177,7 @@ def test_the_mirror_matches_the_live_gate_regex():
         live = gate_tally._GATE_RE
     finally:
         sys.path.remove(HOOK_SCRIPTS_DIR)
-        sys.modules.pop("lib.gate_tally", None)
+        drop_modules("lib.gate_tally")
 
     assert GATE_RE.pattern == live.pattern, "mirrored pattern drifted"
     assert GATE_RE.flags == live.flags, "mirrored flags drifted"
@@ -185,3 +189,12 @@ def test_the_prompt_forbids_intent_and_protocol_paraphrase():
     assert "literally" in body.lower()
     assert "do not assess whether" in body.lower()
     assert "vacuous" in body.lower()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("document", [PROMPT, AGENT, CONTRACT], ids=lambda path: path.stem)
+def test_the_event_line_is_the_one_the_engine_writes(document):
+    """An auditor that is told another line takes the engine's for source."""
+    assert_quotes_the_engine(
+        document, "Event of the predicate: <event>", "ivy_lsp/mcp/tools/readback.py"
+    )

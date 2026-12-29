@@ -14,115 +14,26 @@ not part of the G2/G3/G5 pattern).
 
 import json
 import os
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
-from typing import Any
 
 import pytest
 import yaml
 
 from hooks.scripts.posttooluse.gates import gate_handlers as gh
+from tests._shared_helpers import (
+    GATE_SESSION_ID as _SESSION_ID,
+    IVY_VERIFY,
+    RECORD_WORKFLOW_ERROR,
+    make_workspace as _make_workspace,
+    read_journal as _read_journal,
+    run_gate_hook as _run,
+)
 
 PLUGIN_ROOT = str(Path(__file__).resolve().parent.parent)
 SCRIPTS = Path(PLUGIN_ROOT) / "hooks" / "scripts"
 
 RUN_GATE = str(SCRIPTS / "posttooluse/gates/run-gate.py")
-RECORD_WORKFLOW_ERROR = str(SCRIPTS / "record/workflow-error.py")
-#: The session every fixture flag is stamped with and every payload carries.
-_SESSION_ID = "gate-test-1"
-
-
-def _run(
-    script: str,
-    payload: dict,
-    *,
-    extra_argv: "list[str] | None" = None,
-    env_overrides: "dict[str, str] | None" = None,
-) -> "dict | None":
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = PLUGIN_ROOT
-    env.pop("IVY_WORKSPACE_ROOT", None)
-    if env_overrides:
-        env.update(env_overrides)
-    cmd = [sys.executable, script]
-    if extra_argv:
-        cmd.extend(extra_argv)
-    # Every payload is this session's: a writer files by the flag its session
-    # owns (journal map ticket 16), and `_make_workspace` stamps that flag.
-    body = dict(payload)
-    body.setdefault("session_id", _SESSION_ID)
-    result = subprocess.run(
-        cmd,
-        input=json.dumps(body),
-        capture_output=True,
-        text=True,
-        timeout=5,
-        env=env,
-    )
-    assert result.returncode == 0, f"{script} exited {result.returncode}: {result.stderr}"
-    if result.stdout.strip():
-        return json.loads(result.stdout)
-    return None
-
-
-def _make_workspace(tmpdir: str, *, workflow: str, phase: str, methodology: str = "nct", scaffold_state: bool = True) -> "dict[str, str]":
-    """Create an Ivy-workspace skeleton inside tmpdir.
-
-    Layout:
-      tmpdir/
-        protocol-testing/
-          bgp/
-            .panther-ivy/
-              active-workflow      (yaml)
-              build-state.yaml     (yaml, if scaffold_state=True)
-            bgp_stack/
-              bgp_open.ivy         (placeholder layer file)
-            bgp_tests/
-              bgp_server_test_session.ivy  (placeholder test spec)
-    """
-    proto = Path(tmpdir) / "protocol-testing" / "bgp"
-    state_dir = proto / ".panther-ivy"
-    state_dir.mkdir(parents=True)
-    with open(state_dir / "active-workflow", "w") as f:
-        yaml.safe_dump(
-            {"workflow": workflow, "phase": phase,
-             "started": "2026-01-01T00:00:00+00:00",
-             "session_id": _SESSION_ID},
-            f,
-        )
-    if scaffold_state:
-        with open(state_dir / "build-state.yaml", "w") as f:
-            yaml.safe_dump(
-                {"workflow": workflow, "protocol": "bgp", "methodology": methodology,
-                 "started": "2026-01-01T00:00:00+00:00",
-                 "layers": {"bgp_open": {"file": "bgp_stack/bgp_open.ivy", "status": "pending"}}},
-                f,
-            )
-    layer_dir = proto / "bgp_stack"
-    layer_dir.mkdir()
-    layer_file = layer_dir / "bgp_open.ivy"
-    layer_file.write_text("#lang ivy1.7\n")
-    test_dir = proto / "bgp_tests"
-    test_dir.mkdir()
-    test_file = test_dir / "bgp_server_test_session.ivy"
-    test_file.write_text("#lang ivy1.7\n")
-    return {
-        "tmpdir": tmpdir,
-        "protocol_dir": str(proto),
-        "layer_file": str(layer_file),
-        "test_file": str(test_file),
-        "journal": str(state_dir / "workflow-journal.yaml"),
-    }
-
-
-def _read_journal(path: str) -> "list[dict[str, Any]]":
-    if not os.path.exists(path):
-        return []
-    with open(path) as f:
-        data = yaml.safe_load(f)
-    return data or []
 
 
 # ----- posttooluse/gates/run-gate.py --id g2 (G2 modeling) -----
@@ -232,6 +143,10 @@ def test_g3_card_gathers_the_test_files_coverage_against_its_own_protocol():
             'ivy_coverage(mode="stats", protocol=<protocol>, relative_path=<file_path>, compact=False)'
             in ctx
         )
+        # compact=False renders every uncovered id under this heading; the
+        # result key `_uncovered_ids_full` is never in the text the model reads.
+        assert "with every uncovered id listed under its `### Uncovered (all N)` heading" in ctx
+        assert "_uncovered_ids_full" not in ctx
         assert 'mode="matrix"' not in ctx
         assert "get_test_scope" in ctx
         assert "`ivy_index()` and call again" in ctx
@@ -296,9 +211,274 @@ def test_an_edit_gate_skips_outside_the_edit_path_workflows(gate, target, marker
         assert not any(e["type"] == "gate_dispatched" for e in _read_journal(ws["journal"]))
 
 
+# ----- G2 and G3 audit only the files of the workflow's own protocol -----
+
+
+def _home(root: Path, protocol: str, workflow: str = "build") -> Path:
+    """A protocol directory whose active workflow is this session's."""
+    home = root / "protocol-testing" / protocol
+    (home / ".panther-ivy").mkdir(parents=True)
+    flag = {
+        "workflow": workflow,
+        "phase": "write",
+        "started": "2026-01-01T00:00:00+00:00",
+        "session_id": _SESSION_ID,
+    }
+    (home / ".panther-ivy" / "active-workflow").write_text(yaml.safe_dump(flag))
+    return home
+
+
+def _ivy_file(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#lang ivy1.7\n")
+    return path
+
+
+def _edit(root: Path, path: Path) -> dict:
+    """What the hook answers an edit of ``path``, run as ``hooks.json`` registers it."""
+    out = _run(
+        RUN_GATE,
+        {
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": str(path),
+                "old_string": "#lang ivy1.7",
+                "new_string": "#lang ivy1.7\n",
+            },
+        },
+        extra_argv=["--id", "g2,g3"],
+        env_overrides={"IVY_WORKSPACE_ROOT": str(root)},
+    )
+    assert out is not None
+    return out
+
+
+def _owed(home: Path) -> "list[tuple[str, str]]":
+    """The (gate, artifact) pair of each gate the home's journal records as owed."""
+    return [
+        (e["payload"]["gate"], e["payload"]["artifact"])
+        for e in _read_journal(str(home / ".panther-ivy" / "workflow-journal.yaml"))
+        if e["type"] == "gate_dispatched"
+    ]
+
+
+def _assert_not_audited(out: dict, tag: str, path: Path, directory: str) -> str:
+    """The write is reported to the user and, in one plain sentence, to the model."""
+    line = out["systemMessage"]
+    assert line.startswith(
+        f"{tag} not owed on {path.name}: it lies outside this checkout's "
+        f"{directory}, so no gate audits it"
+    ), line
+    context = out["hookSpecificOutput"]["additionalContext"]
+    assert os.path.realpath(path) in context
+    assert f"outside this checkout's `{directory}`" in context
+    assert context.endswith("so no gate audits it.")
+    assert "\n" not in context and ". " not in context and "**" not in context
+    assert len(context.encode()) <= 4096
+    return context
+
+
+@pytest.mark.parametrize("workflow", ["build", "refine", "review"])
+@pytest.mark.parametrize(
+    "tag,relative",
+    [
+        ("[G2 modeling gate]", "protocol-testing/quic/quic_stack/quic_frame.ivy"),
+        ("[G3 test-spec gate]", "protocol-testing/quic/quic_tests/quic_test_max.ivy"),
+        # A directory whose name only begins with the protocol's name.
+        ("[G2 modeling gate]", "protocol-testing/bgp_old/bgp_open.ivy"),
+    ],
+)
+def test_a_file_of_another_protocol_raises_no_gate_and_says_so(
+    tmp_path, tag, relative, workflow
+):
+    home = _home(tmp_path, "bgp", workflow)
+    path = _ivy_file(tmp_path / relative)
+    context = _assert_not_audited(
+        _edit(tmp_path, path), tag, path, "protocol-testing/bgp/"
+    )
+    assert "standard library" not in context
+    assert _owed(home) == []
+
+
+def test_a_standard_library_file_raises_no_gate_and_is_named_as_shared(tmp_path):
+    home = _home(tmp_path, "bgp")
+    path = _ivy_file(tmp_path / "ivy" / "include" / "1.7" / "udp_impl.ivy")
+    context = _assert_not_audited(
+        _edit(tmp_path, path), "[G2 modeling gate]", path, "protocol-testing/bgp/"
+    )
+    assert "the standard library, which every protocol shares" in context
+    assert _owed(home) == []
+
+
+_NESTED = "protocol-testing/apt/apt_protocols/quic/quic_stack/quic_frame.ivy"
+
+
+def test_the_attack_models_own_workflow_audits_the_protocols_it_holds(tmp_path):
+    """``apt`` holds a copy of several protocols, and all of them are its own files."""
+    home = _home(tmp_path, "apt")
+    path = _ivy_file(tmp_path / _NESTED)
+    out = _edit(tmp_path, path)
+    assert out["systemMessage"].startswith("[G2 modeling gate] dispatched on ")
+    assert _owed(home) == [("g2", str(path))]
+
+
+def test_a_protocols_workflow_does_not_audit_its_copy_in_the_attack_model(tmp_path):
+    """The copy shares the protocol's name, not its directory."""
+    home = _home(tmp_path, "quic")
+    path = _ivy_file(tmp_path / _NESTED)
+    _assert_not_audited(
+        _edit(tmp_path, path), "[G2 modeling gate]", path, "protocol-testing/quic/"
+    )
+    assert _owed(home) == []
+
+
+def test_a_protocol_directory_reached_through_a_link_still_holds_its_files(tmp_path):
+    """The two spellings of one directory are one directory, whichever the edit used."""
+    real = tmp_path / "models"
+    home = _home(real, "bgp")
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / "protocol-testing").symlink_to(real / "protocol-testing")
+    path = _ivy_file(home / "bgp_stack" / "bgp_open.ivy")
+    linked = root / "protocol-testing" / "bgp" / "bgp_stack" / "bgp_open.ivy"
+    _edit(root, path)
+    _edit(root, linked)
+    assert _owed(home) == [("g2", str(path)), ("g2", str(linked))]
+
+
+def test_a_file_spelled_in_another_case_is_still_the_protocols(tmp_path):
+    """Where the disk ignores case, two spellings of a directory are one directory."""
+    home = _home(tmp_path, "bgp")
+    path = _ivy_file(home / "bgp_stack" / "bgp_open.ivy")
+    other_case = tmp_path / "Protocol-Testing" / "BGP" / "bgp_stack" / "bgp_open.ivy"
+    if not other_case.exists():
+        pytest.skip("this disk tells the two spellings apart")
+    out = _edit(tmp_path, other_case)
+    assert out["systemMessage"].startswith("[G2 modeling gate] dispatched on ")
+    assert _owed(home) == [("g2", str(other_case))]
+    assert path.exists()
+
+
+def test_a_file_that_does_not_exist_is_measured_by_its_directories(tmp_path):
+    home = _home(tmp_path, "bgp")
+    inside = home / "new_layer" / "bgp_new.ivy"
+    _edit(tmp_path, inside)
+    assert _owed(home) == [("g2", str(inside))]
+    outside = tmp_path / "protocol-testing" / "quic" / "new_layer" / "quic_new.ivy"
+    _assert_not_audited(
+        _edit(tmp_path, outside), "[G2 modeling gate]", outside, "protocol-testing/bgp/"
+    )
+    assert _owed(home) == [("g2", str(inside))]
+
+
+def test_the_same_protocol_in_another_checkout_raises_no_gate(tmp_path):
+    """The line says whose directory it means: the file's own path names one like it."""
+    home = _home(tmp_path / "ours", "bgp")
+    path = _ivy_file(tmp_path / "theirs" / "protocol-testing" / "bgp" / "bgp_open.ivy")
+    _assert_not_audited(
+        _edit(tmp_path / "ours", path),
+        "[G2 modeling gate]",
+        path,
+        "protocol-testing/bgp/",
+    )
+    assert _owed(home) == []
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "ivy/include_extra/udp_impl.ivy",
+        "my_ivy/include/udp_impl.ivy",
+        "ivy/models/include/udp_impl.ivy",
+    ],
+)
+def test_a_path_that_only_resembles_the_librarys_is_not_called_shared(
+    tmp_path, relative
+):
+    _home(tmp_path, "bgp")
+    path = _ivy_file(tmp_path / relative)
+    context = _assert_not_audited(
+        _edit(tmp_path, path), "[G2 modeling gate]", path, "protocol-testing/bgp/"
+    )
+    assert "standard library" not in context
+
+
+def test_a_link_in_the_protocol_to_a_shared_file_raises_no_gate(tmp_path):
+    """The edit changes the file the link leads to, and the sentence names that file."""
+    home = _home(tmp_path, "bgp")
+    shared = _ivy_file(tmp_path / "ivy" / "include" / "1.7" / "udp_impl.ivy")
+    link = home / "udp_impl.ivy"
+    link.symlink_to(shared)
+    context = _assert_not_audited(
+        _edit(tmp_path, link), "[G2 modeling gate]", link, "protocol-testing/bgp/"
+    )
+    assert "the standard library, which every protocol shares" in context
+    assert _owed(home) == []
+
+
+def test_the_plugin_homes_workflow_audits_every_protocol(tmp_path):
+    """Its directory is ``protocol-testing/``, so only a file beyond it is outside."""
+    home = _home(tmp_path, ".")
+    inside = _ivy_file(tmp_path / "protocol-testing" / "bgp" / "bgp_open.ivy")
+    _edit(tmp_path, inside)
+    assert _owed(home) == [("g2", str(inside))]
+    outside = _ivy_file(tmp_path / "scratch" / "bgp_open.ivy")
+    _assert_not_audited(
+        _edit(tmp_path, outside), "[G2 modeling gate]", outside, "protocol-testing/"
+    )
+
+
+@pytest.mark.parametrize("workflow,active", [("triage", "triage"), (None, "none")])
+def test_a_file_outside_the_protocol_is_reported_only_where_a_gate_would_be_owed(
+    tmp_path, workflow, active
+):
+    """Without a workflow that audits edits the line gives the workflow as the reason.
+
+    A session that owns no flag has no protocol directory to measure against. No
+    gate can be recorded for it, inside a protocol or out, and the line says so.
+    """
+    _home(tmp_path, "bgp", workflow or "build")
+    if workflow is None:
+        flag = tmp_path / "protocol-testing/bgp/.panther-ivy/active-workflow"
+        flag.write_text(flag.read_text().replace(_SESSION_ID, "another-session"))
+    path = _ivy_file(tmp_path / "protocol-testing" / "quic" / "quic_frame.ivy")
+    out = _edit(tmp_path, path)
+    assert _is_noop_envelope(out)
+    assert (
+        f"g2 fires only under build, refine, review; active workflow: {active}"
+        in out["systemMessage"]
+    )
+
+
+def test_a_session_with_two_flags_is_told_so_not_that_no_workflow_is_active(tmp_path):
+    """Two flags of one session name no single home, so no gate can be filed."""
+    homes = [_home(tmp_path, "bgp"), _home(tmp_path, "quic", "refine")]
+    out = _edit(tmp_path, _ivy_file(homes[0] / "bgp_open.ivy"))
+    assert _is_noop_envelope(out)
+    assert (
+        "g2 fires only under build, refine, review; active workflow: undecided, "
+        "this session has more than one (build in bgp, refine in quic)"
+        in out["systemMessage"]
+    )
+    assert "active workflow: none" not in out["systemMessage"]
+    assert [_owed(home) for home in homes] == [[], []]
+
+
+def test_the_flags_of_other_sessions_are_not_counted_as_this_ones(tmp_path):
+    """Two peers at work leave this session with no workflow, not with two."""
+    homes = [_home(tmp_path, "bgp"), _home(tmp_path, "quic", "refine")]
+    for home in homes:
+        flag = home / ".panther-ivy" / "active-workflow"
+        flag.write_text(flag.read_text().replace(_SESSION_ID, f"peer-{home.name}"))
+    out = _edit(tmp_path, _ivy_file(homes[0] / "bgp_open.ivy"))
+    assert _is_noop_envelope(out)
+    assert "active workflow: none" in out["systemMessage"]
+    assert "more than one" not in out["systemMessage"]
+
+
 # ----- posttooluse/gates/run-gate.py --id g5 (G5 trace-analysis) -----
 
-IVY_VERIFY = "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify"
 IVY_COMPILE = "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_compile"
 IVY_IUT_TEST = "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_iut_test"
 SERENA_DIAGNOSTICS = "mcp__plugin_panther-ivy-plugin_serena__ivy_diagnostics"

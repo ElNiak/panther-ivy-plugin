@@ -70,7 +70,7 @@ def test_parse_g0b_returns_none_on_missing_artifact():
 
 
 def _pa(ts, plan_file=None):
-    payload = {"plan_file": plan_file} if plan_file else {}
+    payload = {"plan_file": plan_file} if plan_file else {"workflow": "refine"}
     return {"ts": ts, "type": "plan_approved", "payload": payload}
 
 
@@ -78,11 +78,12 @@ def _gd(ts):
     return {"ts": ts, "type": "gate_dispatched", "payload": {"gate": "g0b"}}
 
 
-def _gv(ts):
+def _gv(ts, **more):
     return {
         "ts": ts,
         "type": "gate_verdict",
-        "payload": {"gate": "g0b", "verdict": "sound"},
+        "event_id": ts,
+        "payload": {"gate": "g0b", "verdict": "sound", **more},
     }
 
 
@@ -134,6 +135,19 @@ def test_predicate_returns_false_when_gate_verdict_after_plan_approved(fixed_now
     ctx = {"protocol_dir": "/tmp/x"}
     with patch.object(gh, "get_journal_entries", return_value=journal):
         assert gh.predicate_g0b(ctx) is False  # cycle closed
+
+
+def test_a_vote_closed_again_answers_the_plan_of_its_first_row(fixed_now):
+    """A late critic reply closes the first plan's vote again after a second plan."""
+    first = _gv(_ts(20))
+    again = _gv(_ts(40), supersedes=first["event_id"])
+    ctx = {"protocol_dir": "/tmp/x"}
+    journal = [_pa(_ts(0)), first, again]
+    with patch.object(gh, "get_journal_entries", return_value=journal):
+        assert gh.predicate_g0b(ctx) is False
+    journal = [_pa(_ts(0)), first, _pa(_ts(30)), again]
+    with patch.object(gh, "get_journal_entries", return_value=journal):
+        assert gh.predicate_g0b(ctx) is True
 
 
 def test_predicate_returns_false_when_cycle_in_flight(fixed_now):
@@ -335,6 +349,15 @@ def test_plan_approved_is_ours_true_just_after_the_watermark():
     assert sess.plan_approved_is_ours(
         _ts(2), {"session_id": "sess-t11-just-after"}
     ) is True
+
+
+def test_plan_approved_is_ours_reads_a_z_stamp():
+    """The hooks' Python reads a time that ends in ``Z``, which Python 3.10 refuses."""
+    from hooks.scripts.lib.hook_utils import session as sess
+    _mark("sess-z-stamp", _ts(0))
+    stamp = _ts(2).replace("+00:00", "Z")
+    assert stamp.endswith("Z")
+    assert sess.plan_approved_is_ours(stamp, {"session_id": "sess-z-stamp"}) is True
 
 
 def test_plan_approved_is_ours_false_for_a_peer_appended_later():

@@ -51,7 +51,7 @@ _BODIES = {
 }
 
 
-def _run(kind: str) -> None:
+def _run_workers(kind: str) -> None:
     procs = [
         subprocess.Popen(
             [sys.executable, "-c", _PRELUDE + _BODIES[kind], _HOOK_SCRIPTS_DIR, str(i), str(M)],
@@ -64,26 +64,26 @@ def _run(kind: str) -> None:
 
 
 def test_counter():
-    _run("counter")
+    _run_workers("counter")
     assert side_state(PAYLOAD).read(INDEXING_DENY) == WORKERS * M
 
 
 def test_document():
-    _run("document")
+    _run_workers("document")
     doc = side_state(PAYLOAD).read(HOOK_DEDUP)
     assert doc["total"] == WORKERS * M
     assert sorted(k for k in doc if k.startswith("p")) == sorted(f"p{i}" for i in range(WORKERS))
 
 
 def test_tally():
-    _run("tally")
+    _run_workers("tally")
     verdicts = side_state(PAYLOAD).read(GATE_TALLY)["g0"]
     assert len(verdicts) == WORKERS * M
     assert set(verdicts) == {f"{i}:{m}" for i in range(WORKERS) for m in range(M)}
 
 
 def test_append_log():
-    _run("append_log")
+    _run_workers("append_log")
     path = side_state(PAYLOAD).path(HOOK_EVENTS)
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert len(rows) == WORKERS * M
@@ -91,14 +91,14 @@ def test_append_log():
 
 
 def test_keyed_set():
-    _run("keyed_set")
+    _run_workers("keyed_set")
     mapping = side_state(PAYLOAD).read(DISPATCH_REGISTRY)
     assert sorted(mapping) == sorted(f"w{i}" for i in range(WORKERS))
     assert all(v == str(M - 1) for v in mapping.values())
 
 
 def test_flag(tmp_path):
-    _run("flag")
+    _run_workers("flag")
     assert side_state(PAYLOAD).read(SESSION_ACTIVITY) is True
     own = tmp_path / "observability" / "sessions" / "contend"
     # Exactly one entry: FLAG is not a locked kind, so no .lock sidecar exists.

@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._stand_in_claude import ADDED_BY_THE_SHELL, search_path, write_python_claude
+
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 PROBE = PLUGIN_ROOT / "scripts" / "probe"
 if str(PROBE) not in sys.path:
@@ -41,8 +43,7 @@ pytestmark = pytest.mark.unit
 #:               STUB_CONTROL (a JSON list) as a ``control_request`` and read its reply, then answer
 #:               the line; at the end of stdin, when STUB_AFTER_EOF is set, send one more request
 #:               and, after a pause, an ``after`` event; exit STUB_EXIT
-_STUB = r'''#!{python}
-import json, os, sys, time
+_STUB = r'''import json, os, sys, time
 
 state = os.environ["STUB_STATE"]
 with open(os.path.join(state, "pid"), "w") as fh:
@@ -64,8 +65,8 @@ if mode == "hang":
     time.sleep(600)
 if mode == "oneshot":
     sys.stderr.write("stub stderr\n")
-    emit({{"type": "system", "subtype": "init"}})
-    emit({{"type": "result", "subtype": "success"}})
+    emit({"type": "system", "subtype": "init"})
+    emit({"type": "result", "subtype": "success"})
     sys.exit(code)
 
 
@@ -86,18 +87,18 @@ if mode == "host":
         if message.get("type") == "control_request":
             rid = message.get("request_id")
             if init == "success":
-                emit({{"type": "control_response", "response": {{"subtype": "success", "request_id": rid, "response": {{}}}}}})
+                emit({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}})
             elif init == "error":
-                emit({{"type": "control_response", "response": {{"subtype": "error", "request_id": rid, "error": "refused"}}}})
+                emit({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "refused"}})
             continue
         for number, request in enumerate(script):
-            emit({{"type": "control_request", "request_id": f"r{{number}}", "request": request}})
+            emit({"type": "control_request", "request_id": f"r{number}", "request": request})
             keep(sys.stdin.readline())
-        emit({{"type": "result", "subtype": "success"}})
+        emit({"type": "result", "subtype": "success"})
     if os.environ.get("STUB_AFTER_EOF"):
-        emit({{"type": "control_request", "request_id": "late", "request": script[0]}})
+        emit({"type": "control_request", "request_id": "late", "request": script[0]})
         time.sleep(0.5)
-        emit({{"type": "system", "subtype": "after"}})
+        emit({"type": "system", "subtype": "after"})
     sys.exit(code)
 for line in sys.stdin:
     with open(os.path.join(state, "received.jsonl"), "a") as fh:
@@ -106,7 +107,7 @@ for line in sys.stdin:
         sys.exit(3)
     if mode in ("answer", "ignore_eof"):
         time.sleep(float(os.environ.get("STUB_DELAY") or 0))
-        emit({{"type": "result", "subtype": "success"}})
+        emit({"type": "result", "subtype": "success"})
 if mode in ("silent", "ignore_eof"):
     time.sleep(600)
 sys.exit(code)
@@ -118,17 +119,14 @@ class World:
 
     def __init__(self, root: Path) -> None:
         self.bin = root / "bin"
-        self.bin.mkdir()
-        claude = self.bin / "claude"
-        claude.write_text(_STUB.format(python=sys.executable))
-        claude.chmod(0o755)
+        write_python_claude(self.bin, _STUB)
         self.state = root / "state"
         self.state.mkdir()
         self.stream = root / "stream.jsonl"
         self.stderr = root / "stderr.txt"
         self.cwd = root
         self.env = {
-            "PATH": f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin",
+            "PATH": search_path(self.bin),
             "HOME": str(root),
             # Set, so the stub's own Python does not add one by locale coercion (PEP 538).
             "LC_CTYPE": "en_US.UTF-8",
@@ -300,7 +298,8 @@ class TestOpening:
         world.open("oneshot", driven=False, PROBE_MARK="kept").close(timeout=10)
         seen = json.loads((world.state / "env.json").read_text())
         seen.pop("__CF_USER_TEXT_ENCODING", None)  # macOS's own, added at exec
-        assert seen == {**world.env, "STUB_MODE": "oneshot", "PROBE_MARK": "kept"}
+        given = {**world.env, "STUB_MODE": "oneshot", "PROBE_MARK": "kept"}
+        assert {k: v for k, v in seen.items() if k not in ADDED_BY_THE_SHELL} == given
 
     def test_the_process_runs_in_the_given_directory(self, world, tmp_path):
         elsewhere = tmp_path / "elsewhere"
@@ -331,7 +330,7 @@ _ASK = {
             }
         ]
     },
-    "tool_use_id": "toolu_019mrN3rfXxw1TKXaijL62Zy",
+    "tool_use_id": "toolu_01AAAAAAAAAAAAAAAAAAAAAA",
     "requires_user_interaction": True,
 }
 _WRITE = {
@@ -341,7 +340,7 @@ _WRITE = {
     "input": {"file_path": "/tmp/note.txt", "content": "hi"},
     "description": "note.txt",
     "permission_suggestions": [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}],
-    "tool_use_id": "toolu_017sZ36THhWDP3afk65CUzQP",
+    "tool_use_id": "toolu_01BBBBBBBBBBBBBBBBBBBBBB",
 }
 
 
@@ -454,7 +453,7 @@ class TestTheQuestionHost:
         conversation = _host(world, _ASK, lines=2)
         conversation.close(timeout=10)
         entry = {
-            "tool_use_id": "toolu_019mrN3rfXxw1TKXaijL62Zy",
+            "tool_use_id": "toolu_01AAAAAAAAAAAAAAAAAAAAAA",
             "question": "Which colour do you prefer?",
             "answer": "Blue (Recommended)",
             "recommended": True,

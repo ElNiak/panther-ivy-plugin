@@ -14,7 +14,7 @@ delivered-and-ignored after a compaction (wayfinder map
 would add ignored text; adding state does not.
 
 These cases drive the hook as a subprocess against a temp workspace, so they
-touch no live state and do not join the ``/bin/ps`` sandbox baseline.
+touch no live state and need no ``ps``.
 """
 
 import json

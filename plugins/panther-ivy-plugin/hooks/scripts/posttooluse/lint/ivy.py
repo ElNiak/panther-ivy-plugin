@@ -13,14 +13,16 @@ structural feedback. A main session whose Language Server is not running gets
 no structural line at all. The session is marked active either way, and a file
 the hook cannot read is reported in both, since no diagnostics say so.
 
-The header rule and the native-block rule follow the engine's structural lint:
-a ``#lang`` line after any leading whitespace, of any version, and no brace
-inside a ``<<< ... >>>`` native block counted. Two readings still differ: the
-hook also skips Ivy quoted symbols, as the Ivy lexer reads them, where the
-engine counts their braces; and the hook compares the counts of opening and
-closing braces, where the engine tracks their depth. No hook imports the
-engine, so ``tests/fixtures/ivy_structure_cases.json`` holds the two readings
-together, case by case, the differences included.
+The header rule, the native-block rule and the quoted-symbol rule follow the
+engine's structural lint: a ``#lang`` line after any leading whitespace, of any
+version, and no brace counted inside a ``<<< ... >>>`` native block or an Ivy
+quoted symbol. One reading still differs: the hook compares the counts of
+opening and closing braces, where the engine tracks their depth. No hook imports
+the engine, so ``tests/fixtures/ivy_structure_cases.json`` holds the two readings
+together, case by case, the difference included. The session summary's
+``render/summary/helpers.py::check_lint`` imports the header rule and the
+non-code pattern from here, so a change to either changes the summary too; it
+is held to the same table, and must give this hook's header and brace verdicts.
 
 Always exits 0 — non-blocking.
 
@@ -60,13 +62,13 @@ from lib.ivy_path import resolve_ivy_path  # noqa: E402
 #: string (a backslash escapes the next character there, or ends the text), and
 #: an unterminated block or C++ string runs to the end of the text, as the
 #: engine's structural lint masks it.
-_STRING_OR_COMMENT = re.compile(
+_NON_CODE = re.compile(
     r'<<<(?:"(?:\\(?:.|\Z)|[^"\\])*(?:"|\Z)|(?!>>>).)*(?:>>>|\Z)|"[^"\n]*"|#[^\n]*',
     re.DOTALL,
 )
 
 
-def _has_lang_header(content: str) -> bool:
+def has_lang_header(content: str) -> bool:
     """Whether the text opens with a ``#lang`` line, read as the engine reads it.
 
     Leading whitespace, blank lines included, is skipped, and any ``#lang``
@@ -88,10 +90,10 @@ def _check(content: str) -> list[str]:
     if not content.strip():
         findings.append("File is empty")
 
-    if not _has_lang_header(content):
+    if not has_lang_header(content):
         findings.append("Missing #lang ivy1.7 header")
 
-    stripped = _STRING_OR_COMMENT.sub("", content)
+    stripped = _NON_CODE.sub("", content)
     opens = stripped.count("{")
     closes = stripped.count("}")
     if opens != closes:

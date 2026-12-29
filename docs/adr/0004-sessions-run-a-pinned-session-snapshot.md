@@ -90,5 +90,5 @@ card. A snapshot is pruned once it has not been launched for 14 days, unless it 
 7. A session that outlives the 14-day prune of its own snapshot loses its hooks exactly as under
    item 5. Fourteen days is well past any measured session. The rule is stated rather than
    engineered around.
-8. The snapshot carries the committed `evals/` tree. Unlike the GEPA harness's frozen copy, it
-   holds committed bytes only, so it does not grow with runs.
+8. The snapshot carries every committed file of the plugin and no uncommitted one, so it does not
+   grow with runs.

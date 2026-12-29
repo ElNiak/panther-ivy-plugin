@@ -13,6 +13,9 @@ from pathlib import Path
 
 import pytest
 
+from tests._module_table import drop_modules
+from tests._statusline_files import session_file
+
 pytestmark = pytest.mark.unit
 
 _HOOK_SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent / "hooks" / "scripts")
@@ -28,11 +31,13 @@ _DEDUP_HOOK_INPUT = {"session_id": "test-sid"}
 def _patch_sys_path():
     """Temporarily add hooks/scripts/ to sys.path for imports."""
     sys.path.insert(0, _HOOK_SCRIPTS_DIR)
+    # The whole library goes and comes back. Dropped alone, `lib.hook_utils` would come back as a
+    # second copy, and a module loaded before would push its warnings into the first one.
+    loaded = drop_modules("lib")
     yield
     sys.path.remove(_HOOK_SCRIPTS_DIR)
-    for key in list(sys.modules):
-        if key == "lib.hook_utils" or key.startswith("lib.hook_utils."):
-            del sys.modules[key]
+    drop_modules("lib")
+    sys.modules.update(loaded)
 
 
 def _import_hook_utils():
@@ -701,7 +706,7 @@ class TestHealthTierOneIsTriState:
         return mod, pid_dir, root
 
     @staticmethod
-    def _run(mod, capsys) -> dict:
+    def _run_in_process(mod, capsys) -> dict:
         """Run the hook once; return its envelope."""
         mod.main()
         lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
@@ -710,9 +715,7 @@ class TestHealthTierOneIsTriState:
     @staticmethod
     def _recorded(root: Path) -> dict:
         """This session's recorded ``mcp`` section, without its time."""
-        import lib.statusline_cache as sc
-
-        section = json.loads(sc.session_path_for(str(root), _HEALTH_SID).read_text())["mcp"]
+        section = json.loads(session_file(root, _HEALTH_SID).read_text())["mcp"]
         section.pop("last_checked_at", None)
         return section
 
@@ -726,7 +729,7 @@ class TestHealthTierOneIsTriState:
         mod, pid_dir, root = self._load(
             tmp_path, monkeypatch, hook_scripts_dir, {1: "dead", 2: "alive"}
         )
-        out = self._run(mod, capsys)
+        out = self._run_in_process(mod, capsys)
         assert self._recorded(root) == {"status": "up"}
         assert "[ivy-health] OK;" in out["systemMessage"]
         assert (pid_dir / self._name(2)).exists()
@@ -735,7 +738,7 @@ class TestHealthTierOneIsTriState:
         mod, pid_dir, root = self._load(
             tmp_path, monkeypatch, hook_scripts_dir, {1: "dead", 2: "dead"}
         )
-        out = self._run(mod, capsys)
+        out = self._run_in_process(mod, capsys)
         assert self._recorded(root) == {"status": "down", "last_error": "died"}
         assert (
             "[ivy-health] liveness check FAILED: this session's MCP server process is dead "
@@ -750,7 +753,7 @@ class TestHealthTierOneIsTriState:
         death, bump the breaker and skip Tier 2 -- three such calls denied every ivy-tools call.
         """
         mod, pid_dir, root = self._load(tmp_path, monkeypatch, hook_scripts_dir, {1: "unknown"})
-        out = self._run(mod, capsys)
+        out = self._run_in_process(mod, capsys)
         assert self._recorded(root) == {"status": "unknown"}
         assert (pid_dir / self._name(1)).exists()
         assert self._name(1) in out["hookSpecificOutput"]["additionalContext"]
@@ -762,14 +765,14 @@ class TestHealthTierOneIsTriState:
         mod, pid_dir, root = self._load(
             tmp_path, monkeypatch, hook_scripts_dir, {1: "dead", 2: "unknown"}
         )
-        self._run(mod, capsys)
+        self._run_in_process(mod, capsys)
         assert self._recorded(root) == {"status": "unknown"}
         assert not (pid_dir / self._name(1)).exists()
         assert (pid_dir / self._name(2)).exists()
 
     def test_no_pid_files_is_inconclusive(self, tmp_path, monkeypatch, hook_scripts_dir, capsys):
         mod, _, root = self._load(tmp_path, monkeypatch, hook_scripts_dir, {})
-        out = self._run(mod, capsys)
+        out = self._run_in_process(mod, capsys)
         assert self._recorded(root) == {"status": "unknown"}
         assert (
             "[ivy-health] liveness unknown (no PID file or port file of this session's server)"
@@ -791,7 +794,7 @@ class TestHealthTierOneIsTriState:
             "pid_state",
             {7: "alive", 8: "dead"}.__getitem__,
         )
-        self._run(mod, capsys)
+        self._run_in_process(mod, capsys)
         assert self._recorded(root) == {"status": "unknown"}
         assert (pid_dir / self._name(8, "a-peer-session")).exists()
 
@@ -802,7 +805,7 @@ class TestHealthTierOneIsTriState:
         the cause and is what the wire probe ``health-liveness-unknown`` looks for.
         """
         mod, _, _ = self._load(tmp_path, monkeypatch, hook_scripts_dir, {1: "unknown"})
-        out = self._run(mod, capsys)
+        out = self._run_in_process(mod, capsys)
         assert "[ivy-health]" in out["systemMessage"]
         assert "liveness undetermined" in out["hookSpecificOutput"]["additionalContext"]
 
@@ -814,7 +817,7 @@ class TestHealthTierOneIsTriState:
         monkeypatch.setenv("IVY_LSP_RUNTIME_DIR", str(tmp_path / "run"))
         mod, _, root = self._load(tmp_path, monkeypatch, hook_scripts_dir, {})
         assert mod.server_evidence.port_dir() == tmp_path / "run"
-        self._run(mod, capsys)
+        self._run_in_process(mod, capsys)
         assert self._recorded(root) == {"status": "unknown"}
 
     def test_tier_two_reads_this_workspaces_port_alone(
@@ -828,11 +831,11 @@ class TestHealthTierOneIsTriState:
         monkeypatch.setenv("IVY_LSP_RUNTIME_DIR", str(run))
         mod, _, root = self._load(tmp_path, monkeypatch, hook_scripts_dir, {1: "unknown"})
         (run / "ivy-mcp-0123456789ab.port").write_text(str(self._closed_port()))
-        self._run(mod, capsys)
+        self._run_in_process(mod, capsys)
         assert self._recorded(root) == {"status": "unknown"}, "another workspace's port was read"
 
         (run / "ivy-mcp-468dbde5ba31.port").write_text(str(self._closed_port()))
-        self._run(mod, capsys)
+        self._run_in_process(mod, capsys)
         assert self._recorded(root) == {"status": "down", "last_error": "tcp-unreachable"}
 
     def test_an_undetermined_file_beside_a_live_one_names_nothing(
@@ -843,7 +846,7 @@ class TestHealthTierOneIsTriState:
             tmp_path, monkeypatch, hook_scripts_dir, {1: "unknown", 2: "alive"}
         )
         os.utime(pid_dir / self._name(1), (1, 1))  # older, so the scan meets it first
-        out = self._run(mod, capsys)
+        out = self._run_in_process(mod, capsys)
         assert self._recorded(root) == {"status": "up"}
         assert "[ivy-health] OK;" in out["systemMessage"]
         assert "Tier 1 liveness undetermined" not in out["systemMessage"]
@@ -866,7 +869,7 @@ class TestHealthTierOneIsTriState:
         for port_file in stale:
             port_file.write_text(str(self._closed_port()))
             os.utime(port_file, (1, 1))
-        self._run(mod, capsys)
+        self._run_in_process(mod, capsys)
         assert self._recorded(root) == {"status": "down", "last_error": "died"}
         assert all(port_file.exists() for port_file in stale)
 

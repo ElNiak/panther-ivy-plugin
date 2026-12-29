@@ -62,12 +62,10 @@ VALID_MODES: FrozenSet[str] = frozenset(
 # PASS/FAIL/VACUOUS/INCOMPLETE are the outcome contract's verify statuses,
 # which ivy_verify journals directly (ivy_lsp/mcp/tools/verify_journal.py).
 #
-# NOT_RUN has two roles and only one of them is legacy. As a *journal verdict*
-# it is pre-cutover: it conflated "ran out of budget" with "never started",
-# the producer no longer writes it, and render-project-md.py reads it as
-# INCOMPLETE. As PROJECT.md's `last_verify` sentinel it is current -- it is
-# what render-project-md.py writes when no verification is recorded at all,
-# which the contract has no other word for.
+# NOT_RUN is PROJECT.md's own word, not a journal verdict: render-project-md.py
+# writes it in `last_verify` when no verification is recorded at all, which the
+# contract has no other word for. A journal row that carries it is an unknown
+# status there: warned about, and shown as no verification.
 VALID_VERIFY_STATUS: FrozenSet[str] = frozenset(
     {"PASS", "FAIL", "VACUOUS", "INCOMPLETE", "NOT_RUN"}
 )

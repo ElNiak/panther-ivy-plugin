@@ -18,7 +18,8 @@ corresponding assertion." Use tables for quantitative results and numbered lists
 ## Tool-result presentation
 
 - `ivy_coverage` stats: the full per-section table. Gaps: a numbered list with RFC section references.
-  Matrix: the full requirement-to-assertion table.
+  Matrix: the requirement-to-assertion table; a scoped matrix's table holds only the requirements with
+  an assertion in its scope, so also give the count of the rest it lists by id.
 - `ivy_quality` suggestions: numbered findings. Gate: a pass/fail checklist.
 - A verdict line from `ivy_verify` or `ivy_iut_test`: one table row -- subject, status, duration.
 

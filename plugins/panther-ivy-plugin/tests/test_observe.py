@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._hook_run import plugin_python, run_hook_script
 from tests._reply import reply_blocks, reply_text  # puts hooks/scripts on sys.path
 
 from lib.outcome_contract import INCOMPLETE, make  # noqa: E402
@@ -27,17 +28,14 @@ OBSERVE_SCRIPT = (
 
 
 def _run_observe(event_type: str, json_input: dict, env: dict | None = None) -> subprocess.CompletedProcess:
-    run_env = os.environ.copy()
-    run_env["IVY_OBSERVABILITY_ENABLED"] = "1"
-    if env:
-        run_env.update(env)
-    return subprocess.run(
-        ["python3", str(OBSERVE_SCRIPT), "--event", event_type],
-        input=json.dumps(json_input),
-        capture_output=True,
-        text=True,
+    return run_hook_script(
+        OBSERVE_SCRIPT,
+        json_input,
+        argv=["--event", event_type],
+        env={**os.environ, "IVY_OBSERVABILITY_ENABLED": "1", **(env or {})},
+        inherit=False,
         timeout=10,
-        env=run_env,
+        raw=True,
     )
 
 
@@ -302,7 +300,7 @@ class TestObserveParametric:
     def test_invalid_json_graceful(self):
         """Invalid JSON on stdin should exit 0 silently."""
         result = subprocess.run(
-            ["python3", str(OBSERVE_SCRIPT), "--event", "Stop"],
+            [plugin_python(), str(OBSERVE_SCRIPT), "--event", "Stop"],
             input="not json",
             capture_output=True,
             text=True,
@@ -369,7 +367,7 @@ class TestObserveParametric:
         run_env.pop("IVY_WORKSPACE_ROOT", None)
 
         result = subprocess.run(
-            ["python3", str(OBSERVE_SCRIPT), "--event", "SessionStart"],
+            [plugin_python(), str(OBSERVE_SCRIPT), "--event", "SessionStart"],
             input=json.dumps({"session_id": "test-sess"}),
             capture_output=True,
             text=True,
@@ -501,7 +499,7 @@ class TestTheHookIsRegisteredOnSkillCalls:
             entry["matcher"]
             for entry in hooks[event]
             for hook in entry["hooks"]
-            if hook["command"].endswith(f"observability/observe.py --event {event}")
+            if hook["command"].endswith(f'observability/observe.py" --event {event}')
         ]
 
     @pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse"])
@@ -623,7 +621,7 @@ class TestTheHookIsRegisteredOnTypedNames:
             group
             for group in groups
             for hook in group["hooks"]
-            if hook["command"].endswith("observability/observe.py --event UserPromptExpansion")
+            if hook["command"].endswith('observability/observe.py" --event UserPromptExpansion')
         ]
         assert len(ours) == 1
         assert ours[0].get("matcher", "") == ""
@@ -719,6 +717,61 @@ class TestEveryRowNamesItsAgent:
         row = self._row(tmp_path, "PreCompact", {"trigger": "manual"})
         assert row["payload"]["agent_id"] == ""
         assert row["payload"]["trigger"] == "manual"
+
+
+class TestAHandBackStopRowGivesTheReportsLength:
+    """A stop after a hand-back carries no message; the row measures the report.
+
+    The report is the ``SubagentHandback`` call's ``message`` in the transcript
+    the payload names for the agent.
+    """
+
+    @staticmethod
+    def _payload(tmp_path, message, rows):
+        own = tmp_path / "agent-a1.jsonl"
+        if rows is not None:
+            own.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        fields = {
+            "agent_id": "a1",
+            "agent_type": "general-purpose",
+            "agent_transcript_path": str(own),
+            "stop_hook_active": True,
+            "last_assistant_message": message,
+        }
+        row = TestEveryRowNamesItsAgent._row(tmp_path, "SubagentStop", fields)
+        return row["payload"]
+
+    @staticmethod
+    def _hand_back(report):
+        block = {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "SubagentHandback",
+            "input": {"message": report},
+        }
+        return {"type": "assistant", "message": {"content": [block]}}
+
+    def test_the_report_is_measured_and_marked(self, tmp_path):
+        payload = self._payload(tmp_path, "", [self._hand_back("a report")])
+        assert payload["message_length"] == len("a report")
+        assert payload["handed_back"] is True
+
+    def test_an_empty_report_is_marked_too(self, tmp_path):
+        """Marked, a 0 says the report was empty and not that none was found."""
+        payload = self._payload(tmp_path, "", [self._hand_back("")])
+        assert payload["message_length"] == 0
+        assert payload["handed_back"] is True
+
+    def test_a_stop_with_its_own_message_is_measured_by_it(self, tmp_path):
+        payload = self._payload(tmp_path, "done", [self._hand_back("a report")])
+        assert payload["message_length"] == len("done")
+        assert "handed_back" not in payload
+
+    @pytest.mark.parametrize("rows", [None, []], ids=["no-file", "no-hand-back"])
+    def test_a_report_that_is_not_found_leaves_zero(self, tmp_path, rows):
+        payload = self._payload(tmp_path, "", rows)
+        assert payload["message_length"] == 0
+        assert "handed_back" not in payload
 
 
 class TestAToolCallRowNamesNoWorkspace:
@@ -1065,7 +1118,7 @@ class TestEveryExitPathEmits:
         env = os.environ.copy()
         env["IVY_OBSERVABILITY_ENABLED"] = "1"
         result = subprocess.run(
-            ["python3", str(OBSERVE_SCRIPT)],
+            [plugin_python(), str(OBSERVE_SCRIPT)],
             input="{}",
             capture_output=True,
             text=True,
@@ -1111,7 +1164,7 @@ class TestEveryExitPathEmits:
         env["IVY_OBSERVABILITY_ENABLED"] = "0"
         env.pop("PYTHONPATH", None)
         result = subprocess.run(
-            ["python3", str(target), "--event", "PreToolUse"],
+            [plugin_python(), str(target), "--event", "PreToolUse"],
             input="{}",
             capture_output=True,
             text=True,
@@ -1157,7 +1210,7 @@ class TestEveryExitPathEmits:
         env["IVY_OBSERVABILITY_ENABLED"] = "1"
         env.pop("PYTHONPATH", None)
         result = subprocess.run(
-            ["python3", str(target), "--event", "PreToolUse"],
+            [plugin_python(), str(target), "--event", "PreToolUse"],
             input="{}",
             capture_output=True,
             text=True,
@@ -1401,7 +1454,7 @@ class TestAFailureInsideTheBreakerOrTheEventLogWrite:
 
         return observe
 
-    def _run(self, monkeypatch, capsys) -> tuple[int, list[dict]]:
+    def _run_in_process(self, monkeypatch, capsys) -> tuple[int, list[dict]]:
         """Run the hook on one failed ivy-tools call; return its code and envelopes."""
         from lib.hook_utils import drain_warnings, run_hook_main
         from lib.hook_utils import io as hook_io
@@ -1435,7 +1488,7 @@ class TestAFailureInsideTheBreakerOrTheEventLogWrite:
     ):
         """A failure count that raises leaves the run's own line as its one envelope."""
         monkeypatch.setattr(observe, "bump_mcp_failures", self._raise)
-        code, docs = self._run(monkeypatch, capsys)
+        code, docs = self._run_in_process(monkeypatch, capsys)
         assert code == 0
         assert len(docs) == 1, docs
         assert docs[0]["systemMessage"] == (
@@ -1451,7 +1504,7 @@ class TestAFailureInsideTheBreakerOrTheEventLogWrite:
     ):
         """Below the limit the run's own line follows; at it, the health warning."""
         monkeypatch.setattr(observe, "bump_mcp_failures", lambda hook_input: count)
-        code, docs = self._run(monkeypatch, capsys)
+        code, docs = self._run_in_process(monkeypatch, capsys)
         assert code == 0
         assert len(docs) == 1, docs
         message = docs[0]["systemMessage"]
@@ -1468,7 +1521,7 @@ class TestAFailureInsideTheBreakerOrTheEventLogWrite:
     ):
         """``log_event`` never raises, so a raise there is a crash the guard reports."""
         monkeypatch.setattr("lib.log_event.log_event", self._raise)
-        code, docs = self._run(monkeypatch, capsys)
+        code, docs = self._run_in_process(monkeypatch, capsys)
         assert code == 0
         assert len(docs) == 1, docs
         message = docs[0]["systemMessage"]

@@ -106,31 +106,55 @@
       "name": "a closing brace inside an Ivy quoted symbol",
       "text": "#lang ivy1.7\nobject o = {\n  after init { marker := \"}\" }\n}\n",
       "header": false,
-      "braces": false,
-      "engine_differs": {
-        "check": "braces",
-        "reason": "The engine reads an Ivy quoted symbol as code, while the Ivy lexer reads \".*?\" as one token: the hook is right here, and the row turns red when the engine stops reading quoted symbols as code."
-      }
+      "braces": false
     },
     {
       "name": "a hash inside an Ivy quoted symbol",
       "text": "#lang ivy1.7\nobject o = {\n  after init { marker := \"#\" }\n}\n",
       "header": false,
-      "braces": false,
-      "engine_differs": {
-        "check": "braces",
-        "reason": "The engine reads an Ivy quoted symbol as code, while the Ivy lexer reads \".*?\" as one token: the hook is right here, and the row turns red when the engine stops reading quoted symbols as code."
-      }
+      "braces": false
     },
     {
       "name": "a native-block opener inside an Ivy quoted symbol",
       "text": "#lang ivy1.7\nobject o = {\n  attribute a = \"<<<\"\n}\n",
       "header": false,
-      "braces": false,
-      "engine_differs": {
-        "check": "braces",
-        "reason": "The engine reads an Ivy quoted symbol as code, while the Ivy lexer reads \".*?\" as one token: the hook is right here, and the row turns red when the engine stops reading quoted symbols as code."
-      }
+      "braces": false
+    },
+    {
+      "name": "an opening brace inside an Ivy quoted symbol",
+      "text": "#lang ivy1.7\nobject o = {\n  after init { marker := \"{\" }\n}\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "a backslash does not escape the quote that ends an Ivy quoted symbol",
+      "text": "#lang ivy1.7\nobject o = {\n  after init { a := \"\\\"; b := \"}\" }\n}\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "a code brace between two Ivy quoted symbols is still counted",
+      "text": "#lang ivy1.7\nobject o = {\n  after init { a := \"}\" } attribute b = \"}\"\n}\n",
+      "header": false,
+      "braces": false
+    },
+    {
+      "name": "a closing brace inside an Ivy quoted symbol closes nothing",
+      "text": "#lang ivy1.7\nobject o = {\n  a := \"}\"\n",
+      "header": false,
+      "braces": true
+    },
+    {
+      "name": "an imbalance after a quoted native-block opener is still found",
+      "text": "#lang ivy1.7\nattribute a = \"<<<\"\nobject o = {\n",
+      "header": false,
+      "braces": true
+    },
+    {
+      "name": "a lone quote, in a comment or in code, hides no brace",
+      "text": "#lang ivy1.7\nobject o = {\n  # it\"s\n  after init { marker := \"}\" }\n  a := \"x }\n",
+      "header": false,
+      "braces": false
     },
     {
       "name": "a closing brace before its opener",

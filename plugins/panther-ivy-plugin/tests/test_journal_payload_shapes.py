@@ -20,14 +20,14 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+
+from tests._hook_run import run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -48,28 +48,21 @@ def _run(
     env_overrides: "dict[str, str] | None" = None,
     stdin_payload: "dict | None" = None,
 ) -> "dict | None":
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    env.pop("IVY_WORKSPACE_ROOT", None)
-    if env_overrides:
-        env.update(env_overrides)
-    cmd = [sys.executable, script]
-    if extra_argv:
-        cmd.extend(extra_argv)
     # Every payload is this session's: a writer files by the flag its session
     # owns (journal map ticket 16), and `_make_workspace` stamps that flag.
     body = dict(stdin_payload if stdin_payload is not None else payload)
     body.setdefault("session_id", _SESSION_ID)
-    result = subprocess.run(
-        cmd,
-        input=json.dumps(body),
-        capture_output=True,
-        text=True,
+    proc = run_hook_script(
+        script,
+        body,
+        argv=extra_argv or [],
+        env={"CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT), **(env_overrides or {})},
+        unset=["IVY_WORKSPACE_ROOT"],
         timeout=10,
-        env=env,
+        raw=True,
     )
-    assert result.returncode == 0, f"{script} exited {result.returncode}: {result.stderr}"
-    return json.loads(result.stdout) if result.stdout.strip() else None
+    assert proc.returncode == 0, f"{script} exited {proc.returncode}: {proc.stderr}"
+    return json.loads(proc.stdout) if proc.stdout.strip() else None
 
 
 def _make_workspace(tmpdir: str, *, workflow: str, phase: str, methodology: str = "nct") -> "dict[str, str]":
@@ -291,12 +284,6 @@ class TestTurnEndReasonRequired:
     """Every `turn_end` payload MUST include `reason:str` from the closed vocabulary."""
 
     def _run_turn_end(self, tmp_path: Path, *, session_id: str = "shape-test-1") -> None:
-        env = os.environ.copy()
-        env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-        env["IVY_SESSION_ID"] = session_id
-        env["TMPDIR"] = str(tmp_path)
-        env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-
         flag_dir = tmp_path / "observability" / "sessions" / session_id
         flag_dir.mkdir(parents=True, exist_ok=True)
         (flag_dir / "session-activity").touch()
@@ -310,17 +297,17 @@ class TestTurnEndReasonRequired:
             )
         )
 
-        result = subprocess.run(
-            [sys.executable, RECORD_TURN_END],
-            input=json.dumps({"session_id": session_id}),
-            capture_output=True,
-            text=True,
+        run_hook_script(
+            RECORD_TURN_END,
+            {"session_id": session_id},
+            env={
+                "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
+                "IVY_SESSION_ID": session_id,
+                "TMPDIR": str(tmp_path),
+                "IVY_WORKSPACE_ROOT": str(tmp_path),
+            },
+            cwd=tmp_path,
             timeout=10,
-            env=env,
-            cwd=str(tmp_path),
-        )
-        assert result.returncode == 0, (
-            f"turn-end exited {result.returncode}: {result.stderr}"
         )
 
     def test_turn_end_payload_has_reason_string(self, tmp_path):

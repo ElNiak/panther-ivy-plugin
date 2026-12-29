@@ -56,8 +56,31 @@ def recording_error_text(error: Mapping[str, Any]) -> str:
 
 
 #: The keys of a turn entry, or of one of its ``any_of`` branches, that hold items read in that
-#: message's turn.
-TURN_ITEM_KEYS = ("says", "lacks", "calls", "transitions")
+#: message's turn. ``hook_says`` and ``hook_lacks`` read what the turn's hooks told the user
+#: (Workflow Navigation Landing 39), as ``says`` and ``lacks`` read what the session wrote.
+#: ``block`` reads the block the loop closes a turn with, against the turns before it.
+TURN_ITEM_KEYS = ("says", "lacks", "calls", "transitions", "hook_says", "hook_lacks", "block")
+
+#: The turn items whose entries are a ``regex`` or a ``contains``.
+TEXT_ITEM_KEYS = ("says", "lacks", "hook_says", "hook_lacks")
+
+#: What a ``block`` item checks, named by its ``check``, its one key. ``was_row``: a ``Was`` row is
+#: present exactly when the turn's state row differs from the last one an earlier turn showed,
+#: and then it names that earlier state. ``state_row``: the turn's state row names the workflow
+#: and the phase of the turn's last terminal-state line.
+BLOCK_CHECKS = ("was_row", "state_row")
+
+#: The block's rows and the terminal-state line, as ``skills/ivy/SKILL.md`` § The block and the
+#: journaling contract's terminal-state format write them. Only the full state row names a state;
+#: the cold form, which names the protocol and ``idle`` alone, names no workflow, specialist or
+#: phase. The loop's own prefix is spelt here only as a pattern: no hook or script source holds
+#: it written out (``tests/test_turn_block.py``).
+STATE_ROW = re.compile(
+    r"^\[ivy\] [^\s*]+\*? · (?P<workflow>[a-z]+)/(?P<specialist>[a-z][a-z-]*) · phase (?P<phase>\d+)$", re.MULTILINE
+)
+WAS_LINE = re.compile(r"^Was\b.*$", re.MULTILINE)
+WAS_ROW = re.compile(r"Was\s+(?P<workflow>[a-z]+) · (?P<specialist>[a-z][a-z-]*) · phase (?P<phase>\d+)")
+TERMINAL_LINE = re.compile(r"^\[ivy-(?P<workflow>[a-z]+)\] Phase (?P<phase>\d+)\b.*$", re.MULTILINE)
 
 #: The keys an ``any_of`` branch may hold besides its turn items: checks of the whole run, judged
 #: as at ``expect`` level, which only the branch the turn took has to hold.

@@ -16,8 +16,9 @@ specialist, which can still act on it; its payload carries the session's id.
 
 The clear is never refused for it, and the hook writes nothing: it reads ticket
 files and reports. A claim whose holder the stamp has not filled is not this
-session's; such claims are counted on the line, so an empty answer is not read
-as "none held".
+session's; such claims are counted on the line, and a home whose tickets folder
+cannot be listed is named there with its remedy, so an empty answer is not read as
+"none held".
 
 A separate script rather than a branch in a hook sharing the matcher: hooks on
 one event run in parallel, and one hook per effect is what lets the outcome
@@ -45,7 +46,7 @@ _CITED_ON_DONE = ("question", "research")
 
 
 def _quiet_clauses(found: HeldClaims) -> str:
-    """The counts that qualify the answer: unstamped, unreadable, unfinished."""
+    """What qualifies the answer: unstamped, unreadable, unlisted, unfinished."""
     clauses = []
     if found.unstamped:
         clauses.append(
@@ -53,6 +54,15 @@ def _quiet_clauses(found: HeldClaims) -> str:
         )
     if found.unreadable:
         clauses.append(f"{found.unreadable} ticket file(s) unreadable")
+    if found.unlisted:
+        # Imported here, so that a clear whose folders were all listed does not wait for it.
+        from lib.workflow_state.record_writer import listing_remedy
+    for home, error in found.unlisted.items():
+        remedy = listing_remedy(error).rstrip(".")
+        clauses.append(
+            f"tickets folder of {home} not listed ({type(error).__name__}: {error}), "
+            f"no claim there was judged{remedy}"
+        )
     if not found.finished:
         clauses.append("the scan stopped at its time budget")
     return "".join(f"; {c}" for c in clauses)

@@ -101,10 +101,9 @@ def _is_new_session(hook_input: dict) -> bool:
     So this predicate is a **proxy for an ownership test**, and reading it that way is the
     point: the flag records a ``session_id`` and :func:`clear_active_workflow` ignores it
     entirely. Whether the clear path should test ownership directly is deliberately NOT
-    decided here -- it is wayfinder map #4 **ticket 18**, because it would change behaviour on
+    decided here, because it would change behaviour on
     ``startup``/``resume``/``fork`` and narrow the deliberate 2 h expiry policy
-    (``journaling-internals.md`` sections 4.3 and 10.5). Do not re-derive that argument from
-    this docstring; read the ticket.
+    (``journaling-internals.md`` sections 4.3 and 10.5).
 
     Ticket 16 moved this out of ``hooks.json``. The matcher was ``startup|resume``, and that
     positive enumeration is exactly what silently dropped ``fork`` -- and would have dropped
@@ -208,10 +207,11 @@ def main() -> None:
 
 @dataclass
 class _Swept:
-    """One home's outcome: what to say, and whether a flag was expired."""
+    """One home's outcome: what to say, and whether its flag was due to expire."""
 
     message: str
     context: str = ""
+    #: True when the flag was past the window and cleared, or could not be removed.
     expired: bool = False
     #: The journal the ``workflow_ended`` row reached, on an expiry that
     #: appended; ``None`` when nothing was expired or the append was rejected.
@@ -226,8 +226,9 @@ def _sweep_home(protocol_dir: str, hook_input: dict) -> _Swept:
         hook_input: The SessionStart payload, for the ownership test.
 
     Returns:
-        The line for this home; ``expired`` when its flag was cleared, with
-        the ``additional_context`` sentence the model should see.
+        The line for this home; ``expired`` when its flag was due to be cleared,
+        with the ``additional_context`` sentence the model should see. Both say
+        so when the flag could not be removed.
     """
     home = home_label(protocol_dir)
     active = get_active_workflow(protocol_dir)
@@ -241,7 +242,8 @@ def _sweep_home(protocol_dir: str, hook_input: dict) -> _Swept:
     # defer path as a fresh one -- it still appends `session_start`, which is how the journal
     # records that a session began at all.
     ours = flag_is_ours(active, hook_input)
-    if is_workflow_stale(protocol_dir) and not ours:
+    stale = is_workflow_stale(protocol_dir)
+    if stale and not ours:
         workflow_name = active.get("workflow", "?")
         phase_name = active.get("phase", "?")
         owner = active.get("session_id") or "an unstamped session"
@@ -264,8 +266,8 @@ def _sweep_home(protocol_dir: str, hook_input: dict) -> _Swept:
             session_id=None,
         )
         # Only claim the append when it happened; push_warning has already
-        # explained the rejection, and the clear still took effect. The
-        # journal path rides `journal`, for the envelope's one T2 clause.
+        # explained the rejection. The journal path rides `journal`, for the
+        # envelope's one T2 clause.
         rejected_suffix = "" if appended else "; journal append REJECTED (see warning)"
         # The plugin home keeps no PROJECT.md (journal map ticket 16).
         regen_suffix = (
@@ -273,17 +275,24 @@ def _sweep_home(protocol_dir: str, hook_input: dict) -> _Swept:
             if home == PLUGIN_HOME or _regenerate_project_md(protocol_dir)
             else "; PROJECT.md regeneration FAILED (see warning)"
         )
+        named = f"'{workflow_name}' (phase: {phase_name}) in {home}"
+        # Compared, not only looked for: another session may have set a flag here since.
+        if get_active_workflow(protocol_dir) == active:
+            message = f"workflow {named} not expired: its flag could not be removed (see warning)"
+            context = (
+                f"Workflow {named} is silent for more than 2h and not this session's own, but its "
+                "flag could not be removed, so it still reads as active."
+            )
+        else:
+            message = f"expired workflow {named}"
+            context = (
+                f"Workflow {named} EXPIRED: silent for more than 2h and not this session's own. "
+                f"{'Recorded as workflow_ended, not resumed.' if appended else 'Not resumed.'}"
+            )
         return _Swept(
-            message=(
-                f"expired workflow '{workflow_name}' (phase: {phase_name}) in "
-                f"{home}{rejected_suffix}{regen_suffix}"
-            ),
+            message=f"{message}{rejected_suffix}{regen_suffix}",
             journal=journal_path(protocol_dir) if appended else None,
-            context=(
-                f"Workflow '{workflow_name}' (phase: {phase_name}) in {home} EXPIRED: "
-                "silent for more than 2h and not this session's own. Recorded as "
-                "workflow_ended, not resumed."
-            ),
+            context=context,
             expired=True,
         )
     else:
@@ -304,7 +313,7 @@ def _sweep_home(protocol_dir: str, hook_input: dict) -> _Swept:
         why = (
             f"this session's own in {home}, past the 2h window but resuming it is not "
             "abandoning it"
-            if ours
+            if stale
             else f"active workflow {workflow_name} (phase {phase_name}) in {home}"
         )
         reason = f"{why}; deferring to orchestrator [ivy-resume]"

@@ -19,7 +19,7 @@ from lib.workflow_state.context import (
     _state_dir,
 )
 from lib.workflow_state.journal import append_journal_event
-from lib.workflow_state.schema import dump_yaml_atomic
+from lib.workflow_state.schema import UNREADABLE_YAML, dump_yaml_atomic
 
 #: The outcomes a clear may name (journal map ticket 01, ruling 3). One per
 #: actor that clears: an ops-skill's terminal gate finishes (`completed`), an
@@ -117,17 +117,16 @@ def get_active_workflow(protocol_dir: str) -> dict | None:
     """Read the active-workflow YAML file.
 
     Returns:
-        Parsed dict, or None if the file does not exist or is corrupt.
+        Parsed dict, or None if the file does not exist, cannot be reached or
+        read, or is corrupt: broken YAML, not UTF-8, nested too deeply, or a
+        value that YAML cannot build (a month 99).
     """
     path = _state_dir(protocol_dir) / _ACTIVE_WORKFLOW_FILE
-    if not path.exists():
-        return None
     try:
-        with open(path) as f:
-            data = yaml.safe_load(f)
-            return data if isinstance(data, dict) else None
-    except (OSError, yaml.YAMLError):
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except UNREADABLE_YAML:
         return None
+    return data if isinstance(data, dict) else None
 
 
 def stamp_workflow_session(protocol_dir: str, session_id: str) -> bool:
@@ -156,7 +155,8 @@ def stamp_workflow_session(protocol_dir: str, session_id: str) -> bool:
     Returns:
         True when the field was written, False on a no-op or any read/write
         failure -- callers are hooks, which must not fail a tool call to
-        preserve a metadata stamp.
+        preserve a metadata stamp. For a file that nests too deep to be
+        written back it also gives a warning; the file stays as it is.
     """
     if not session_id or session_id == "unknown":
         return False
@@ -167,6 +167,10 @@ def stamp_workflow_session(protocol_dir: str, session_id: str) -> bool:
     try:
         dump_yaml_atomic(_state_dir(protocol_dir) / _ACTIVE_WORKFLOW_FILE, data)
     except OSError:
+        return False
+    except RecursionError as exc:
+        # The parser reads nesting that the dumper cannot write back.
+        push_warning(f"active-workflow flag not stamped ({type(exc).__name__}: {exc})")
         return False
     return True
 
@@ -196,8 +200,11 @@ def clear_active_workflow(
 
     Returns:
         Whether a ``workflow_ended`` event was written. ``False`` when there
-        was no active workflow to end (nothing is recorded for a no-op clear)
-        or when the append was rejected.
+        was no active workflow to end (nothing is recorded for a no-op clear,
+        nor for a flag that cannot be read), when the append was rejected, or
+        when the journal could not be reached or written. A flag that could not
+        be deleted is a warning, never an error: a caller that says the
+        workflow is over reads the flag again first.
     """
     active = get_active_workflow(protocol_dir)
     recorded = False
@@ -210,6 +217,10 @@ def clear_active_workflow(
         path.unlink()
     except FileNotFoundError:
         pass
+    except OSError as exc:
+        push_warning(
+            f"active-workflow flag not removed ({type(exc).__name__}: {exc})"
+        )
     return recorded
 
 
@@ -263,14 +274,10 @@ def validate_active_workflow(
             user via AskUserQuestion.
     """
     path = _state_dir(protocol_dir) / _ACTIVE_WORKFLOW_FILE
-    if not path.exists():
-        return True, None
-
     try:
-        with open(path) as f:
-            data = yaml.safe_load(f)
-    except OSError as exc:
-        return False, f"could not read active-workflow file: {exc}"
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, NotADirectoryError):
+        return True, None
     except yaml.MarkedYAMLError as exc:
         # PyYAML's own message embeds the file path; the caller already names
         # the file, and on the SessionStart card the path pushed the problem
@@ -280,6 +287,8 @@ def validate_active_workflow(
         return False, f"YAML parse error: {exc.problem or exc.context}{where}"
     except yaml.YAMLError as exc:
         return False, f"YAML parse error: {exc}"
+    except UNREADABLE_YAML as exc:
+        return False, f"could not read active-workflow file: {type(exc).__name__}: {exc}"
 
     if not isinstance(data, dict):
         return False, f"expected a YAML dict, got {type(data).__name__}"
@@ -316,19 +325,13 @@ def is_workflow_stale(protocol_dir: str, max_age_hours: int = 2) -> bool:
 
     Returns:
         True if the workflow is stale or the timestamp cannot be parsed.
-        False if within the allowed age or no active workflow exists.
+        False if within the allowed age or no active workflow exists. A
+        timestamp without an offset is read as UTC.
     """
     data = get_active_workflow(protocol_dir)
     if data is None:
         return False
-    # Fall back to `started` for files written before last_activity existed;
+    # Falls back to `started` for files written before last_activity existed;
     # those age out exactly as they did before.
-    started_raw = data.get("last_activity") or data.get("started")
-    if not started_raw:
-        return True
-    try:
-        started = datetime.fromisoformat(str(started_raw))
-    except (ValueError, TypeError):
-        return True
-    age = datetime.now(timezone.utc) - started
-    return age.total_seconds() > max_age_hours * 3600
+    idle = _idle_seconds(data)
+    return idle is None or idle > max_age_hours * 3600

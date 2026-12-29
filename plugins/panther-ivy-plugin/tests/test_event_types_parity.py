@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from tests import _parity
+from tests._shared_helpers import parse_event_set as _parse_event_set
 
 pytestmark = pytest.mark.unit
 
@@ -42,50 +43,6 @@ PLUGIN_HOOK = PLUGIN_ROOT / "hooks" / "scripts" / "lib" / "workflow_state" / "co
 # split; journaling-contract.md keeps only the four orchestrator-owned types.
 CONTRACT_MD = PLUGIN_ROOT / ".claude" / "rules" / "journaling-writers.md"
 IVY_LSP_TOOL = "ivy_lsp/mcp/tools/workflow_state.py"
-
-
-def _parse_event_set(py_file: Path, var_name: str = "_VALID_EVENT_TYPES") -> set[str]:
-    """Extract the literal frozenset assigned to ``var_name``.
-
-    Defaults to ``_VALID_EVENT_TYPES``; also used for ``_OPEN_PAYLOAD_TYPES``
-    parity below, rather than duplicating this walk for a second literal.
-
-    Uses ast so we don't have to import the module (which would pull in
-    its dependency chain). Handles both ``frozenset({...})`` and
-    ``frozenset({...,})`` syntaxes.
-    """
-    tree = ast.parse(py_file.read_text())
-    for node in ast.walk(tree):
-        # Both forms, because the constants this reads are spelled both ways:
-        # `_VALID_EVENT_TYPES = frozenset({...})` is a plain Assign, while
-        # `_KNOWN_WORKFLOWS: frozenset[str] = frozenset({...})` is an AnnAssign.
-        # Handling only Assign made the helper raise "not found" on an annotated
-        # constant that is plainly there -- a failure that reads like drift.
-        if isinstance(node, ast.AnnAssign):
-            target = node.target
-        elif isinstance(node, ast.Assign):
-            if len(node.targets) != 1:
-                continue
-            target = node.targets[0]
-        else:
-            continue
-        if not isinstance(target, ast.Name) or target.id != var_name:
-            continue
-        # Expect frozenset({...}). Walk into the call's argument.
-        if not isinstance(node.value, ast.Call):
-            continue
-        if not (isinstance(node.value.func, ast.Name) and node.value.func.id == "frozenset"):
-            continue
-        if not node.value.args:
-            continue
-        arg = node.value.args[0]
-        if isinstance(arg, ast.Set):
-            return {
-                str(elt.value)
-                for elt in arg.elts
-                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
-            }
-    raise AssertionError(f"{var_name} not found in {py_file}")
 
 
 # Matches the §3 table rows. The first column is wrapped in backticks
@@ -315,6 +272,40 @@ def test_contract_parser_ignores_enum_values_in_required_cells() -> None:
     contract = _parse_contract_required_fields(CONTRACT_MD)
     assert contract["gate_verdict"] == {"gate", "verdict", "vote"}, contract["gate_verdict"]
     assert contract["gate_dispatched"] == {"gate", "trigger", "artifact"}, contract["gate_dispatched"]
+
+
+def _parse_contract_optional_fields(md_file: Path, event: str) -> set[str]:
+    """Names of the fields the contract's third column documents for ``event``.
+
+    A field's name stands outside parentheses; what follows it in parentheses
+    is its type and explanation, which hold backticks and commas of their own.
+    """
+    row = next(
+        line for line in md_file.read_text().splitlines() if line.startswith(f"| `{event}` |")
+    )
+    cell = row.split(" | ")[2]
+    depth, outside = 0, []
+    for char in cell:
+        depth += (char == "(") - (char == ")")
+        if depth == 0:
+            outside.append(char)
+    assert depth == 0, f"unbalanced parentheses in the optional cell of {event}"
+    return set(_FIELD_RE.findall("".join(outside)))
+
+
+def test_a_gate_verdicts_optional_fields_match_the_contract_table() -> None:
+    """The registry names every optional field the contract documents.
+
+    ``gate_verdict`` is an open type, so a field missing from the registry draws
+    no warning when it is written: only this comparison shows it.
+    """
+    documented = _parse_contract_optional_fields(CONTRACT_MD, "gate_verdict")
+    registered = _parse_full_event_schema(PLUGIN_HOOK)["gate_verdict"]["optional"]
+    assert {"tally", "answers", "supersedes"} <= documented, documented
+    assert registered == documented, (
+        f"registry only: {sorted(registered - documented)}, "
+        f"contract only: {sorted(documented - registered)}"
+    )
 
 
 # --- Full payload-schema parity (required AND optional, both repos) ---

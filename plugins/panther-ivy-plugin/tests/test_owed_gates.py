@@ -5,7 +5,7 @@ That hand-off is only safe if the drain is idempotent, and "a durable record
 nobody consumes" is this plugin's recurring failure shape — `pending_dispatch`
 had a writer long before it had a consumer, and G1 had a dispatch
 instruction and no `gate_dispatched` writer at all (it has a hook,
-`record/g1-blueprint-done.py`, since hook-review ticket 33 -- see the cases at
+`record/phase-gates.py`, since hook-review ticket 33 -- see the cases at
 the end of this file).
 
 So the pairing rule lives in code and is tested here, rather than living only in
@@ -16,12 +16,16 @@ idempotency rule asserted only in an instruction would be one more of them.
 
 from __future__ import annotations
 
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests._gate_votes import CITED, vote_unsound
+from tests._hook_run import run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -31,6 +35,7 @@ sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 from lib.workflow_state.owed_gates import (  # noqa: E402
     DEFERRED_GATES,
     GAP_GATES,
+    REFUSING_GATES,
     USER_ANSWER_VOTE,
     _parse,
     gap_blocked_gates,
@@ -55,12 +60,18 @@ def _dispatched(gate: str, minutes_ago: int, artifact: str = "a.ivy") -> dict:
     }
 
 
-def _verdict(gate: str, minutes_ago: int, verdict: str = "sound") -> dict:
+def _verdict(
+    gate: str, minutes_ago: int, verdict: str = "sound", *, names: str | None = None
+) -> dict:
+    """A vote's row; ``names`` is the dispatch it names, if any."""
+    payload = {"gate": gate, "verdict": verdict, "vote": "2-of-3"}
+    if names is not None:
+        payload["dispatch_event_id"] = names
     return {
         "type": "gate_verdict",
         "ts": _ts(minutes_ago),
         "event_id": f"v-{gate}-{minutes_ago}",
-        "payload": {"gate": gate, "verdict": verdict, "vote": "2-of-3"},
+        "payload": payload,
     }
 
 
@@ -106,16 +117,164 @@ def test_verdict_for_a_different_gate_does_not_drain():
 # --------------------------------------------------------------- ordering and scope
 
 def test_oldest_first_so_nothing_starves():
-    """The caller dispatches one per turn; FIFO is what keeps the queue moving."""
+    """The caller dispatches one at a time; FIFO is what keeps the queue moving."""
     journal = [_dispatched("g3", 5), _dispatched("g2", 30), _dispatched("g5", 15)]
     assert _gates(owed_gates(journal, now=NOW)) == ["g2", "g5", "g3"]
 
 
-def test_a_gate_appears_at_most_once():
+def test_a_gate_appears_at_most_once_for_one_file():
     journal = [_dispatched("g2", 30), _dispatched("g2", 10)]
     rows = owed_gates(journal, now=NOW)
     assert _gates(rows) == ["g2"]
-    assert rows[0]["ts"] == _ts(10), "the newest unpaired dispatch represents the gate"
+    assert rows[0]["ts"] == _ts(10), "the newest unpaired dispatch represents the file"
+
+
+# --------------------------------------------------------------- a gate and its file
+#
+# A verdict answers for one file. Paired by the gate alone, one G2 vote cleared
+# every layer file written before it, and nobody had judged the others.
+
+
+def _files(rows) -> list:
+    return [r["artifact"] for r in rows]
+
+
+def _two_files() -> list[dict]:
+    return [_dispatched("g2", 30, "a.ivy"), _dispatched("g2", 20, "b.ivy")]
+
+
+def test_two_files_of_one_gate_are_owed_apart_oldest_first():
+    assert _files(owed_gates(_two_files(), now=NOW)) == ["a.ivy", "b.ivy"]
+
+
+@pytest.mark.parametrize(
+    "named, left", [("d-g2-30", ["b.ivy"]), ("d-g2-20", ["a.ivy"])]
+)
+def test_one_verdict_settles_only_the_file_it_judged(named, left):
+    journal = [*_two_files(), _verdict("g2", 10, names=named)]
+    assert _files(owed_gates(journal, now=NOW)) == left
+
+
+def test_a_verdict_closes_every_earlier_dispatch_of_its_file():
+    """Two quick edits of one file ask one question, whichever row the critics named."""
+    journal = [
+        _dispatched("g2", 40, "a.ivy"),
+        _dispatched("g2", 30, "a.ivy"),
+        _verdict("g2", 10, names="d-g2-40"),
+    ]
+    assert owed_gates(journal, now=NOW) == []
+
+
+@pytest.mark.parametrize("voted, left", [(10, ["a.ivy"]), (25, ["b.ivy"])])
+def test_a_verdict_that_names_no_dispatch_belongs_to_the_newest_one_before_it(voted, left):
+    """A row written before votes named their dispatch, or by hand without the id."""
+    journal = [*_two_files(), _verdict("g2", voted)]
+    assert _files(owed_gates(journal, now=NOW)) == left
+
+
+def test_a_verdict_that_names_no_dispatch_passes_over_another_gates_rows():
+    journal = [_dispatched("g2", 30, "a.ivy"), _dispatched("g3", 20, "b.ivy"), _verdict("g2", 10)]
+    owed = owed_gates(journal, now=NOW)
+    assert [(r["gate"], r["artifact"]) for r in owed] == [("g3", "b.ivy")]
+
+
+def test_a_verdict_that_names_no_dispatch_answers_none_of_its_own_instant():
+    """A row is asked before it is answered, so the vote belongs to the one before."""
+    journal = [*_two_files(), _verdict("g2", 20)]
+    assert _files(owed_gates(journal, now=NOW)) == ["b.ivy"]
+
+
+def test_of_two_dispatches_of_one_instant_the_later_row_is_the_newest():
+    files = [_dispatched("g2", 20, "a.ivy"), _dispatched("g2", 20, "b.ivy")]
+    assert _files(owed_gates([*files, _verdict("g2", 10)], now=NOW)) == ["a.ivy"]
+    twice = [{**_dispatched("g2", 20), "event_id": name} for name in ("d-first", "d-later")]
+    assert [r["event_id"] for r in owed_gates(twice, now=NOW)] == ["d-later"]
+
+
+def test_a_verdict_naming_a_dispatch_the_journal_lost_closes_nothing():
+    """Its file cannot be told, and a file asked about again is the cheaper mistake."""
+    journal = [*_two_files(), _verdict("g2", 10, names="d-rotated-away")]
+    assert _files(owed_gates(journal, now=NOW)) == ["a.ivy", "b.ivy"]
+
+
+def test_dispatches_that_name_no_file_pair_by_the_gate():
+    journal = [_dispatched("g7", 30, None), _dispatched("g7", 20, None)]
+    assert len(owed_gates(journal, now=NOW)) == 1
+    assert owed_gates([*journal, _verdict("g7", 10, names="d-g7-20")], now=NOW) == []
+
+
+def test_a_verdict_that_names_no_dispatch_closes_a_gate_whose_rows_name_no_file():
+    assert owed_gates([_dispatched("g7", 30, None), _verdict("g7", 10)], now=NOW) == []
+
+
+def test_an_artifact_that_is_no_text_pairs_as_none():
+    journal = [_dispatched("g2", 30, ["a.ivy"]), _verdict("g2", 10, names="d-g2-30")]
+    assert len(owed_gates(journal[:1], now=NOW)) == 1
+    assert owed_gates(journal, now=NOW) == []
+
+
+def test_a_peers_vote_on_the_same_file_closes_ours():
+    """The peer's vote names the peer's dispatch, and it is the same file."""
+    ours = _dispatched_by("g2", 30, OURS)
+    peers = _dispatched_by("g2", 20, THEIRS)
+    journal = [ours, peers, _verdict("g2", 10, names="d-g2-20")]
+    assert owed_gates(journal, now=NOW, session_id=OURS) == []
+
+
+# --------------------------------------------------------------- the runs of one test
+#
+# Every finished run gets its trace review. A run that did not finish is passed over
+# only when a later run of the same test on the same implementation finished.
+
+
+def _run_of(minutes_ago: int, verdict: str, **changed) -> dict:
+    row = _dispatched("g5", minutes_ago, f"out/run-{minutes_ago}")
+    row["payload"]["artifacts"] = {
+        "output_dir": f"out/run-{minutes_ago}",
+        "protocol": "bgp",
+        "test_name": "bgp_test",
+        "iut_name": "frr",
+        "verdict": verdict,
+        **changed,
+    }
+    return row
+
+
+@pytest.mark.parametrize("verdict", ["pass", "fail"])
+def test_every_finished_run_is_owed_its_review(verdict):
+    journal = [_run_of(30, verdict), _run_of(20, "pass")]
+    assert _files(owed_gates(journal, now=NOW)) == ["out/run-30", "out/run-20"]
+
+
+@pytest.mark.parametrize("verdict", ["incomplete", "timeout", "error"])
+def test_an_unfinished_run_waits_for_no_review_once_a_later_one_finished(verdict):
+    journal = [_run_of(30, verdict), _run_of(20, "fail")]
+    assert _files(owed_gates(journal, now=NOW)) == ["out/run-20"]
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        _run_of(20, "timeout"),
+        _run_of(20, "pass", test_name="another_test"),
+        _run_of(20, "pass", iut_name="bird"),
+        _run_of(20, "pass", protocol="quic"),
+    ],
+)
+def test_an_unfinished_run_is_still_owed_beside_any_other_run(later):
+    journal = [_run_of(30, "incomplete"), later]
+    assert _files(owed_gates(journal, now=NOW)) == ["out/run-30", "out/run-20"]
+
+
+def test_an_unfinished_run_after_a_finished_one_is_owed():
+    journal = [_run_of(30, "pass"), _run_of(20, "timeout")]
+    assert _files(owed_gates(journal, now=NOW)) == ["out/run-30", "out/run-20"]
+
+
+@pytest.mark.parametrize("key", ["test_name", "iut_name", "protocol"])
+def test_a_run_that_does_not_say_what_it_ran_is_never_passed_over(key):
+    journal = [_run_of(30, "error", **{key: ""}), _run_of(20, "pass", **{key: ""})]
+    assert _files(owed_gates(journal, now=NOW)) == ["out/run-30", "out/run-20"]
 
 
 def test_stale_dispatches_fall_out_of_the_window():
@@ -129,9 +288,9 @@ def test_every_deferred_gate_drains_through_here(gate):
     assert _gates(owed_gates([_dispatched(gate, 10)], now=NOW)) == [gate]
 
 
-@pytest.mark.parametrize("gate", ["g0", "g6", "g7", "g8"])
+@pytest.mark.parametrize("gate", ["g0", "g6"])
 def test_gates_that_do_not_defer_are_ignored(gate):
-    """G0/G6 have their own Phase 1.5 branches; G7/G8 dispatch in triage-ops.
+    """G0 and G6 have their own Phase 1.5 branches.
 
     Claiming them here would open a second dispatch path for a gate that already
     has one, and two fan-outs open at once make `record/return-shape.py`'s tally
@@ -168,6 +327,7 @@ def test_observed_action_is_carried_through_for_g0b():
     [{"type": "gate_dispatched", "ts": "not-a-date", "payload": {"gate": "g2"}}],
     [{"type": "gate_dispatched", "payload": {"gate": "g2"}}],  # no ts
     ["not a dict"],
+    [{"type": "gate_dispatched", "ts": "not-a-date", "payload": {"gate": "g2", "artifact": ["a"]}}],
     [{"type": "gate_dispatched", "ts": _ts(10), "payload": "not a dict"}],
 ])
 def test_malformed_entries_never_raise(journal):
@@ -191,17 +351,19 @@ def test_naive_timestamps_are_read_as_utc():
 
 # ------------------------------------------------ a `Z` suffix is the instant it names
 #
-# The hooks' `python3` is 3.10.12, whose `datetime.fromisoformat` rejects a
-# trailing `Z`: `_parse` returned None for one, so a Z-stamped row was neither
-# owed nor able to pair (hook-review ticket 44). Every live writer emits
-# `+00:00` today; the parser is shared, so it is fixed once, here.
+# The journal's writers stamp `+00:00`, but `_parse` also reads Claude Code's transcripts,
+# whose rows end in `Z`. A `_parse` that returned None for `Z` would pass over every
+# transcript row, and over a journal row stamped that way, in silence.
 
 
-def test_a_z_suffixed_timestamp_parses_as_utc():
-    assert _parse("2026-05-05T11:50:00.123Z") == datetime(
+@pytest.mark.parametrize("suffix", ["Z", "+00:00"])
+def test_a_timestamp_with_z_or_an_offset_parses_as_utc(suffix):
+    assert _parse(f"2026-05-05T11:50:00.123{suffix}") == datetime(
         2026, 5, 5, 11, 50, 0, 123000, tzinfo=timezone.utc
     )
-    assert _parse("2026-05-05T11:50:00Z") == datetime(2026, 5, 5, 11, 50, tzinfo=timezone.utc)
+    assert _parse(f"2026-05-05T11:50:00{suffix}") == datetime(
+        2026, 5, 5, 11, 50, tzinfo=timezone.utc
+    )
 
 
 def test_a_z_suffixed_dispatch_is_owed():
@@ -300,7 +462,7 @@ def test_omitting_the_session_drains_everything():
 
 @pytest.mark.parametrize("gate", sorted(DEFERRED_GATES))
 def test_every_deferred_gate_is_session_scoped(gate):
-    """All six, not just G0b — two live sessions reading one owed gate would
+    """Every one, not just G0b — two live sessions reading one owed gate would
     both dispatch, and `record/return-shape.py` would see six verdicts for it.
     """
     journal = [_dispatched_by(gate, 10, THEIRS)]
@@ -324,29 +486,14 @@ def test_window_hours_none_disables_the_freshness_window():
     ) == ["g1"]
 
 
-_G1_HOOK = PLUGIN_ROOT / "hooks" / "scripts" / "record" / "g1-blueprint-done.py"
+_G1_HOOK = PLUGIN_ROOT / "hooks" / "scripts" / "record" / "phase-gates.py"
 _TURN_END_HOOK = PLUGIN_ROOT / "hooks" / "scripts" / "record" / "turn-end.py"
 _HOOK_SID = "3c9e7b21-5a40-4f1e-9d2a-6b8c0e4f1a57"
 
 
 def _run_real_hook(script: Path, payload: dict, tmp_path: Path) -> None:
-    import json
-    import os
-    import subprocess
-
-    env = os.environ.copy()
-    env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    proc = subprocess.run(
-        [sys.executable, str(script)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        env=env,
-        cwd=str(tmp_path),
-    )
-    assert proc.returncode == 0, proc.stderr
+    env = {"IVY_WORKSPACE_ROOT": str(tmp_path), "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT)}
+    run_hook_script(script, payload, env=env, cwd=tmp_path, timeout=30)
 
 
 def _bgp_journal(tmp_path: Path) -> list[dict]:
@@ -444,7 +591,7 @@ def test_a_hook_written_g6_record_is_not_drained(tmp_path):
 # is written as UNSOUND, so without the marker it would hold the gate again.
 
 
-def _answer(gate: str, minutes_ago: int, answer: str, answers: str = "v-held") -> dict:
+def _answer(gate: str, minutes_ago: int, answer: str, answers: str = "v-g2-20") -> dict:
     return {
         "type": "gate_verdict",
         "ts": _ts(minutes_ago),
@@ -539,7 +686,7 @@ def test_a_fresh_dispatch_after_the_hold_is_owed_again():
     journal = [
         _dispatched_by("g2", 40, OURS),
         _verdict("g2", 30, "unsound"),
-        _answer("g2", 20, "fix"),
+        _answer("g2", 20, "fix", answers="v-g2-30"),
         _dispatched_by("g2", 10, OURS),
     ]
     assert held_gates(journal, session_id=OURS) == []
@@ -591,8 +738,115 @@ def test_held_gates_come_oldest_verdict_first():
     assert _gates(held_gates(journal, session_id=OURS)) == ["g2", "g3"]
 
 
-@pytest.mark.parametrize("gate", sorted(DEFERRED_GATES))
-def test_every_deferred_gate_can_be_held(gate):
+def _two_holds() -> list[dict]:
+    """Two layer files, each with its own vote that was not SOUND."""
+    first, second = _dispatched_by("g2", 50, OURS), _dispatched_by("g2", 40, OURS)
+    second["payload"]["artifact"] = "b.ivy"
+    return [
+        first,
+        second,
+        _verdict("g2", 30, "abstain", names="d-g2-50"),
+        _verdict("g2", 20, "unsound", names="d-g2-40"),
+    ]
+
+
+def test_two_files_of_one_gate_are_held_apart():
+    held = held_gates(_two_holds(), session_id=OURS)
+    assert [(h["artifact"], h["verdict"]) for h in held] == [
+        ("a.ivy", "abstain"),
+        ("b.ivy", "unsound"),
+    ]
+
+
+@pytest.mark.parametrize("answered, left", [("v-g2-30", "b.ivy"), ("v-g2-20", "a.ivy")])
+def test_an_answer_releases_only_the_hold_it_names(answered, left):
+    journal = [*_two_holds(), _answer("g2", 10, "accept", answers=answered)]
+    assert _files(held_gates(journal, session_id=OURS)) == [left]
+
+
+def test_an_answer_that_names_no_known_vote_releases_nothing():
+    """The read prints each held vote's id, so a wrong one is put right and asked again."""
+    journal = [*_two_holds(), _answer("g2", 10, "accept", answers="v-mistyped")]
+    assert _files(held_gates(journal, session_id=OURS)) == ["a.ivy", "b.ivy"]
+
+
+def test_a_sound_vote_on_another_file_leaves_the_hold():
+    journal = _two_holds()
+    journal[3] = _verdict("g2", 20, "sound", names="d-g2-40")
+    assert _files(held_gates(journal, session_id=OURS)) == ["a.ivy"]
+
+
+def test_a_newer_dispatch_of_another_file_does_not_hide_a_hold():
+    later = _dispatched_by("g2", 10, OURS)
+    later["payload"]["artifact"] = "c.ivy"
+    journal = [*_two_holds(), later]
+    assert _files(held_gates(journal, session_id=OURS)) == ["a.ivy", "b.ivy"]
+    assert _files(owed_gates(journal, now=NOW, session_id=OURS)) == ["c.ivy"]
+
+
+def test_a_vote_that_names_no_dispatch_holds_one_file():
+    """The vote judged one file: the newest one asked about before it."""
+    first, second = _two_holds()[:2]
+    (held,) = held_gates([first, second, _verdict("g2", 20, "unsound")], session_id=OURS)
+    assert held["artifact"] == "b.ivy"
+
+
+def test_a_vote_that_names_no_dispatch_holds_nothing_once_its_file_is_asked_about_again():
+    """It judged b.ivy, so the older a.ivy is still to be judged and is not held."""
+    first, second = _two_holds()[:2]
+    again = _dispatched_by("g2", 10, OURS)
+    again["payload"]["artifact"] = "b.ivy"
+    journal = [first, second, _verdict("g2", 20, "unsound"), again]
+    assert held_gates(journal, session_id=OURS) == []
+    assert _files(owed_gates(journal, now=NOW, session_id=OURS)) == ["a.ivy", "b.ivy"]
+
+
+def test_a_vote_that_names_no_dispatch_can_belong_to_a_peers():
+    """A peer asked about another file after us, so our own file was not judged."""
+    ours, peers = _two_holds()[:2]
+    peers["session_id"] = THEIRS
+    journal = [ours, peers, _verdict("g2", 20, "unsound")]
+    assert held_gates(journal, session_id=OURS) == []
+    assert _files(owed_gates(journal, now=NOW, session_id=OURS)) == ["a.ivy"]
+    assert _files(held_gates(journal, session_id=THEIRS)) == ["b.ivy"]
+
+
+def test_an_answer_releases_the_file_of_a_vote_that_names_no_dispatch():
+    """The answer goes where its vote went, whatever was asked about in between."""
+    first, later = _two_holds()[:2]
+    later["ts"] = _ts(20)
+    journal = [
+        first,
+        _verdict("g2", 30, "unsound"),
+        later,
+        _answer("g2", 10, "accept", answers="v-g2-30"),
+    ]
+    assert _files(held_gates(journal[:3], session_id=OURS)) == ["a.ivy"]
+    assert held_gates(journal, session_id=OURS) == []
+    assert _files(owed_gates(journal, now=NOW, session_id=OURS)) == ["b.ivy"]
+
+
+def test_an_answer_that_names_no_vote_releases_the_hold_of_a_named_one():
+    """The newest verdict on a file counts, whether or not it names its dispatch."""
+    answer = _answer("g2", 10, "accept")
+    del answer["payload"]["answers"]
+    named = _verdict("g2", 20, "unsound", names="d-g2-30")
+    journal = [_dispatched_by("g2", 30, OURS), named, answer]
+    assert _files(held_gates(journal[:2], session_id=OURS)) == ["a.ivy"]
+    assert held_gates(journal, session_id=OURS) == []
+
+
+@pytest.mark.parametrize("loop", ["v-g2-20", "v-g2-10"])
+def test_verdicts_that_name_each_other_in_a_ring_never_hang(loop):
+    ring = [_answer("g2", 20, "fix", answers="v-g2-10"), _answer("g2", 10, "fix", answers=loop)]
+    for row, minutes in zip(ring, (20, 10)):
+        row["event_id"] = f"v-g2-{minutes}"
+    journal = [_dispatched_by("g2", 30, OURS), *ring]
+    assert _files(owed_gates(journal, now=NOW, session_id=OURS)) == ["a.ivy"]
+
+
+@pytest.mark.parametrize("gate", sorted(REFUSING_GATES))
+def test_every_refusing_gate_can_be_held(gate):
     journal = [_dispatched_by(gate, 30, OURS), _verdict(gate, 20, "abstain")]
     assert _gates(held_gates(journal, session_id=OURS)) == [gate]
 
@@ -674,6 +928,17 @@ def test_a_closed_gap_ticket_blocks_nothing(tmp_path):
     assert gap_blocked_gates(str(tmp_path)).by_gate == {}
 
 
+@pytest.mark.parametrize("close", [None, "", "settled by hand", ["done"]])
+def test_a_close_that_is_no_mapping_leaves_the_gate_blocked(tmp_path, close):
+    tid = _gap(tmp_path, 1, close=close)
+    assert gap_blocked_gates(str(tmp_path)).by_gate == {"g2": [tid]}
+
+
+def test_a_close_that_is_an_empty_mapping_blocks_nothing(tmp_path):
+    _gap(tmp_path, 1, close={})
+    assert gap_blocked_gates(str(tmp_path)).by_gate == {}
+
+
 def test_a_deferred_gap_ticket_blocks_nothing(tmp_path):
     _gap(tmp_path, 1, deferral={"on": "2026-10-12", "citations": []})
     assert gap_blocked_gates(str(tmp_path)).by_gate == {}
@@ -719,9 +984,23 @@ def test_an_unreadable_ticket_file_is_named_and_blocks_nothing(tmp_path):
     folder.mkdir(parents=True)
     (folder / "t-00000000000a.yaml").write_text("{not: [a list")
     (folder / "t-00000000000b.yaml").write_text("- a list, not a mapping\n")
+    (folder / "t-00000000000c.yaml").write_bytes(b"text: caf\xe9\n")
+    (folder / "t-00000000000d.yaml").write_text("opened_at: 2026-99-99\n")
+    (folder / "t-00000000000e.yaml").write_text("[" * 5000 + "]" * 5000)
     found = gap_blocked_gates(str(tmp_path))
     assert found.by_gate == {}
-    assert found.unreadable == ["t-00000000000a.yaml", "t-00000000000b.yaml"]
+    assert found.unreadable == [f"t-00000000000{n}.yaml" for n in "abcde"]
+
+
+@pytest.mark.parametrize(
+    "citations", [7, [{"kind": "journal_row", "payload_copy": 7}]], ids=["citations", "copy"]
+)
+def test_a_ticket_with_citations_of_a_wrong_shape_hides_no_other_ticket(tmp_path, citations):
+    broken = _gap(tmp_path, 1, opened_citations=citations)
+    whole = _gap(tmp_path, 2)
+    found = gap_blocked_gates(str(tmp_path))
+    assert found.by_gate == {"g2": [whole]}
+    assert found.unreadable == [f"{broken}.yaml"]
 
 
 def test_a_gap_ticket_naming_no_gate_is_named_not_guessed(tmp_path):
@@ -745,10 +1024,56 @@ def test_a_home_with_no_tickets_blocks_nothing(tmp_path):
     assert (found.by_gate, found.unreadable, found.unattributed) == ({}, [], [])
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        "NotADirectoryError",
+        pytest.param(
+            "PermissionError",
+            marks=pytest.mark.skipif(os.geteuid() == 0, reason="root lists a mode-000 folder"),
+        ),
+    ],
+)
+def test_a_tickets_folder_that_cannot_be_listed_is_not_a_home_with_no_tickets(tmp_path, error):
+    folder = tmp_path / ".panther-ivy" / "tickets"
+    folder.parent.mkdir()
+    if error == "PermissionError":
+        folder.mkdir(mode=0)
+    else:
+        folder.write_text("a file, where the folder should be")
+    try:
+        with pytest.raises(OSError, match="tickets") as excinfo:
+            gap_blocked_gates(str(tmp_path))
+    finally:
+        if error == "PermissionError":
+            folder.chmod(0o755)
+    assert excinfo.typename == error
+
+
+@pytest.mark.parametrize("name", [".panther-ivy", ".panther-ivy/tickets"], ids=["state", "tickets"])
+def test_a_link_that_leads_nowhere_is_not_a_home_with_no_tickets(tmp_path, name):
+    link = tmp_path / name
+    link.parent.mkdir(exist_ok=True)
+    link.symlink_to(tmp_path / "gone", target_is_directory=True)
+    with pytest.raises(FileNotFoundError, match="tickets"):
+        gap_blocked_gates(str(tmp_path))
+
+
+def test_a_linked_state_folder_with_no_tickets_blocks_nothing(tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / ".panther-ivy").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    assert gap_blocked_gates(str(tmp_path)).by_gate == {}
+
+
 @pytest.mark.parametrize("gate", ["g0", "g0b", "g6", "g7", "g8"])
 def test_a_gate_that_opens_no_gap_ticket_is_never_blocked(tmp_path, gate):
     _gap(tmp_path, 1, gate)
     assert gap_blocked_gates(str(tmp_path)).by_gate == {}
+
+
+def test_triages_two_gates_are_drained_and_refuse_nothing():
+    assert DEFERRED_GATES - REFUSING_GATES == {"g7", "g8"}
+    assert REFUSING_GATES < DEFERRED_GATES
 
 
 def test_the_gap_gates_are_the_gates_whose_vote_writes_records():
@@ -784,3 +1109,162 @@ def test_a_ticket_the_record_writer_opened_blocks_its_gate(tmp_path, monkeypatch
             opened_citations=[row],
         )
     assert gap_blocked_gates(str(home_dir)).by_gate == {"g4": [tid]}
+
+
+# ------------------------------------------------- the file a GAP ticket's vote judged
+#
+# A ticket blocks its gate on the file its vote judged, not on another. The ticket
+# does not name that file: its subject is where the finding sits. The determination
+# the same vote wrote names it, and both cite the vote's `gate_verdict` row.
+
+
+@pytest.fixture
+def bgp(tmp_path, monkeypatch):
+    """A workspace's ``bgp`` home with two model files, and the root the library reads."""
+    monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
+    home = tmp_path / "protocol-testing" / "bgp"
+    home.mkdir(parents=True)
+    for name in ("one.ivy", "two.ivy"):
+        (home / name).write_text("#lang ivy1.7\n")
+    return home
+
+
+def _determination(home: Path) -> Path:
+    (path,) = (home / ".panther-ivy" / "determinations").glob("d-*.yaml")
+    return path
+
+
+@pytest.mark.parametrize("gate", ["g1", "g2", "g3", "g4"])
+def test_a_ticket_blocks_its_gate_on_the_file_its_vote_judged_and_on_no_other(bgp, gate):
+    tid = vote_unsound(bgp, gate, str(bgp / "one.ivy"), OURS)
+    found = gap_blocked_gates(str(bgp))
+    assert found.by_gate == {gate: [tid]}
+    assert found.blocking(gate, str(bgp / "one.ivy")) == [tid]
+    assert found.blocking(gate, str(bgp / "two.ivy")) == []
+    assert found.judged == {tid: "protocol-testing/bgp/one.ivy"}
+
+
+def test_the_place_a_ticket_cites_is_not_the_file_its_gate_waits_on(bgp):
+    tid = vote_unsound(bgp, "g2", str(bgp / "one.ivy"), OURS)
+    cited = CITED.partition(":")[0]
+    ticket = yaml.safe_load((bgp / ".panther-ivy" / "tickets" / f"{tid}.yaml").read_text())
+    assert ticket["subject"]["file"] == cited
+    assert gap_blocked_gates(str(bgp)).blocking("g2", str(bgp.parents[1] / cited)) == []
+
+
+def test_each_file_waits_on_the_tickets_of_its_own_votes(bgp):
+    one = vote_unsound(bgp, "g2", str(bgp / "one.ivy"), OURS)
+    two = vote_unsound(bgp, "g2", str(bgp / "two.ivy"), THEIRS)
+    found = gap_blocked_gates(str(bgp))
+    assert found.blocking("g2", str(bgp / "one.ivy")) == [one]
+    assert found.blocking("g2", str(bgp / "two.ivy")) == [two]
+
+
+def test_a_critic_whose_file_is_not_known_waits_on_every_ticket_of_its_gate(bgp):
+    tids = [vote_unsound(bgp, "g2", str(bgp / name), OURS) for name in ("one.ivy", "two.ivy")]
+    assert gap_blocked_gates(str(bgp)).blocking("g2", None) == sorted(tids)
+
+
+def test_a_trace_review_waits_on_every_ticket_of_its_gate(bgp):
+    """Each run writes a folder of its own, so no later review judges the same one."""
+    tid = vote_unsound(bgp, "g5", str(bgp / "run-1"), OURS)
+    found = gap_blocked_gates(str(bgp))
+    assert found.blocking("g5", str(bgp / "run-2")) == [tid]
+    assert found.judged == {}
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(lambda text: None, id="gone"),
+        pytest.param(lambda text: "{not: [a list\n" + text, id="unreadable"),
+        pytest.param(lambda text: yaml.safe_dump([yaml.safe_load(text)]), id="a-list"),
+        pytest.param(lambda text: text.replace("decider: gate", "decider: model"), id="a-model-act"),
+        pytest.param(lambda text: _changed(text, subject=None), id="no-subject"),
+        pytest.param(lambda text: _changed(text, subject="one.ivy"), id="subject-of-a-wrong-shape"),
+        pytest.param(lambda text: _changed(text, citations=7), id="citations-of-a-wrong-shape"),
+    ],
+)
+def test_a_ticket_whose_vote_names_no_file_blocks_the_gate_on_every_file(bgp, damage):
+    tid = vote_unsound(bgp, "g2", str(bgp / "one.ivy"), OURS)
+    path = _determination(bgp)
+    text = damage(path.read_text())
+    if text is None:
+        path.unlink()
+    else:
+        path.write_text(text)
+    found = gap_blocked_gates(str(bgp))
+    assert found.blocking("g2", str(bgp / "two.ivy")) == [tid]
+    assert found.judged == {} and found.unreadable == []
+
+
+def _changed(text: str, **fields) -> str:
+    """A determination with fields replaced, the vote's row still named in its text."""
+    record = yaml.safe_load(text)
+    kept = str(record["citations"])
+    return yaml.safe_dump({**record, "rationale": kept, **fields})
+
+
+def test_two_votes_that_claim_one_ticket_leave_its_file_unknown(bgp):
+    tid = vote_unsound(bgp, "g2", str(bgp / "one.ivy"), OURS)
+    path = _determination(bgp)
+    other = _changed(path.read_text(), subject={"kind": "file_symbol", "file": "two.ivy"})
+    path.with_name("d-00000000000a.yaml").write_text(other)
+    assert gap_blocked_gates(str(bgp)).blocking("g2", str(bgp / "three.ivy")) == [tid]
+
+
+def test_a_vote_with_one_record_that_names_no_file_leaves_its_file_unknown(bgp):
+    """Two records of one vote that do not agree say nothing, so the wide refusal stands."""
+    tid = vote_unsound(bgp, "g2", str(bgp / "one.ivy"), OURS)
+    path = _determination(bgp)
+    other = _changed(path.read_text(), subject=None)
+    path.with_name("d-00000000000a.yaml").write_text(other)
+    found = gap_blocked_gates(str(bgp))
+    assert found.blocking("g2", str(bgp / "two.ivy")) == [tid]
+    assert found.judged == {}
+
+
+def test_a_file_kept_or_asked_for_in_another_form_is_the_same_file(bgp):
+    tid = vote_unsound(bgp, "g2", str(bgp / "one.ivy"), OURS)
+    path = _determination(bgp)
+    kept = {"kind": "file_symbol", "file": str(bgp / "one.ivy")}
+    path.write_text(_changed(path.read_text(), subject=kept))
+    found = gap_blocked_gates(str(bgp))
+    for form in (str(bgp / "one.ivy"), "protocol-testing/bgp/one.ivy", "bgp/one.ivy"):
+        assert found.blocking("g2", form) == [tid], form
+    assert found.blocking("g2", str(bgp / "two.ivy")) == []
+
+
+def test_a_file_written_under_two_spellings_is_one_question(bgp):
+    """The row keeps the path as it was given; only the comparison takes one form."""
+    absolute, relative = str(bgp / "one.ivy"), "protocol-testing/bgp/one.ivy"
+    rows = [
+        _dispatched("g2", 40, absolute),
+        _dispatched("g2", 30, relative),
+        _dispatched("g2", 20, str(bgp / "two.ivy")),
+    ]
+    owed = owed_gates(rows, now=NOW)
+    assert _files(owed) == [relative, str(bgp / "two.ivy")]
+    vote = _verdict("g2", 10, "unsound", names="d-g2-40")
+    assert _files(owed_gates([*rows, vote], now=NOW)) == [str(bgp / "two.ivy")]
+    assert _files(held_gates([*rows, vote])) == [relative]
+
+
+def test_one_file_name_in_two_folders_is_two_questions(bgp):
+    first, second = str(bgp / "stack" / "one.ivy"), str(bgp / "tests" / "one.ivy")
+    rows = [_dispatched("g2", 40, first), _dispatched("g2", 30, second)]
+    vote = _verdict("g2", 10, "sound", names="d-g2-40")
+    assert _files(owed_gates([*rows, vote], now=NOW)) == [second]
+
+
+@pytest.mark.parametrize("damaged", ["a\0.ivy", "a\ud800.ivy"], ids=["nul", "surrogate"])
+def test_a_text_that_no_path_can_hold_hides_no_other_row(bgp, damaged):
+    whole = str(bgp / "one.ivy")
+    rows = [_dispatched("g2", 40, damaged), _dispatched("g2", 30, whole)]
+    assert _files(owed_gates(rows, now=NOW)) == [damaged, whole]
+
+
+def test_a_judged_file_that_is_gone_is_still_the_same_file(bgp):
+    tid = vote_unsound(bgp, "g2", str(bgp / "one.ivy"), OURS)
+    (bgp / "one.ivy").unlink()
+    assert gap_blocked_gates(str(bgp)).blocking("g2", str(bgp / "one.ivy")) == [tid]

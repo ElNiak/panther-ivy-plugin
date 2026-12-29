@@ -34,6 +34,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._shared_helpers import hook_line as _strip
+from tests._statusline_files import door, group_file, session_file
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -150,7 +153,7 @@ def _graced_run(
     return envelope
 
 
-def _run(
+def _run_in_process(
     monkeypatch: pytest.MonkeyPatch,
     capsys,
     *,
@@ -169,7 +172,7 @@ def _run(
 
 
 def _main(monkeypatch: pytest.MonkeyPatch, capsys, **kwargs) -> str:
-    return _run(monkeypatch, capsys, **kwargs)["systemMessage"]
+    return _run_in_process(monkeypatch, capsys, **kwargs)["systemMessage"]
 
 
 def _context(envelope: dict) -> str:
@@ -185,22 +188,8 @@ def _dies_at_the_deadline(clock: _FakeClock, budget: float = 10.0):
     return lambda pid: "dead" if clock.last_read >= budget else "alive"
 
 
-def _strip(message: str) -> str:
-    """The hook's own line, without what ``emit_hook_output`` wraps around it.
-
-    In-process, the injection ledger cannot see the payload and leads with its
-    ``WARN: … | ``; a line with model context ends `` -> model <size>``. The
-    write-result check's warning is never stripped (Statusline Repair ticket 39,
-    plan-time ruling P2): a case whose line carries it fails here.
-    """
-    if message.startswith("WARN:") and " | " in message:
-        block, message = message.split(" | ", 1)
-        assert sc.UNREAD_WRITE_MARK not in block, block
-    return re.sub(r" -> model .*$", "", message)
-
-
 def _mcp(ws: Path) -> dict:
-    mcp = json.loads(sc.session_path_for(str(ws), SID).read_text())["mcp"]
+    mcp = json.loads(session_file(ws, SID).read_text())["mcp"]
     mcp.pop("last_checked_at")
     return mcp
 
@@ -296,25 +285,27 @@ class TestTheFinalReplacesTheProvisional:
     ):
         server_evidence_seeds.log(SID, SERVER_PID, READY_AND_WARM)
         # Read, so the seed's own result is not reported on the hook's line (ticket 39).
-        assert sc.update_session_section(
-            str(ws), SID, "mcp", {"status": "starting", sc.PROVISIONAL: True}
-        ).written
+        assert (
+            door(ws, SID)
+            .write({"mcp": {"status": "starting", sc.PROVISIONAL: True}})
+            .written
+        )
 
         msg = _main(monkeypatch, capsys)
 
         assert _mcp(ws) == {"status": "up"}
         # ``+lsp``: no LSP log of this session records ``not started`` (Statusline Repair 61).
         assert msg.endswith(
-            f"; recorded mcp+lsp+model status to {sc.session_path_for(str(ws), SID)}"
+            f"; recorded mcp+lsp+model status to {session_file(ws, SID)}"
         ), msg
-        assert not sc.cache_path_for(str(ws), "default").exists()
+        assert not group_file(ws).exists()
 
 
 class TestTheLspSectionCarriesTheScan:
     """Ticket 21: a deadline reached mid-scan records how far the scan got."""
 
     def _lsp(self, ws: Path) -> dict:
-        lsp = json.loads(sc.session_path_for(str(ws), SID).read_text())["lsp"]
+        lsp = json.loads(session_file(ws, SID).read_text())["lsp"]
         lsp.pop("last_checked_at")
         return lsp
 
@@ -353,7 +344,7 @@ class TestTheLspSectionCarriesTheScan:
             SID, SERVER_PID, "x INFO: [INDEX-PROGRESS] merge 412/646\n", mode="lsp"
         )
 
-        out = _run(monkeypatch, capsys, pid_state="alive")
+        out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         assert (
             " LSP: still indexing (merge 412/646). Wait 10 seconds for indexing to finish"
@@ -377,7 +368,7 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
     """
 
     def _session(self, ws: Path) -> dict:
-        return json.loads(sc.session_path_for(str(ws), SID).read_text())
+        return json.loads(session_file(ws, SID).read_text())
 
     def _lsp(self, ws: Path) -> dict:
         lsp = self._session(ws)["lsp"]
@@ -390,7 +381,7 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
         server_evidence_seeds.log(SID, SERVER_PID, "[MCP-READY] x\n")
         server_evidence_seeds.log(SID, SERVER_PID, MID_SCAN, mode="lsp")
 
-        out = _run(monkeypatch, capsys, pid_state="alive")
+        out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         assert _mcp(ws) == {"status": "up"}
         assert self._lsp(ws) == {
@@ -410,7 +401,7 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
             SID, SERVER_PID, "x INFO: Indexed 646 files in 9.2s\n", mode="lsp"
         )
 
-        _run(monkeypatch, capsys, pid_state="alive")
+        _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         assert _mcp(ws) == {"status": "starting"}
         assert self._lsp(ws) == {"status": "ready"}
@@ -424,11 +415,11 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
         """
         server_evidence_seeds.log(SID, SERVER_PID, "[MCP-READY] x\n")
 
-        out = _run(monkeypatch, capsys, pid_state="alive")
+        out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         assert self._lsp(ws) == {"status": "not started"}
         assert out["systemMessage"].endswith(
-            f"; recorded mcp+lsp+model status to {sc.session_path_for(str(ws), SID)}"
+            f"; recorded mcp+lsp+model status to {session_file(ws, SID)}"
         ), out
         assert " LSP: not started" in out["hookSpecificOutput"]["additionalContext"], out
 
@@ -439,7 +430,7 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
         server_evidence_seeds.log(SID, SERVER_PID, "[MCP-READY] x\n")
         server_evidence_seeds.log(SID, SERVER_PID, "INFO booting\n", mode="lsp")
 
-        _run(monkeypatch, capsys, pid_state="alive")
+        _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         assert "lsp" not in self._session(ws)
 
@@ -449,7 +440,7 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
         server_evidence_seeds.log(SID, SERVER_PID, "booting\n[MCP-FATAL] boom\n")
         server_evidence_seeds.log(SID, SERVER_PID, MID_SCAN, mode="lsp")
 
-        _run(monkeypatch, capsys, pid_state="alive")
+        _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         assert _mcp(ws) == {"status": "down", "last_error": "crashed"}
         assert self._lsp(ws)["indexing"] == {"phase": "merge", "done": 594, "total": 646}
@@ -464,7 +455,7 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
         )
         server_evidence_seeds.log(SID, SERVER_PID, MID_SCAN, mode="lsp")
 
-        context = _context(_run(monkeypatch, capsys, pid_state="alive"))
+        context = _context(_run_in_process(monkeypatch, capsys, pid_state="alive"))
 
         assert "did not start" not in context, context
         assert context.startswith(
@@ -480,7 +471,7 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
         server_evidence_seeds.log(SID, SERVER_PID, "[MCP-READY] x\n")
 
         context = _context(
-            _run(monkeypatch, capsys, pid_state="unknown")
+            _run_in_process(monkeypatch, capsys, pid_state="unknown")
         )
 
         assert context.startswith(
@@ -496,7 +487,7 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
             SID, SERVER_PID, "[MCP-READY] x\n[INDEX-MODEL-FAILED] boom\n"
         )
 
-        context = _context(_run(monkeypatch, capsys, pid_state="alive"))
+        context = _context(_run_in_process(monkeypatch, capsys, pid_state="alive"))
 
         assert "PRE-WARM FAILED" in context, context
 
@@ -506,7 +497,7 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
         server_evidence_seeds.log(SID, SERVER_PID, "booting\n")
         server_evidence_seeds.pid(SID, SERVER_PID)
 
-        context = _context(_run(monkeypatch, capsys, pid_state="alive"))
+        context = _context(_run_in_process(monkeypatch, capsys, pid_state="alive"))
 
         assert context.startswith(
             "[ivy-indexing] MCP server still starting after 10s"
@@ -520,7 +511,7 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
         server_evidence_seeds.pid(SID, SERVER_PID)
 
         context = _context(
-            _run(monkeypatch, capsys, pid_state="unknown")
+            _run_in_process(monkeypatch, capsys, pid_state="unknown")
         )
 
         assert context.startswith("[ivy-indexing] MCP server not judged after 10s"), context
@@ -533,7 +524,7 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
         clock = _FakeClock({1.0: lambda: server_evidence_seeds.pid(SID, SERVER_PID)})
 
         context = _context(
-            _run(monkeypatch, capsys, pid_state=_dies_at_the_deadline(clock), clock=clock)
+            _run_in_process(monkeypatch, capsys, pid_state=_dies_at_the_deadline(clock), clock=clock)
         )
 
         assert context.startswith(
@@ -547,7 +538,7 @@ class TestTheDeadlineSaysAndRecordsTheEvidence:
         """The one case where "did not start" is true: no tools, no PID file of this session's."""
         server_evidence_seeds.log(SID, SERVER_PID, "booting\n")
 
-        context = _context(_run(monkeypatch, capsys, pid_state="alive"))
+        context = _context(_run_in_process(monkeypatch, capsys, pid_state="alive"))
 
         assert context.startswith(
             "[ivy-indexing] WARNING: MCP server did not start within 10s"
@@ -606,7 +597,7 @@ class TestTheStartupGrace:
         out = _graced_run(monkeypatch, capsys, clock, source=source)
 
         assert clock.elapsed ==5.0, clock.slept
-        assert not sc.session_path_for(str(ws), SID).exists()
+        assert not session_file(ws, SID).exists()
         assert out["systemMessage"] == (
             "[ivy-indexing] no server of this session's appeared within 5s; "
             "readiness not checked, nothing recorded"
@@ -733,7 +724,7 @@ class TestAResumeJudgesOnlyThisLaunchsServer:
 
         assert clock.elapsed ==10.0, clock.slept
         assert out["systemMessage"] == NOTHING_APPEARED_ON_A_RESUME, out
-        assert not sc.session_path_for(str(ws), SID).exists()
+        assert not session_file(ws, SID).exists()
         context = _context(out)
         assert "died" not in context, context
         assert "within 10s of session start" in context, context
@@ -751,7 +742,7 @@ class TestAResumeJudgesOnlyThisLaunchsServer:
 
         assert clock.elapsed ==10.0, clock.slept
         assert out["systemMessage"] == NOTHING_APPEARED_ON_A_RESUME, out
-        assert not sc.session_path_for(str(ws), SID).exists()
+        assert not session_file(ws, SID).exists()
 
     def test_the_resumed_launchs_own_server_is_judged(
         self, ws, server_evidence_seeds, monkeypatch, capsys
@@ -912,13 +903,13 @@ class TestANewLaunchStartsWithNoSessionSection:
     INDEXING = {"status": "indexing", "indexing": {"phase": "merge", "done": 462, "total": 646}}
 
     def _seed(self, ws: Path, sections: dict) -> None:
-        assert sc.update_session_sections(str(ws), SID, sections).written
+        assert door(ws, SID).write(sections).written
 
     def _body(self, ws: Path) -> dict:
-        return json.loads(sc.session_path_for(str(ws), SID).read_text())
+        return json.loads(session_file(ws, SID).read_text())
 
     def _cleared(self, ws: Path, what: str = "mcp+lsp") -> str:
-        return f"; cleared the previous launch's {what} from {sc.session_path_for(str(ws), SID)}"
+        return f"; cleared the previous launch's {what} from {session_file(ws, SID)}"
 
     def test_an_expired_resume_grace_leaves_no_inherited_section(
         self, ws, server_evidence_seeds, monkeypatch, capsys
@@ -948,14 +939,14 @@ class TestANewLaunchStartsWithNoSessionSection:
         server_evidence_seeds.log(SID, SERVER_PID, "[MCP-READY] x\n")
         server_evidence_seeds.log(SID, SERVER_PID, "INFO booting\n", mode="lsp")
 
-        out = _run(monkeypatch, capsys, pid_state="alive")
+        out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         body = self._body(ws)
         assert body["mcp"]["status"] == "up", body
         assert "lsp" not in body, body
         message = out["systemMessage"]
         assert message.startswith("[ivy-indexing] timed out after 10s"), message
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         # ``+model``: this launch's MCP log is read, and reads ``starting`` (ticket 52).
         assert message.endswith(f"{self._cleared(ws)}; recorded mcp+model status to {path}"), message
 
@@ -981,12 +972,12 @@ class TestANewLaunchStartsWithNoSessionSection:
     ):
         server_evidence_seeds.log(SID, SERVER_PID, READY_AND_WARM)
 
-        out = _run(monkeypatch, capsys, pid_state="alive")
+        out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         message = out["systemMessage"]
         assert "cleared" not in message, message
         assert message.endswith(
-            f"; recorded mcp+lsp+model status to {sc.session_path_for(str(ws), SID)}"
+            f"; recorded mcp+lsp+model status to {session_file(ws, SID)}"
         ), message
 
     def test_a_resumed_launch_records_lsp_not_started_over_the_previous_launchs_log(
@@ -1004,26 +995,25 @@ class TestANewLaunchStartsWithNoSessionSection:
         server_evidence_seeds.log(SID, SERVER_PID, READY_AND_WARM)
         claude_launch.record(SID, time.time() + 120)
 
-        out = _run(
+        out = _run_in_process(
             monkeypatch, capsys, pid_state=lambda pid: "dead" if pid == PREVIOUS_PID else "alive"
         )
 
         lsp = self._body(ws)["lsp"]
         assert lsp["status"] == "not started", lsp
         assert out["systemMessage"].endswith(
-            f"; recorded mcp+lsp+model status to {sc.session_path_for(str(ws), SID)}"
+            f"; recorded mcp+lsp+model status to {session_file(ws, SID)}"
         ), out
         assert " LSP: not started" in out["hookSpecificOutput"]["additionalContext"], out
 
     def test_a_reset_that_fails_says_so(self, ws, server_evidence_seeds, monkeypatch, capsys):
         """R5's last sentence: a failed removal says so, as every statusline writer does."""
         self._seed(ws, {"mcp": {"status": "up"}})
-        import lib.statusline_cache.session as session_mod
 
-        def _refuse(path, data):
+        def _refuse(src, dst):
             raise OSError("disk full")
 
-        monkeypatch.setattr(session_mod, "_atomic_write", _refuse)
+        monkeypatch.setattr(os, "replace", _refuse)
         clock = _FakeClock()
 
         out = _graced_run(monkeypatch, capsys, clock, source="resume")
@@ -1100,12 +1090,12 @@ class TestANewLaunchStartsWithNoServerSlots:
     def test_the_clause_follows_the_session_sections_clause(
         self, ws, server_evidence_seeds, monkeypatch, capsys
     ):
-        assert sc.update_session_sections(str(ws), SID, {"mcp": {"status": "up"}}).written
+        assert door(ws, SID).write({"mcp": {"status": "up"}}).written
         self._seed()
 
         out = _graced_run(monkeypatch, capsys, _FakeClock(), source="resume")
 
-        sections = f"; cleared the previous launch's mcp from {sc.session_path_for(str(ws), SID)}"
+        sections = f"; cleared the previous launch's mcp from {session_file(ws, SID)}"
         assert out["systemMessage"] == NOTHING_APPEARED_ON_A_RESUME + sections + self.BOTH, out
 
     def test_a_ready_launchs_line_carries_it_too(
@@ -1114,7 +1104,7 @@ class TestANewLaunchStartsWithNoServerSlots:
         self._seed()
         server_evidence_seeds.log(SID, SERVER_PID, READY_AND_WARM)
 
-        out = _run(monkeypatch, capsys, pid_state="alive")
+        out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         message = out["systemMessage"]
         assert message.startswith("[ivy-indexing] indexed ("), message
@@ -1208,7 +1198,7 @@ class TestTheModelSection:
 
     @staticmethod
     def _model(ws: Path) -> dict | None:
-        model = json.loads(sc.session_path_for(str(ws), SID).read_text()).get("model")
+        model = json.loads(session_file(ws, SID).read_text()).get("model")
         if model is not None:
             model.pop("last_checked_at")
         return model
@@ -1216,7 +1206,7 @@ class TestTheModelSection:
     def test_a_ready_model_is_recorded_ready(self, ws, server_evidence_seeds, monkeypatch, capsys):
         server_evidence_seeds.log(SID, SERVER_PID, READY_AND_WARM)
 
-        out = _run(monkeypatch, capsys, pid_state="alive")
+        out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         assert self._model(ws) == {"status": "ready"}
         assert "+model status to" in out["systemMessage"], out
@@ -1230,7 +1220,7 @@ class TestTheModelSection:
         """
         server_evidence_seeds.log(SID, SERVER_PID, LATE_BUILD)
 
-        out = _run(monkeypatch, capsys, pid_state="alive")
+        out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         assert self._model(ws) == {"status": "building", "late": True}
         context = out["hookSpecificOutput"]["additionalContext"]
@@ -1243,7 +1233,7 @@ class TestTheModelSection:
         """Its own phrase: the lazy sentence is for a log that does not say why there is no model."""
         server_evidence_seeds.log(SID, SERVER_PID, MODEL_NOT_REQUESTED)
 
-        out = _run(monkeypatch, capsys, pid_state="alive")
+        out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         assert self._model(ws) == {"status": "off"}
         context = out["hookSpecificOutput"]["additionalContext"]
@@ -1257,7 +1247,7 @@ class TestTheModelSection:
         """A live server that has written its PID file and no log yet."""
         server_evidence_seeds.pid(SID, SERVER_PID)
 
-        out = _run(monkeypatch, capsys, pid_state="alive")
+        out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         assert self._model(ws) is None
         assert "; recorded mcp+lsp status to" in out["systemMessage"], out
@@ -1333,7 +1323,7 @@ class TestAZeroBudgetSwitchesTheWaitOff:
         out = _graced_run(monkeypatch, capsys, clock)
 
         assert clock.slept == [], "a wait that is off sleeps nowhere"
-        assert not sc.session_path_for(str(ws), SID).exists()
+        assert not session_file(ws, SID).exists()
         assert out["systemMessage"] == (
             f"{WAIT_OFF} found no server of this session's; nothing recorded"
         ), out
@@ -1346,13 +1336,13 @@ class TestAZeroBudgetSwitchesTheWaitOff:
     ):
         monkeypatch.delenv("IVY_LSP_INDEX_TIMEOUT", raising=False)
         monkeypatch.setenv(OPTION, "0")
-        assert sc.update_session_sections(str(ws), SID, {"mcp": {"status": "up"}}).written
+        assert door(ws, SID).write({"mcp": {"status": "up"}}).written
 
         out = _graced_run(monkeypatch, capsys, _FakeClock(), source="resume")
 
         assert out["systemMessage"] == (
             f"{WAIT_OFF} found no server of this session's; nothing recorded"
-            f"; cleared the previous launch's mcp from {sc.session_path_for(str(ws), SID)}"
+            f"; cleared the previous launch's mcp from {session_file(ws, SID)}"
         ), out
 
     def test_a_ready_server_is_recorded_from_the_one_look(
@@ -1471,7 +1461,7 @@ class TestTheEngineCodeIsSaid:
     def test_the_ready_line_names_the_engine(self, ws, server_evidence_seeds, monkeypatch, capsys):
         server_evidence_seeds.log(SID, SERVER_PID, PINNED_ENGINE + READY_AND_WARM)
 
-        context = _context(_run(monkeypatch, capsys, pid_state="alive"))
+        context = _context(_run_in_process(monkeypatch, capsys, pid_state="alive"))
 
         assert context.startswith("[ivy-indexing] MCP server ready."), context
         assert f" Model: ready.{PINNED_PHRASE} LSP: not started" in context, context
@@ -1481,7 +1471,7 @@ class TestTheEngineCodeIsSaid:
     ):
         server_evidence_seeds.log(SID, SERVER_PID, READY_AND_WARM)
 
-        context = _context(_run(monkeypatch, capsys, pid_state="alive"))
+        context = _context(_run_in_process(monkeypatch, capsys, pid_state="alive"))
 
         assert f" Model: ready.{NO_ENGINE_PHRASE}" in context, context
 
@@ -1494,7 +1484,7 @@ class TestTheEngineCodeIsSaid:
             LIVE_ENGINE + "[MCP-READY] x\n[INDEX-PREWARM] Background load started\n",
         )
 
-        context = _context(_run(monkeypatch, capsys, pid_state="alive"))
+        context = _context(_run_in_process(monkeypatch, capsys, pid_state="alive"))
 
         assert context.startswith(
             "[ivy-indexing] MCP server up (tools registered) but not ready within 10s."
@@ -1509,7 +1499,7 @@ class TestTheEngineCodeIsSaid:
     ):
         server_evidence_seeds.log(SID, SERVER_PID, "[MCP-READY] x\n[INDEX-MODEL-FAILED] boom\n")
 
-        context = _context(_run(monkeypatch, capsys, pid_state="alive"))
+        context = _context(_run_in_process(monkeypatch, capsys, pid_state="alive"))
 
         assert "PRE-WARM FAILED" in context, context
         assert (
@@ -1523,7 +1513,7 @@ class TestTheEngineCodeIsSaid:
         server_evidence_seeds.log(SID, SERVER_PID, PINNED_ENGINE + "booting\n")
         server_evidence_seeds.pid(SID, SERVER_PID)
 
-        context = _context(_run(monkeypatch, capsys, pid_state="alive"))
+        context = _context(_run_in_process(monkeypatch, capsys, pid_state="alive"))
 
         assert context.startswith("[ivy-indexing] MCP server still starting after 10s"), context
         assert "Engine:" not in context, context
@@ -1559,7 +1549,7 @@ class TestTheUserLineNamesTheEngine:
     def test_the_ready_line(self, log, clause, ws, server_evidence_seeds, monkeypatch, capsys):
         server_evidence_seeds.log(SID, SERVER_PID, log)
 
-        message = _run(monkeypatch, capsys, pid_state="alive")["systemMessage"]
+        message = _run_in_process(monkeypatch, capsys, pid_state="alive")["systemMessage"]
 
         assert re.match(
             r"\[ivy-indexing\] indexed \(\d+s\)" + re.escape(clause) + "; recorded ", message
@@ -1578,7 +1568,7 @@ class TestTheUserLineNamesTheEngine:
     ):
         server_evidence_seeds.log(SID, SERVER_PID, log)
 
-        out = _run(monkeypatch, capsys, pid_state="alive")
+        out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         assert _mcp(ws)["status"] == "up", _mcp(ws)
         assert re.match(
@@ -1591,7 +1581,7 @@ class TestTheUserLineNamesTheEngine:
     ):
         server_evidence_seeds.log(SID, SERVER_PID, PINNED_ENGINE + READY_AND_WARM)
 
-        message = _run(monkeypatch, capsys, pid_state="unknown")["systemMessage"]
+        message = _run_in_process(monkeypatch, capsys, pid_state="unknown")["systemMessage"]
 
         assert re.match(
             r"\[ivy-indexing\] indexed \(\d+s\)"
@@ -1605,7 +1595,7 @@ class TestTheUserLineNamesTheEngine:
         server_evidence_seeds.log(SID, SERVER_PID, PINNED_ENGINE + "booting\n")
         server_evidence_seeds.pid(SID, SERVER_PID)
 
-        out = _run(monkeypatch, capsys, pid_state="alive")
+        out = _run_in_process(monkeypatch, capsys, pid_state="alive")
 
         assert _mcp(ws)["status"] == "starting", _mcp(ws)
         assert re.match(r"\[ivy-indexing\] timed out after \d+s; recorded ", out["systemMessage"])

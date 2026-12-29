@@ -18,11 +18,14 @@ handler pipeline declared in `registry.GATES`:
 The journal-append and `emit_hook_output` calls live inside each
 gate's `dispatch_<id>` function (in `gate_handlers.py`) so the
 AST-discipline scanners can see the matching `journal_path(...)` and
-T2-template `systemMessage` in the same source file.
+T2-template `systemMessage` in the same source file. The runner itself
+emits the output of a run in which no gate dispatched, and journals nothing
+for it: a line for the user and a sentence for the model when G2 or G3 would
+audit the file but for its lying outside the workflow's protocol, and
+otherwise an `emit_noop` naming why each gate did not fire.
 
 Non-blocking — always exits 0 except when argparse rejects an unknown
-`--id`. Any handler returning `None`/`False` triggers `emit_noop` and
-clean exit, matching the original dispatcher semantics.
+`--id`.
 """
 
 import argparse
@@ -31,9 +34,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from lib.hook_utils import emit_noop, is_ivy_tool, read_stdin, run_hook_main
+from lib.hook_utils import (
+    emit_hook_output,
+    emit_noop,
+    is_ivy_tool,
+    read_stdin,
+    run_hook_main,
+)
 from lib.hook_utils.session import payload_session_id
-from lib.workflow_state import WorkflowContext, journal_destination
+from lib.workflow_state import (
+    WorkflowContext,
+    find_active_flags,
+    get_active_workflow,
+    home_label,
+    journal_destination,
+)
 from posttooluse.gates.registry import GATES
 
 
@@ -90,26 +105,49 @@ def main() -> None:
     # One process may host several gates that share a matcher. Their predicates
     # decide which — for g2/g3 those are `_is_layer_file` and `_is_test_spec`,
     # mutually exclusive by construction, so at most one fires. Each still runs
-    # its OWN dispatch, which is what keeps `gate_dispatched{gate: g2|g3}` and
-    # `evals/gate_critic_outcome_eval.json` reading the ids they always have:
-    # a merged dispatch emitting a single shared id would silently change what
-    # that eval expects.
+    # its OWN dispatch, which is what keeps the ids of
+    # `gate_dispatched{gate: g2|g3}` as they always were: a merged dispatch
+    # emitting a single shared id would silently change them.
     skipped: list[str] = []
     for gate_id in args.id:
         reason = _dispatch_one(GATES[gate_id], hook_input)
         if reason is None:
-            return  # the gate dispatched and emitted its own output
+            return  # the gate has emitted its own output
         skipped.append(reason)
 
     emit_noop("PostToolUse", "; ".join(skipped))
+
+
+def _no_one_workflow(session_id: "str | None") -> str:
+    """What the skip line calls the active workflow when no single one resolved.
+
+    A session with several flags has no single home either, and a gate is never
+    filed on a guess between them.
+
+    Args:
+        session_id: The calling session's id, or ``None`` when the payload names none.
+
+    Returns:
+        ``"none"``, or the workflows this session has active, each with its home.
+    """
+    flags = [(home, get_active_workflow(home) or {}) for home in find_active_flags()]
+    own = [
+        f"{flag.get('workflow', '?')} in {home_label(home)}"
+        for home, flag in flags
+        if session_id and flag.get("session_id") == session_id
+    ]
+    if len(own) < 2:
+        return "none"
+    return f"undecided, this session has more than one ({', '.join(own)})"
 
 
 def _dispatch_one(gate, hook_input: dict) -> "str | None":
     """Run one gate's pipeline.
 
     Returns:
-        ``None`` when the gate dispatched — it has emitted its own hook output
-        and no caller should emit again. Otherwise the reason it did not fire,
+        ``None`` when the gate dispatched, or said that it does not audit this
+        file — it has emitted its own hook output and no caller should emit
+        again. Otherwise the reason it did not fire,
         for the caller to report. Skips return a reason rather than emitting
         one themselves precisely because several gates can share a process: a
         g2 skip must not consume the turn that g3 still needs.
@@ -146,8 +184,8 @@ def _dispatch_one(gate, hook_input: dict) -> "str | None":
     # never fire, and every invocation emitted
     # "[ivy-noop] g0b skipped: predicate returned False", which reads like
     # "no unpaired plan_approved" but meant "the runner never gave the predicate
-    # what it needs". Of the four gates only predicate_g0b reads protocol_dir,
-    # so moving this cannot change G2/G3/G5.
+    # what it needs". `predicate_g2` and `predicate_g3` read protocol_dir too:
+    # they audit only the files under it.
     # `predicate_g0b` needs the raw payload to resolve the session id the same
     # way the watermark hook did, so that its ownership test compares like with
     # like. Handed over whole rather than as a bare session_id: resolution has a
@@ -166,7 +204,9 @@ def _dispatch_one(gate, hook_input: dict) -> "str | None":
         ctx["workflow_ctx"] = None
         ctx["protocol_dir"] = journal_destination(protocol_hint, session_id)
 
-    if not gate.predicate(ctx):
+    fires = gate.predicate(ctx)
+    outside_protocol = ctx.get("outside_protocol")
+    if not fires and outside_protocol is None:
         # A parse that already knows why the gate cannot fire says so via
         # `skip_reason`; "predicate returned False" alone hides, for instance,
         # a G0b plan_approved that another session appended.
@@ -177,9 +217,16 @@ def _dispatch_one(gate, hook_input: dict) -> "str | None":
     if gate.workflow_required and (
         workflow_ctx is None or workflow_ctx.workflow not in gate.workflow_required
     ):
-        active = workflow_ctx.workflow if workflow_ctx is not None else "none"
+        active = workflow_ctx.workflow if workflow_ctx else _no_one_workflow(session_id)
         required = ", ".join(sorted(gate.workflow_required))
         return f"{gate.id} fires only under {required}; active workflow: {active}"
+
+    if outside_protocol is not None:
+        line, sentence = outside_protocol
+        emit_hook_output(
+            "PostToolUse", system_message=line, additional_context=sentence
+        )
+        return None
 
     gate.dispatch(ctx)
     return None

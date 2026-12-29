@@ -6,8 +6,8 @@ commands). The output is the source of truth; tests/test_readme_counts.py
 asserts the README matches.
 
 Run:
-    python3 scripts/inventory_counts.py            # human summary
-    python3 scripts/inventory_counts.py --json     # machine-readable
+    scripts/start-python.sh scripts/inventory_counts.py            # human summary
+    scripts/start-python.sh scripts/inventory_counts.py --json     # machine-readable
 """
 
 from __future__ import annotations

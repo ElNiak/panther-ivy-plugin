@@ -1,0 +1,5 @@
+{"type": "user", "message": {"role": "user", "content": "<critic prompt>"}}
+{"type": "assistant", "isApiErrorMessage": true, "message": {"role": "assistant", "content": [{"type": "text", "text": "API Error: <error>"}]}}
+{"type": "user", "message": {"role": "user", "content": "The coordinator sent a message while you were working:\n<message>"}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "SubagentHandback", "input": {"message": "VERDICT_SOUND(#402, \"trusted sub-isolate present in transitive closure but inert for this invariant\", \"bgp/bgp_stack/bgp_path_attribute.ivy:308\")\n\nJUSTIFICATION:\n- <evidence>"}}]}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "<handed back>"}]}}

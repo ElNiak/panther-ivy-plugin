@@ -58,7 +58,15 @@ def test_the_renderer_reads_its_tools_and_failure_phrases_from_the_list(
     assert renderer.KV_SUMMARY_TOOLS is parsed_tools.KV_SUMMARY_TOOLS
     assert renderer.PARSED_TOOLS is parsed_tools.PARSED_TOOLS
     assert renderer.FAILURE_PHRASES is parsed_tools.FAILURE_PHRASES
-    assert set(renderer._SUBJECTS) == parsed_tools.VERDICT_TOOLS
+
+
+def test_the_renderer_has_a_verdict_line_for_every_verdict_tool(monkeypatch, parsed_tools):
+    renderer = _load_hook(monkeypatch, "render/tool-result.py", "render_tool_result_subjects")
+    from lib.hook_utils.rendered_result import RenderedResult
+
+    for tool in sorted(parsed_tools.VERDICT_TOOLS):
+        line = renderer.verdict_line(tool, RenderedResult(status="PASS"))
+        assert line.startswith("PASS: "), (tool, line)
 
 
 @pytest.mark.parametrize("tool", ["ivy_verify", "ivy_compile", "ivy_iut_test"])

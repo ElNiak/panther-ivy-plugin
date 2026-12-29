@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import importlib
 import os
+import re
 from collections.abc import Iterable
 from pathlib import Path
 from types import ModuleType
@@ -161,6 +162,87 @@ def import_engine(module: str) -> ModuleType:
         return importlib.import_module(module)
     except ImportError as exc:
         engine_absent(f"the engine module {module} does not import ({exc})")
+
+
+def engine_literal(relative: str, name: str) -> object:
+    """Read a module-level literal from the engine's source, never importing it.
+
+    Args:
+        relative: The engine file that assigns it, e.g.
+            ``"ivy_lsp/mcp/tools/__init__.py"``.
+        name: The name it is assigned to.
+
+    Returns:
+        The value, which may be a nested dict.
+
+    Raises:
+        pytest.fail.Exception: When the file assigns no value to ``name``, or
+            under :func:`require_engine`'s rule.
+        pytest.skip.Exception: Under :func:`require_engine`'s rule.
+        ValueError: When the value is not a literal.
+    """
+    source = require_engine(relative).read_text(encoding="utf-8")
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        if node.value is not None and any(
+            isinstance(target, ast.Name) and target.id == name for target in targets
+        ):
+            return ast.literal_eval(node.value)
+    pytest.fail(f"{relative} in the ivy-lsp checkout assigns no {name}")
+
+
+def engine_messages(relative: str) -> list[str]:
+    """Read every string of an engine file from its source, never importing it.
+
+    Args:
+        relative: The engine file, e.g. ``"ivy_lsp/mcp/tools/record.py"``.
+
+    Returns:
+        Each string literal that is no docstring, and each f-string with ``{}`` for
+        every value it fills in. Literals the source joins by position are one string.
+
+    Raises:
+        pytest.fail.Exception: Under :func:`require_engine`'s rule.
+        pytest.skip.Exception: Under :func:`require_engine`'s rule.
+    """
+    found = []
+    nodes = list(ast.walk(ast.parse(require_engine(relative).read_text(encoding="utf-8"))))
+    docstrings = {id(node.value) for node in nodes if isinstance(node, ast.Expr)}
+    for node in nodes:
+        if id(node) in docstrings:
+            continue
+        if isinstance(node, ast.JoinedStr):
+            found.append(
+                "".join(str(v.value) if isinstance(v, ast.Constant) else "{}" for v in node.values)
+            )
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.append(node.value)
+    return found
+
+
+def assert_quotes_the_engine(document: Path, quoted: str, relative: str) -> None:
+    """Assert that a document quotes a message, and that the engine writes it.
+
+    Args:
+        document: The file that quotes the message.
+        quoted: The words quoted, each value the engine fills in as ``<name>``.
+        relative: The engine file that writes the message.
+
+    Raises:
+        AssertionError: When the document lacks the words or the engine writes others.
+        pytest.fail.Exception: Under :func:`require_engine`'s rule.
+        pytest.skip.Exception: Under :func:`require_engine`'s rule.
+    """
+    assert quoted in document.read_text(encoding="utf-8"), f"{document.name} does not say: {quoted}"
+    message = re.sub(r"<[^<>]+>( <what>)?", "{}", quoted)
+    assert any(message in text for text in engine_messages(relative)), (
+        f"{relative} writes no message with: {message}"
+    )
 
 
 def declared_in_engine(tools_dir: Path) -> dict[str, tuple[str, ...]]:

@@ -11,7 +11,8 @@ tools added without updating other matchers.
 The second came with Statusline Repair ticket 62 (plan-time ruling P1, user):
 on an **ivy-tools** call it applies the heal of ``mcp`` (``lib/mcp_heal.py``,
 ticket 45's R5). After this session's MCP server dies, Claude Code starts a new
-one for the next ivy-tools call; PreToolUse ``mcp/health.py`` runs before that
+one for the next ivy-tools call in a headless session (an interactive one waits
+for the user's ``/mcp``); PreToolUse ``mcp/health.py`` runs before that
 reconnect and records ``down``, so the bar read ``mcp:?`` over a healthy server
 until some later call. This event fires only on a call that succeeded, on the
 relaunched server, so it is where the first heal belongs; a relaunch that

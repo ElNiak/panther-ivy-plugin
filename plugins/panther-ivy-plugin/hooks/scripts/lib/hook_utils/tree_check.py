@@ -4,7 +4,7 @@
 Hook-review map #11: the mechanism was ruled by ticket 09 (2026-09-21) and
 landed by ticket 10.
 
-Hook scripts are fresh ``python3`` processes that execute whatever bytes are on
+Hook scripts are fresh Python processes that execute whatever bytes are on
 disk at the instant their event fires, and ``run_hook_main`` exits 0 on a crash
 -- so a hook that died mid-edit is indistinguishable from one that had nothing
 to say. All three crashes measured in the live tree were ``NameError``s raised
@@ -39,13 +39,12 @@ import ast
 import importlib.util
 import itertools
 import json
-import shlex
 import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-_CLAUDE_PLUGIN_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}/"
+from lib.hook_command import registered_script
 
 # Unique throwaway module names, so two ``check_tree`` calls in one process
 # cannot collide in ``sys.modules``.
@@ -111,11 +110,9 @@ class TreeReport:
 def extract_script_paths(hooks_json: dict) -> list[str]:
     """Yield each ``${CLAUDE_PLUGIN_ROOT}/...`` script path in hooks.json.
 
-    The ``command`` strings in ``hooks.json`` follow the format
-    ``<interpreter> ${CLAUDE_PLUGIN_ROOT}/<rel> [args...]``. The command is
-    parsed **as argv**, with ``shlex``, and the first argument beginning with
-    the token is the script; a command that references no plugin-root path is
-    skipped.
+    ``lib/hook_command.py`` reads each ``command`` string: it is parsed **as
+    argv**, with ``shlex``, the script that starts Python is passed over, and a
+    command that references no other plugin-root path is skipped.
 
     It used to split the raw string on the token and take the first
     whitespace-separated word of the remainder, which cut a registered path at
@@ -144,17 +141,9 @@ def extract_script_paths(hooks_json: dict) -> list[str]:
     for entries in hooks_json.get("hooks", {}).values():
         for entry in entries:
             for hook in entry.get("hooks", []):
-                command = hook.get("command", "")
-                if _CLAUDE_PLUGIN_ROOT_TOKEN not in command:
-                    continue
-                try:
-                    argv = shlex.split(command)
-                except ValueError:
-                    argv = command.split()
-                for arg in argv:
-                    if arg.startswith(_CLAUDE_PLUGIN_ROOT_TOKEN):
-                        paths.append(arg[len(_CLAUDE_PLUGIN_ROOT_TOKEN) :])
-                        break
+                registered = registered_script(hook.get("command", ""))
+                if registered is not None:
+                    paths.append(registered[0])
     return paths
 
 

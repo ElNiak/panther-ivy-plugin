@@ -52,4 +52,3 @@ what an AI settled, which the certification items need visible.
   gets none.
 - A reader reconstructs a derivation from the record, never from the journal: no record is reachable
   only through the journal or its archive.
-- The design is in `docs/superpowers/specs/2026-10-11-decision-provenance-design.md`.

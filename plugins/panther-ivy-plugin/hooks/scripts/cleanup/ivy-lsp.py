@@ -30,17 +30,18 @@ lookups were not made. A probe that uses the whole bound stands the hook down
 exactly as an unusable ``ps`` does, and the line says ``ps`` did not answer
 in time, which is a different finding from a ``ps`` that cannot run.
 
-**The sidecar port files and the MCP health-state file are the engine's, and
-this hook no longer touches either.** It used to glob every
+**The sidecar port files and the old MCP health-state file are not this hook's,
+and it no longer touches either.** It used to glob every
 ``ivy-mcp-*.port`` in ``IVY_MCP_PORT_DIR`` and unlink
 ``ivy-mcp-health-state.json`` beside them — unscoped by session and by age, so
 against the real ``/tmp`` one session ending deleted every live session's
 sidecar discovery file. Neither was ever this hook's to delete: ivy-lsp's
-sidecar removes its own port file on shutdown and its health module unlinks a
-stale one on evidence (TCP refused *and* older than its staleness window),
-while ``ivy-mcp-health-state.json`` is the engine's own circuit-breaker file,
-which no hook writes. The plugin's health slot is a different file under the
-side-state root.
+sidecar removes its own port file on shutdown, and the plugin's liveness hook,
+``mcp/health.py``, unlinks its workspace's stale one on evidence (the port
+takes no connection, *and* the file is older than the staleness window and
+unchanged since the hook read it). ``ivy-mcp-health-state.json`` held that
+hook's strike count before the Session folder did, and nothing writes it now.
+The plugin's health slot is a different file under the side-state root.
 
 **Where it looks, in this order.** This session's own Session folder first,
 so the teardown is done before anything else when the shared budget runs out;

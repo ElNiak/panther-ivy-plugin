@@ -5,9 +5,13 @@ These tests ensure that plugin.json, hooks.json, .mcp.json, and the sibling
 """
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests._launchers import PLUGIN_ROOT, stand_in, uv_naming
+from tests._shared_helpers import script_path_from_command
 
 pytestmark = pytest.mark.unit
 
@@ -167,45 +171,59 @@ class TestPluginJson:
             "applies at the next server start."
         )
 
-    def test_model_pre_warm_is_on_by_default_and_says_where_the_build_moves(self, plugin_root):
-        """Off, the model is built at the first ivy-tools call that needs it, and that call
-        waits for it or is asked to retry, so the description promises no call never builds
-        it. The launchers read the option when they start a server, and under ADR 0005 the
-        old variable can turn the stage off but, while the option is off, not on.
+    def test_model_pre_warm_is_off_by_default_and_says_where_the_build_moves(
+        self, plugin_root
+    ):
+        """Off, the model is built at the first ivy-tools call that needs it.
+
+        That call waits for it or is asked to retry, so the description promises no
+        call never builds it. Off is the default: the
+        MCP server then loads its stored indexes at the first call that needs them,
+        unless one cannot vouch for the start, which pre-warms as before. The
+        launchers read the option when they start a server, and under ADR 0005 the
+        old variable can turn the stage on but, while the option is on, not off.
         """
         data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
         option = data["userConfig"]["enable_prewarm_model"]
         assert option["title"] == "Pre-warm the Semantic Model"
         assert option["type"] == "boolean"
-        assert option["default"] is True
+        assert option["default"] is False
         assert option["sensitive"] is False
         assert option["description"] == (
-            "Build each server's semantic model in the background when the server starts, "
-            "before any ivy-tools call asks for it. On by default. Off, the first ivy-tools "
-            "call that needs the model starts its build, and waits for it or is asked to "
-            "retry; the status bar reads model:off. The variable IVY_LSP_PREWARM_MODEL=0 also "
-            "turns it off; while this option is off, the variable cannot turn it on. A change "
+            "Build each server's semantic model in the background when the server "
+            "starts, before any ivy-tools call asks for it; on, the ivy-tools MCP "
+            "server also loads its stored indexes at start. Off by default: the MCP "
+            "server loads its stored indexes at the first call that needs them, "
+            "unless one is out of date or was built by another engine, which "
+            "pre-warms as before, and the first ivy-tools call that needs the model "
+            "starts its build, and waits for it or is asked to retry; the status bar "
+            "reads model:off. The variable IVY_LSP_PREWARM_MODEL=1 also turns it on; "
+            "while this option is on, the variable cannot turn it off. A change "
             "applies at the next server start."
         )
 
-    def test_graph_pre_warm_is_on_by_default_and_names_the_one_server_it_acts_on(
+    def test_graph_pre_warm_is_off_by_default_and_names_the_one_server_it_acts_on(
         self, plugin_root
     ):
         """Only the MCP server pre-warms a requirement graph; the language server's sidecar
         reads the model flag alone, so the description says the option acts on one server.
+        Off is the default.
         """
         data = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())
         option = data["userConfig"]["enable_prewarm_graph"]
         assert option["title"] == "Pre-warm the Requirement Graph"
         assert option["type"] == "boolean"
-        assert option["default"] is True
+        assert option["default"] is False
         assert option["sensitive"] is False
         assert option["description"] == (
-            "Build the ivy-tools MCP server's requirement graph in the background when it "
-            "starts. On by default. Off, the first ivy-tools call that needs the graph starts "
-            "its build, and waits for it or is asked to retry. Only the MCP server pre-warms a "
-            "graph; the language server has none. The variable IVY_LSP_PREWARM_GRAPH=0 also "
-            "turns it off; while this option is off, the variable cannot turn it on. A change "
+            "Build the ivy-tools MCP server's requirement graph in the background "
+            "when it starts; on, it also loads its stored indexes at start. Off by "
+            "default: the first ivy-tools call that needs the graph loads the stored "
+            "indexes and starts its build, and waits for it or is asked to retry; a "
+            "start whose stored index is out of date or was built by another engine "
+            "pre-warms as before. Only the MCP server pre-warms a graph; the language "
+            "server has none. The variable IVY_LSP_PREWARM_GRAPH=1 also turns it on; "
+            "while this option is on, the variable cannot turn it off. A change "
             "applies at the next server start."
         )
 
@@ -315,7 +333,7 @@ class TestPluginJson:
 class TestHooksJson:
     """Validate hooks/hooks.json structure and referenced scripts."""
 
-    VALID_EVENT_NAMES = {
+    REGISTERED_EVENTS = {
         "PreToolUse", "PostToolUse", "PostToolUseFailure",
         "SessionStart", "SessionEnd",
         "Stop", "SubagentStart", "SubagentStop",
@@ -327,22 +345,28 @@ class TestHooksJson:
         path = plugin_root / "hooks" / "hooks.json"
         assert path.is_file(), f"hooks.json not found at {path}"
 
-    def test_valid_event_names(self, plugin_root):
+    def test_valid_event_names(self, plugin_root, monkeypatch):
+        monkeypatch.syspath_prepend(str(plugin_root / "hooks" / "scripts"))
+        from lib.hook_utils.io import VALID_EVENT_NAMES
+
         data = json.loads(
             (plugin_root / "hooks" / "hooks.json").read_text()
         )
         assert "hooks" in data, "hooks.json missing top-level 'hooks' key"
         for event_name in data["hooks"]:
-            assert event_name in self.VALID_EVENT_NAMES, (
-                f"Unknown hook event name '{event_name}'. "
-                f"Valid: {self.VALID_EVENT_NAMES}"
+            assert event_name in self.REGISTERED_EVENTS, (
+                f"hooks.json registers '{event_name}', a valid event that "
+                "REGISTERED_EVENTS does not name: add it there."
+                if event_name in VALID_EVENT_NAMES
+                else f"hooks.json registers '{event_name}', which is not an "
+                "event name hook_utils/io.py knows."
             )
 
     def test_all_expected_events_present(self, plugin_root):
         data = json.loads(
             (plugin_root / "hooks" / "hooks.json").read_text()
         )
-        for event_name in self.VALID_EVENT_NAMES:
+        for event_name in self.REGISTERED_EVENTS:
             assert event_name in data["hooks"], (
                 f"Expected event '{event_name}' not found in hooks.json"
             )
@@ -360,11 +384,8 @@ class TestHooksJson:
                 hooks_list = entry.get("hooks", [])
                 for hook in hooks_list:
                     command = hook.get("command", "")
-                    # Extract the script path from the command template
-                    # Format: "<interpreter> ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/<name>.<ext>"
-                    # where interpreter is "python3" for .py and "bash" for .sh.
-                    if "${CLAUDE_PLUGIN_ROOT}" in command:
-                        relative = command.split("${CLAUDE_PLUGIN_ROOT}/", 1)[1].split()[0]
+                    relative = script_path_from_command(command)
+                    if relative is not None:
                         script_path = plugin_root / relative
                         assert script_path.is_file(), (
                             f"Hook script not found: {script_path} "
@@ -512,3 +533,47 @@ class TestLspJson:
             f".lsp.json ivy env declares IVY_LSP_WORKSPACE_HINT: "
             f"{env['IVY_LSP_WORKSPACE_HINT']!r}"
         )
+
+
+# ===================================================================
+# Every server, of both files
+# ===================================================================
+
+
+def _servers(root: Path) -> dict[str, dict]:
+    """Every server that the plugin declares, by its name."""
+    declared = json.loads((root / ".mcp.json").read_text())["mcpServers"]
+    return declared | json.loads((root / ".lsp.json").read_text())
+
+
+@pytest.mark.parametrize("name", _servers(PLUGIN_ROOT))
+def test_a_startup_file_of_bash_writes_nothing_on_a_servers_channel(tmp_path, name):
+    """A server's standard output is its protocol channel, and BASH_ENV names a file that
+    a plain bash reads first."""
+    server = _servers(PLUGIN_ROOT)[name]
+    startup = tmp_path / "startup.sh"
+    startup.write_text("echo noise\n")
+    serena = tmp_path / "panther/plugins/services/testers/panther_ivy/submodules/panther-serena"
+    (serena / "src" / "serena").mkdir(parents=True)
+    for program in (tmp_path / "bin" / "uvx", serena / ".venv" / "bin" / "serena-mcp-server"):
+        stand_in(program, tmp_path / "server-env")
+        program.write_text(program.read_text() + "echo served\n")
+    stand_in(serena / ".venv" / "bin" / "ivy_lsp", tmp_path / "engine-env")
+    for folder in ("home", "logs", "tmp"):
+        (tmp_path / folder).mkdir()
+
+    arguments = [part.replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGIN_ROOT)) for part in server["args"]]
+    done = subprocess.run(
+        [server["command"], *arguments],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin:{uv_naming(tmp_path / 'uv')}",
+            "HOME": str(tmp_path / "home"),
+            "TMPDIR": str(tmp_path / "tmp"),
+            "IVY_LSP_LOG_DIR": str(tmp_path / "logs"),
+            "IVY_WORKSPACE_ROOT": str(tmp_path),
+            "CLAUDE_PLUGIN_OPTION_ENABLE_SERENA": "true",
+            "BASH_ENV": str(startup),
+        },
+    )
+    assert done.stdout == "served\n", done.stderr

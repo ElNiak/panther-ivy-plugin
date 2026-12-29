@@ -18,10 +18,10 @@ injections of one agent: its id, its type, or a group's label such as
 Ruled by hook-to-tool-contract ticket 08 (2026-09-10).
 
 Usage:
-    python3 scripts/render-injections.py                  # this session
-    python3 scripts/render-injections.py --session <sid>
-    python3 scripts/render-injections.py --file <path>
-    python3 scripts/render-injections.py --agent <id | type | "main thread">
+    scripts/start-python.sh scripts/render-injections.py                  # this session
+    scripts/start-python.sh scripts/render-injections.py --session <sid>
+    scripts/start-python.sh scripts/render-injections.py --file <path>
+    scripts/start-python.sh scripts/render-injections.py --agent <id | type | "main thread">
 """
 
 from __future__ import annotations

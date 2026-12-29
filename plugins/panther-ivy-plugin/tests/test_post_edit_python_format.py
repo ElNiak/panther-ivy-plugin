@@ -210,66 +210,65 @@ class TestRuffFitsTheRegistration:
     """Site 1 (hook-review ticket 30): every ruff spawn is budgeted inside the registration.
 
     The runtime SIGTERMs this hook at its ``hooks.json`` timeout, and nothing a
-    killed hook prints reaches anyone. Two sequential spawns at 10 s each under
-    a 15 s registration could run 20 s -- observed once, 2026-09-13 -- on the
-    one hook that rewrites a user's file.
+    killed hook prints reaches anyone. Two sequential spawns at 10 s each could
+    run 20 s, past that timeout -- observed once -- on the one hook
+    that rewrites a user's file.
     """
 
-    def test_the_worst_case_ruff_time_fits_inside_the_registration(self, run_hook, tmp_path):
-        log = _fake_ruff(
-            tmp_path,
-            no_fix_stdout=_PRE_PASS_ONE_FIXABLE,
-            fix_stdout="Found 1 error (1 fixed, 0 remaining).",
-        )
-        target = tmp_path / "target.py"
-        target.write_text("import os\n")
-
-        run_hook(
-            SCRIPT,
-            {"session_id": SESSION_ID, "tool_input": {"file_path": str(target)}},
-            env=_env_with_fake_ruff(tmp_path),
-        )
-
-        spawns = log.read_text().splitlines()
-        per_call = _load_module()._RUFF_TIMEOUT_S
-        budget = len(spawns) * per_call + _STARTUP_MARGIN_S
-        assert budget <= _registration_timeout(), (
-            f"{len(spawns)} ruff spawn(s) x {per_call} s + {_STARTUP_MARGIN_S} s start-up "
-            f"= {budget} s overruns the {_registration_timeout()} s registration: {spawns}"
-        )
-
-    def test_the_hook_states_the_registration_it_is_budgeted_against(self):
-        assert _load_module()._REGISTRATION_S == _registration_timeout()
-
-    def test_a_ruff_timeout_still_emits_a_line(self, tmp_path, monkeypatch, capsys):
-        """The budget exists so this line can be printed before the runtime kills the hook."""
+    @staticmethod
+    def _run_main(monkeypatch, tmp_path: Path, spawn) -> None:
+        """Run the hook's ``main`` on a Python file, ``spawn`` run for each ruff."""
         from lib.hook_utils import io as hook_io
 
+        _fake_ruff(tmp_path, no_fix_stdout="", fix_stdout="")
+        for name, value in _env_with_fake_ruff(tmp_path).items():
+            monkeypatch.setenv(name, value)
         module = _load_module()
         target = tmp_path / "target.py"
         target.write_text("import os\n")
-
-        def _timeout(cmd, **kwargs):
-            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
-
-        monkeypatch.setattr(module.subprocess, "run", _timeout)
-        monkeypatch.setattr(module, "_ruff_executable", lambda: "/usr/bin/false")
-        monkeypatch.setattr(
-            module,
-            "read_stdin",
-            lambda: {
-                "session_id": SESSION_ID,
-                "tool_input": {"file_path": str(target)},
-            },
-        )
-        monkeypatch.setenv("IVY_RUFF_HOOK_GLOBAL", "1")
+        payload = {"session_id": SESSION_ID, "tool_input": {"file_path": str(target)}}
+        monkeypatch.setattr(module.subprocess, "run", spawn)
+        monkeypatch.setattr(module, "read_stdin", lambda: payload)
         hook_io._reset_emit_state()
 
         module.main()
 
+    def test_the_worst_case_ruff_time_fits_inside_the_registration(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        spawns: list[tuple[str, int]] = []
+
+        def _spawn(cmd, **kwargs):
+            spawns.append((" ".join(cmd), kwargs["timeout"]))
+            fixed = "Found 1 error (1 fixed, 0 remaining)."
+            answer = _PRE_PASS_ONE_FIXABLE if "--no-fix" in cmd else fixed
+            return subprocess.CompletedProcess(cmd, 0, stdout=answer, stderr="")
+
+        self._run_main(monkeypatch, tmp_path, _spawn)
+
+        envelope = json.loads(capsys.readouterr().out)
+        assert "1 issue auto-fixed" in envelope["systemMessage"]
+        ruff_s = sum(timeout for _cmd, timeout in spawns)
+        budget = ruff_s + _STARTUP_MARGIN_S
+        assert budget <= _registration_timeout(), (
+            f"{len(spawns)} ruff spawn(s), {ruff_s} s in all, "
+            f"+ {_STARTUP_MARGIN_S} s start-up = {budget} s overruns the "
+            f"{_registration_timeout()} s registration: {spawns}"
+        )
+
+    def test_a_ruff_timeout_still_emits_a_line(self, tmp_path, monkeypatch, capsys):
+        """The budget exists so this line can be printed before the runtime kills the hook."""
+        timeouts: list[int] = []
+
+        def _timeout(cmd, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+        self._run_main(monkeypatch, tmp_path, _timeout)
+
         envelope = json.loads(capsys.readouterr().out)
         assert "[ivy-ruff]" in envelope["systemMessage"]
-        assert f"timed out after {module._RUFF_TIMEOUT_S}s" in envelope["systemMessage"]
+        assert f"timed out after {timeouts[0]}s" in envelope["systemMessage"]
 
 
 class TestTheFixCountIsRuffsOwn:

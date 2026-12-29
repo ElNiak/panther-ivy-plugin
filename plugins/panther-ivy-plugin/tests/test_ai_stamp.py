@@ -10,7 +10,11 @@ The stamp is computed by a hook, the only writer that can reach the transcript. 
   ``message.usage.iterations``; an advisor of an earlier turn is not counted, and a tool
   result does not end the turn;
 * the read starts from the file's tail and grows until it finds the row and the turn's start;
-* a row not on disk is waited for, briefly, and then the stamp is partial and says so;
+* one subagent's advisors are read over its whole run, and a run longer than the read
+  says so;
+* a row not on disk is waited for, briefly, and then the stamp is partial and says so, with
+  the Claude Code version of the newest earlier row that holds one, and nothing else of it;
+* a caller that knows the act's models itself waits for no row;
 * the plugin's version, commit and dirty flag, and a root that is not a checkout.
 """
 
@@ -34,7 +38,7 @@ if str(SCRIPTS) not in sys.path:
 
 from lib import ai_stamp  # noqa: E402
 
-SID = "1a163885-b717-437a-bbe4-ee84a8e05c1a"
+SID = "0123abcd-4567-489a-bcde-f0123456789a"
 CALL = "toolu_01ABCDEFGHIJ"
 OPUS = "claude-opus-5-5"
 FABLE = "claude-fable-5-1"
@@ -99,8 +103,8 @@ def test_the_main_sessions_file_is_the_payloads_own(tmp_path):
 
 def test_a_subagents_file_sits_beside_it_under_the_session(tmp_path):
     path = tmp_path / f"{SID}.jsonl"
-    assert ai_stamp.transcript_file(_payload(path, agent_id="a7ada36c469d67ec6")) == (
-        tmp_path / SID / "subagents" / "agent-a7ada36c469d67ec6.jsonl"
+    assert ai_stamp.transcript_file(_payload(path, agent_id="a5555555555555555")) == (
+        tmp_path / SID / "subagents" / "agent-a5555555555555555.jsonl"
     )
 
 
@@ -173,6 +177,35 @@ def test_a_row_never_written_ends_the_wait(tmp_path):
     started = time.monotonic()
     assert ai_stamp.find_issuing_turn(path, CALL, wait_s=0.3) is None
     assert time.monotonic() - started < 1.5
+
+
+# --- the advisors inside one subagent ------------------------------------------------
+
+
+def test_every_advisor_of_a_subagents_run_is_read_whatever_the_turn(tmp_path):
+    path = _write(
+        tmp_path / "agent-a1.jsonl",
+        [
+            _prompt("first"),
+            _assistant(advisor=FABLE),
+            _prompt("again"),
+            _assistant(advisor="claude-other"),
+            _assistant(advisor=FABLE),
+        ],
+    )
+    assert ai_stamp.advisors_inside(path) == ((FABLE, "claude-other"), True)
+
+
+def test_a_subagents_run_longer_than_the_read_says_so(tmp_path, monkeypatch):
+    rows = [_assistant(advisor=FABLE), *(_assistant() for _ in range(20))]
+    path = _write(tmp_path / "agent-a1.jsonl", rows)
+    monkeypatch.setattr(ai_stamp, "TAIL_CAP_BYTES", 1024)
+    assert ai_stamp.advisors_inside(path) == ((), False)
+
+
+def test_a_subagents_transcript_that_is_not_there_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        ai_stamp.advisors_inside(tmp_path / "agent-a1.jsonl")
 
 
 # --- the call's input as issued ------------------------------------------------------
@@ -340,6 +373,87 @@ def test_a_stamp_without_its_row_is_partial_and_says_so(tmp_path):
     result = ai_stamp.compute_ai_stamp(_payload(path), root, wait_s=0.1)
     assert result.stamp["models"] == [] and result.stamp["claude_code_version"] is None
     assert any(CALL in gap for gap in result.gaps)
+
+
+def _of_version(row: dict, version: str | None) -> dict:
+    """The row as the Claude Code of ``version`` wrote it; ``None`` leaves the version out."""
+    return {**{key: value for key, value in row.items() if key != "version"},
+            **({"version": version} if version is not None else {})}
+
+
+#: A transcript whose call row has not landed: another turn's rows, by two versions, then a
+#: row that holds none.
+_NOT_LANDED = [
+    _of_version(_prompt("first"), "2.1.100"),
+    _of_version(_assistant(advisor=FABLE), "2.1.200"),
+    _of_version(_prompt("second"), "2.1.300"),
+    {"type": "queue-operation", "operation": "enqueue"},
+]
+
+
+def test_a_stamp_without_its_row_takes_the_version_of_the_newest_earlier_row(tmp_path):
+    path = _write(tmp_path / "t.jsonl", _NOT_LANDED)
+    result = ai_stamp.compute_ai_stamp(_payload(path), _plugin(tmp_path / "installed"), wait_s=0)
+    assert result.stamp["claude_code_version"] == "2.1.300"
+    assert result.stamp["models"] == [], "an earlier row's model did not make this act"
+    (gap,) = result.gaps
+    assert CALL in gap and "2.1.300" in gap, gap
+
+
+def test_the_version_is_sought_further_back_than_the_first_read(tmp_path):
+    """One row can be longer than the whole first read of the transcript's end."""
+    long = {"type": "attachment", "text": "x" * (ai_stamp.TAIL_START_BYTES + 1)}
+    path = _write(tmp_path / "t.jsonl", [*_NOT_LANDED, long])
+    result = ai_stamp.compute_ai_stamp(_payload(path), _plugin(tmp_path / "installed"), wait_s=0)
+    assert result.stamp["claude_code_version"] == "2.1.300"
+
+
+@pytest.mark.parametrize("held", ["", None, 2, ["2.1.300"]])
+def test_a_version_that_is_no_text_is_passed_over(tmp_path, held):
+    rows = [*_NOT_LANDED, {"type": "attachment", "version": held}]
+    path = _write(tmp_path / "t.jsonl", rows)
+    result = ai_stamp.compute_ai_stamp(_payload(path), _plugin(tmp_path / "installed"), wait_s=0)
+    assert result.stamp["claude_code_version"] == "2.1.300"
+
+
+def test_a_subagents_stamp_takes_no_version_from_the_parents_transcript(tmp_path):
+    path = _write(tmp_path / f"{SID}.jsonl", _NOT_LANDED)
+    _write(tmp_path / SID / "subagents" / "agent-a1.jsonl", [_prompt()])
+    result = ai_stamp.compute_ai_stamp(
+        _payload(path, agent_id="a1"), _plugin(tmp_path / "installed"), wait_s=0
+    )
+    assert result.stamp["claude_code_version"] is None
+
+
+def test_models_the_caller_knows_are_stamped_without_waiting_for_the_row(tmp_path):
+    """Only the version is read then, and an earlier row holds it, so nothing is missing."""
+    path = _write(tmp_path / "t.jsonl", _NOT_LANDED)
+    root = _plugin(tmp_path / "installed")
+    started = time.monotonic()
+    result = ai_stamp.compute_ai_stamp(_payload(path), root, wait_s=30, models=[FABLE])
+    assert time.monotonic() - started < 15
+    assert result.stamp["models"] == [FABLE]
+    assert result.stamp["claude_code_version"] == "2.1.300"
+    assert result.gaps == ()
+
+
+def test_models_the_caller_knows_replace_the_issuers(tmp_path):
+    path = _write(
+        tmp_path / "t.jsonl", [_prompt(), _assistant(call=CALL), _of_version(_prompt(), "9")])
+    root = _plugin(tmp_path / "installed")
+    result = ai_stamp.compute_ai_stamp(_payload(path), root, wait_s=0, models=[FABLE])
+    assert result.stamp["models"] == [FABLE]
+    assert result.stamp["claude_code_version"] == "2.1.296"
+    assert result.gaps == ()
+
+
+def test_a_version_no_row_holds_is_a_gap_also_when_the_models_are_known(tmp_path):
+    path = _write(tmp_path / "t.jsonl", [_prompt()])
+    root = _plugin(tmp_path / "installed")
+    result = ai_stamp.compute_ai_stamp(_payload(path), root, models=[FABLE])
+    assert result.stamp["claude_code_version"] is None
+    (gap,) = result.gaps
+    assert CALL in gap and "version" in gap, gap
 
 
 def test_a_payload_without_a_call_id_is_partial_and_says_so(tmp_path):

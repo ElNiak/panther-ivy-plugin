@@ -1,20 +1,22 @@
 """What kind of agent a hook event is about.
 
-Three hook scripts need to know which agent an event concerns:
-``record/agent-dispatch.py`` at PreToolUse on the ``Agent`` tool and at
-SubagentStop, ``journaling/contract-inject.py`` at SubagentStart, and
-``record/return-shape.py`` at SubagentStop and on the ``Agent`` tool's result.
-That is decided here, so they cannot disagree.
+Several hook scripts need to know which agent an event concerns. Four of them
+follow a dispatch from its call to its report: ``record/agent-dispatch.py`` at
+PreToolUse on the ``Agent`` tool and at SubagentStop,
+``journaling/contract-inject.py`` at SubagentStart, ``pretooluse/report-object.py``
+at PreToolUse on a subagent's hand-back, and ``record/return-shape.py`` at
+SubagentStop and on the ``Agent`` tool's result. The others ask it of one tool
+call. That is decided here, so they cannot disagree.
 
 Two questions, two entry points:
 
 * :func:`classify_type` is handed a value known to be a type: the ``Agent``
   tool's ``subagent_type``, or a type the dispatch registry gave back.
-* :func:`resolve_agent` is handed a SubagentStart or SubagentStop payload,
-  whose one value can be a type or, for a dispatch made with
-  ``Agent(name=...)``, the label. It reads the value by shape
-  (:func:`classify`) and, for a value that may be a label, reads the type back
-  from the dispatch registry.
+* :func:`resolve_agent` is handed a SubagentStart or SubagentStop payload, or
+  that of a tool call a subagent makes, such as its hand-back. The payload's
+  one value can be a type or, for a dispatch made with ``Agent(name=...)``, the
+  label. It reads the value by shape (:func:`classify`) and, for a value that
+  may be a label, reads the type back from the dispatch registry.
 
 Kinds. A name on the plugin's roster is a ``specialist``, a ``critic`` or the
 ``auditor``. The meta agent is not a specialist (it edits the plugin, and
@@ -311,13 +313,15 @@ def classify(data: dict) -> AgentIdentity:
 
 
 def resolve_agent(data: dict) -> AgentIdentity:
-    """Say what was dispatched under the value a start or a stop carries.
+    """Say what was dispatched under the value a subagent's event carries.
 
-    A SubagentStart or SubagentStop payload carries one value. For a dispatch
-    made with ``Agent(name=...)`` that value can be the label, and the type is
-    then nowhere in the payload: the dispatch hook filed it in the dispatch
-    registry while it held both. This is the one place that reads the registry
-    back, so every hook that asks what an agent is gets the same answer.
+    A SubagentStart or SubagentStop payload carries one value, and so does the
+    PreToolUse or PostToolUse payload of a tool call a subagent makes, its
+    hand-back among them. For a dispatch made with ``Agent(name=...)`` that
+    value can be the label, and the type is then nowhere in the payload: the
+    dispatch hook filed it in the dispatch registry while it held both. This is
+    the one place that reads the registry back, so every hook that asks what an
+    agent is gets the same answer.
 
     Args:
         data: The parsed hook stdin payload.

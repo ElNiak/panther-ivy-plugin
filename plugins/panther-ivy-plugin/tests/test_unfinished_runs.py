@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
+import runpy
 import sys
 import threading
 import types
@@ -30,6 +32,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+from tests._shared_helpers import git
 
 pytestmark = pytest.mark.unit
 
@@ -40,12 +44,16 @@ if _HOOK_SCRIPTS_DIR not in sys.path:
 from lib.hook_utils import unfinished  # noqa: E402
 from lib.side_state import (  # noqa: E402
     CRASH_NOTICED,
+    HOOK_EVENTS,
     HOOK_OUTCOMES,
     RECONCILE_ANCHOR,
     side_state,
 )
+from render.summary.helpers import find_modified_ivy_files  # noqa: E402
 
 SESSION = "38-unfinished-sess"
+_ROOT = "${CLAUDE_PLUGIN_ROOT}"
+_START = f'bash -p "{_ROOT}/scripts/start-python.sh"'
 NOW = datetime(2026, 9, 22, 8, 30, 0, tzinfo=timezone.utc)
 
 
@@ -131,8 +139,8 @@ def manifest(tmp_path: Path) -> Path:
                                 {
                                     "type": "command",
                                     "command": (
-                                        "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/"
-                                        "posttooluse/lint/python-format.py"
+                                        f'{_START} "{_ROOT}/hooks/scripts/'
+                                        'posttooluse/lint/python-format.py"'
                                     ),
                                     "timeout": 15,
                                 }
@@ -146,8 +154,8 @@ def manifest(tmp_path: Path) -> Path:
                                 {
                                     "type": "command",
                                     "command": (
-                                        "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/"
-                                        "mcp/health.py"
+                                        f'{_START} "{_ROOT}/hooks/scripts/'
+                                        'mcp/health.py"'
                                     ),
                                     "timeout": 5,
                                 }
@@ -160,8 +168,8 @@ def manifest(tmp_path: Path) -> Path:
                                 {
                                     "type": "command",
                                     "command": (
-                                        "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/"
-                                        "observability/observe.py --event SessionEnd"
+                                        f'{_START} "{_ROOT}/hooks/scripts/'
+                                        'observability/observe.py" --event SessionEnd'
                                     ),
                                     "timeout": 2,
                                 }
@@ -1097,3 +1105,53 @@ class TestARunFoundAtStopIsToldAtTheNextEligibleEvent:
             _payload(), manifest=manifest, now=NOW + timedelta(seconds=2)
         )
         assert result.found == [] and result.pending == []
+
+
+@pytest.mark.parametrize("suffix", ["Z", "+00:00"])
+class TestATimeIsReadAlikeWithZAndWithAnOffset:
+    """Hook outcomes are stamped with ``Z``, hook events with ``+00:00``."""
+
+    def test_by_the_reader_of_unfinished_runs(self, manifest: Path, suffix: str):
+        # The budget is 15 s: a time that cannot be read finds neither run.
+        over, within = _start("0fe40001", ago_s=16), _start("1b0d0001", ago_s=14)
+        for row in (over, within):
+            row["ts"] = row["ts"].replace("Z", suffix)
+        _seed(over, within)
+        result = unfinished.reconcile(_payload(), manifest=manifest, now=NOW)
+        assert [item.inv for item in result.found] == ["0fe40001"]
+
+    def test_by_the_outcomes_report(self, suffix: str):
+        read = _outcomes_report()["parse_ts"](f"2026-09-22T08:30:00.123{suffix}")
+        assert read == NOW + timedelta(milliseconds=123)
+
+    def test_by_the_session_summary(self, tmp_path: Path, monkeypatch, suffix: str):
+        # A start that cannot be read would list both files as this session's.
+        monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
+        started = _iso(NOW).replace("Z", suffix)
+        assert side_state(_payload()).append_record(
+            HOOK_EVENTS, {"event_type": "SessionStart", "timestamp": started}
+        )
+        git(tmp_path, "init")
+        bgp = tmp_path / "protocol-testing" / "bgp"
+        (bgp / ".panther-ivy").mkdir(parents=True)
+        for name, offset in (("before.ivy", -1), ("after.ivy", 1)):
+            (bgp / name).write_text("#lang ivy1.7\n")
+            written = NOW.timestamp() + offset
+            os.utime(bgp / name, (written, written))
+        found = [Path(path).name for path in find_modified_ivy_files(_payload())]
+        assert found == ["after.ivy"]
+
+
+def _outcomes_report() -> dict:
+    """The names that ``scripts/render-hook-outcomes.py`` defines."""
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    return runpy.run_path(str(scripts / "render-hook-outcomes.py"))
+
+
+def test_the_outcomes_report_passes_over_a_time_that_is_not_text():
+    """One damaged row does not cost the reader the report on all the others."""
+    damaged, whole = _start("bad00001"), _start("900d0001", ago_s=5)
+    damaged["ts"] = None
+    report = _outcomes_report()["analyse"]([damaged, whole], {})
+    assert {run.inv for run in report.running} == {"bad00001", "900d0001"}
+    assert report.now == NOW - timedelta(seconds=5)

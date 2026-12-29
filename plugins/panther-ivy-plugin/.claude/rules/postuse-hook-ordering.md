@@ -63,11 +63,14 @@ not a sequence.
   then the id came through the ambient chain, so such a `set` ended the flags of
   whichever peer `IVY_SESSION_ID` or the workspace session file named, and
   stamped the new flag with that peer's id.
-- `record/g1-blueprint-done.py` (matcher: `mcp__.*ivy_workflow_state`) — on an
-  `action="set"` with `workflow="build"` and `phase="2"` that the engine accepted (the reply
-  header's `**Success**: true`), appends `gate_dispatched{gate: g1}` to the home the call
+- `record/phase-gates.py` (matcher: `mcp__.*ivy_workflow_state`) — on an
+  `action="set"` that the engine accepted (the reply header's `**Success**: true`) and that
+  ends the builder's blueprint (`build`, `"2"`), triage's diagnosis (`triage`, `"2"`) or its
+  repair (`triage`, `"3"`), appends `gate_dispatched` for g1, g7 or g8 to the home the call
   named, `journal_destination(tool_input.protocol, session_id)`, unless this
-  session already has an unpaired g1 there. It depends on nothing its three siblings on this matcher write:
+  session already has that gate unpaired there: g1 of any age, g7 or g8 of the last two
+  hours. It is registered on PostToolUseFailure too,
+  where a failed triage `"2"` owes g7 and nothing else is recorded. It depends on nothing its three siblings on this matcher write:
   the flag stamp, the engine-row stamp and PROJECT.md are all irrelevant to it, and
   `record/journal-stamp.py`'s rewrite of the same journal and this append both take
   `journal_lock`. Hook-review ticket 33.
@@ -79,6 +82,17 @@ not a sequence.
   write is an atomic replace), writes nothing and depends on no sibling on this
   matcher: the engine's clear has written the flag and journal before any of
   them runs, and the claims it reads are not touched by a clear.
+- `record/typed-twin.py` (matcher: `mcp__.*ivy_workflow_state`) — on an
+  `append_journal` of a `classification` row the engine accepted (the reply
+  header's `**Success**`), ends this session's `CLASSIFICATION_OWED` slot under
+  the side-state store's lock and, on the turn's first row of a specialist
+  route, shows the `[ivy-twin]` line (Workflow Navigation Landing 39). It reads
+  its own `tool_input` and `tool_response`, the slot, and this session's selected
+  workspace (`session_selection`, written by the session's MCP server and
+  `workspace/change-notify.py` on an `ivy_workspace` call, never on this event),
+  and depends on no sibling here: `record/journal-stamp.py` stamps the same row
+  in parallel, and the twin reads none of what it writes. The next PreToolUse
+  of the turn reads the slot, after every PostToolUse hook of this call.
 - `statusline/sync.py` (matcher: `mcp__.*ivy_workflow_state`; also registered on
   SessionStart, and since Statusline Repair ticket 53 on UserPromptSubmit and Stop,
   where it refreshes the `model` and `claim` Session sections and heals `mcp` instead of mirroring the workflow)
@@ -104,12 +118,14 @@ not a sequence.
   hook-review ticket 39 (R6). For `.ivy` writes outside an active
   workflow it surfaces an orientation hint suggesting `review` or
   `ivy_diagnostics(mode="structural")`. On every `.ivy` write, inside a workflow
-  or not, it records `test_file` in the session's current-test file (the shared cache
-  when the payload names no session -- `session_id` omitted or `"unknown"`, hook-review ticket 46), and its
+  or not, it records `test_file` in the session's current-test file, and its
   `systemMessage` is the T1 line naming what it just wrote,
   `[ivy-state] recorded test_file <basename> to <path>`
   (hook-review ticket 31, 2026-09-22; inside a workflow it was an `[ivy-noop]`
-  until then, a write calling itself a no-op).
+  until then, a write calling itself a no-op). When the payload names no session
+  -- `session_id` omitted or one of the absent values such as `"unknown"` -- it
+  records nothing and the line says
+  `test_file <basename> not recorded (the hook input names no session)`.
 - `statusline/claim.py` (matcher: `Write|Edit`; also registered on SessionStart) —
   acts only when `tool_input.file_path` is a ticket of this session's tracker,
   `.scratch/<map>/issues/<digits>-<slug>.md` under the nearest directory above
@@ -131,7 +147,7 @@ not a sequence.
   claim the act ended. It depends on no other hook's output on this event: the
   record and the rows are the engine's, keyed by what the tool response names,
   and the session files are written under their own lock through an atomic
-  replace. `record/g1-blueprint-done.py`'s append to the same journal and this
+  replace. `record/phase-gates.py`'s append to the same journal and this
   rewrite both take `journal_lock`, so either order leaves both.
 - `posttooluse/lint/ivy.py` (matcher: `Write|Edit`) — marks the session active
   for a readable `.ivy` file. In a subagent (the payload carries an `agent_id`)
@@ -147,12 +163,11 @@ not a sequence.
   `posttooluse/gates/gate_handlers.py`) read the runner's
   `WorkflowContext.current(protocol, session_id)` and
   `build-state.yaml`, append a `gate_dispatched` journal event, and emit a
-  verbatim dispatch directive instructing the orchestrator to spawn critic
-  swarms.
+  directive that tells the writer the gate is owed and who fans it out.
 - `posttooluse/gates/run-gate.py --id g5` (matcher:
   `mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_iut_test`) — fires only
   after IUT runs; dispatched through the same parametric runner. The
-  `dispatch_g5` handler emits the G5 trace-analysis dispatch directive and
+  `dispatch_g5` handler emits the G5 trace-analysis directive and
   appends a `gate_dispatched` journal event.
 - `record/workflow-error.py` and `render/tool-result.py` (matcher:
   `mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(verify|compile|diagnostics|coverage|iut_test|quality|assumptions|manifest)`
@@ -174,7 +189,15 @@ not a sequence.
   (`panther-ivy-plugin:*`), flips the session-activity flag (side-state slot
   `SESSION_ACTIVITY`, cited by the T1 clause on its `[ivy-skill]` line) and
   auto-loads `references/*.md` into `additionalContext` (capped at 8000
-  chars). It writes **no statusline section**: its `active_skill` write went
+  chars). For `panther-ivy-plugin:ivy` loaded in the main thread it also
+  records the orchestrator's entry, the side-state slot
+  `ORCHESTRATOR_ENTERED` (Workflow Navigation Landing 34), which the
+  prompt line and the backstop read on later events, never on this one.
+  That load inlines no references since Workflow Navigation Landing 36: it
+  sends the load line in their place, unless the payload's `permission_mode`
+  is `plan` or the side-state slot `PLUGIN_COMMAND_TURN` is set, which it
+  reads; `prompt/orchestrator-entry.py` writes that slot at UserPromptSubmit,
+  an earlier event, so no sibling on this event is read. It writes **no statusline section**: its `active_skill` write went
   to the shared cache, where nothing read it, and hook-review ticket 39 (R6)
   deleted it. For non-plugin skills emits the `[ivy-skill]` status line only.
   **Writes no journal event** — its `progress{kind: "skill_invoked"}` append was
@@ -187,15 +210,16 @@ not a sequence.
 
 | Script | Reads | Writes |
 |---|---|---|
-| `render/workflow-aware-annotation.py` | `WorkflowContext.visible(session_id)` (this session's flag, else the only flag there is, else none), `tool_input.file_path` or `subagent_type`/`prompt`, and for a specialist the `skills:` frontmatter of `agents/<agent>.md` under the plugin root | on a `.ivy` write, the `test_file` section of the session's entry for its group in its current-test file via `statusline_cache.update_current_test_from_hook` (the shared cache via `update_from_hook` only when the payload names no session -- `session_id` omitted or `"unknown"`, hook-review ticket 46); on a specialist `Agent` dispatch, the session-activity flag and no statusline section; orientation hint via `additional_context` |
+| `render/workflow-aware-annotation.py` | `WorkflowContext.visible(session_id)` (this session's flag, else the only flag there is, else none), `tool_input.file_path` or `subagent_type`/`prompt`, and for a specialist the `skills:` frontmatter of `agents/<agent>.md` under the plugin root | on a `.ivy` write, the `test_file` section of the session's entry for its group in its current-test file, through its `Statusline` handle (nothing when the payload names no session -- `session_id` omitted or one of the absent values such as `"unknown"`); on a specialist `Agent` dispatch, the session-activity flag and no statusline section; orientation hint via `additional_context` |
 | `posttooluse/lint/ivy.py` | edited file, the payload's `agent_id` | the session-activity flag; in a subagent, `additional_context` with finding bullets and an `[ivy-lint]` summary in `system_message`; in the main session, an `[ivy-noop]` line; for an unreadable file, the `Could not read file` finding in both |
 | `statusline/claim.py` | `tool_input.file_path`, the payload's `cwd` and `session_id`, `tool_response.structuredPatch` (else `tool_input.new_string` or `content`), the ticket headers under the tracker root, the plugin option `enable_ticket_claim` | the `claim` Session section of this session's file through `lib/ticket_claim.py`, only when it changed, removed when the session holds no ticket; the claim-line notice via `additional_context` |
 | `record/journal-stamp.py` | the payload's `session_id`, `tool_use_id`, `transcript_path` and `agent_id`; `tool_input.protocol` and `state.by`; the reply header's `**Act**`, `**Record id**`, `**Ticket id**`, `**At**`, `**Protocol dir**`/`**Journal protocol dir**` and `**Journal event ids**` lines; the record file; for a determination the transcript's tail, `.claude-plugin/plugin.json` and `git` on the plugin root | the record's `null` session fields carrying `at`, under the record lock; the named journal rows' `session_id`, under `journal_lock`; the `claim` Session section of this session's file and of a former holder's, through `lib/ticket_claim.py`, source `record` |
 | `posttooluse/gates/run-gate.py --id g0b\|g2\|g3\|g5` (logic in `posttooluse/gates/gate_handlers.py`) | per-gate inputs: G2/G3 read `tool_input.file_path` (the row's `artifact`, never its address) + `WorkflowContext.current(None, session_id)` (the flag this session owns) + `build-state.yaml`; G5 reads the run artifacts from the reply header in `tool_response` (`**Output dir**`, `**Verdict**`, `**Test**`, `**IUT**`, `**Protocol**`, `**Experiment summary**`, `**Preserved**`) + `journal_destination(tool_input.protocol, session_id)` + active-workflow state + `build-state.yaml`; G0b reads `tool_input.file_path` or `tool_input.command` + journal entries (most recent `plan_approved` + any `gate_dispatched`/`gate_verdict` for `g0b`) for the F-C1/F-C2/F-C3 timestamp-pairing rule (no plan-mode check; orphan re-fires after 2h) | `gate_dispatched` journal event; per-gate dispatch directive via `additional_context` |
-| `record/workflow-error.py` | `tool_response` (unwrapped; its reply header, and the body's `### Error Summary`), `WorkflowContext.current(tool_input.protocol, session_id)`, `build-state.yaml` | `error` journal entry on pattern match; `gate_dispatched` journal entry after `ivy_verify`; G4 dispatch directive via `additional_context` |
-| `record/g1-blueprint-done.py` | `tool_input.action`/`phase`/`protocol`/`workflow`, `tool_response` (unwrapped; the reply header's `**Success**`), `journal_destination(tool_input.protocol, session_id)`, the home's journal (every row, for `owed_gates(…, window_hours=None, session_id=…)`), `build-state.yaml` (`methodology`) | `gate_dispatched{gate: g1}` journal event, or nothing on any `[ivy-noop]` path |
+| `record/workflow-error.py` | `tool_response` (unwrapped; its reply header, whose `**Detail**` states the summary on a typical failure, and the body's `### Error Summary` only when one is printed: the engine prints it only when no other field states the summary), `WorkflowContext.current(tool_input.protocol, session_id)`, `build-state.yaml` | `error` journal entry on pattern match; `gate_dispatched` journal entry after `ivy_verify`; G4 dispatch directive via `additional_context` |
+| `record/phase-gates.py` | `tool_input.action`/`phase`/`protocol`/`workflow`, `tool_response` (unwrapped; the reply header's `**Success**`), `journal_destination(tool_input.protocol, session_id)`, the home's journal (every row, for `owed_gates(…, session_id=…)`, with `window_hours=None` for g1 and the two-hour window for g7 and g8), `build-state.yaml` (`methodology`) | `gate_dispatched{gate: g1\|g7\|g8}` journal event, or nothing on any `[ivy-noop]` path |
 | `record/clear-held-claims.py` | `tool_input.action`, the payload's `session_id`, every home's `.panther-ivy/tickets/<id>.yaml` (id-shaped names only) | nothing; the held claims and the calls that settle them via `additional_context` |
-| `record/skill-invocation.py` | `tool_input.skill`, `${CLAUDE_PLUGIN_ROOT}/skills/<name>/references/*.md` | the session-activity flag (plugin skills only); references payload via `additional_context`. No statusline section (hook-review ticket 39, R6), no journal write. |
+| `record/typed-twin.py` | `tool_input` (`action`, `event_type`, `state`), `tool_response` (unwrapped; the reply header's `**Success**`), the payload's `session_id`, the side-state slot `CLASSIFICATION_OWED`, this session's selection (`session_selection`) | the slot `CLASSIFICATION_OWED`, deleted; the `[ivy-twin]` line via `system_message` alone |
+| `record/skill-invocation.py` | `tool_input.skill`, the payload's `agent_id` and `permission_mode`, `${CLAUDE_PLUGIN_ROOT}/skills/<name>/references/*.md` and `commands/<name>.md`, the side-state slot `PLUGIN_COMMAND_TURN` (`panther-ivy-plugin:ivy` in the main thread only) | the session-activity flag (plugin skills only); the orchestrator's entry, `ORCHESTRATOR_ENTERED` (`panther-ivy-plugin:ivy` in the main thread only); references payload via `additional_context`, or for `panther-ivy-plugin:ivy` in the main thread the load line in its place (Workflow Navigation Landing 36). No statusline section (hook-review ticket 39, R6), no journal write. |
 
 **Adding new hooks.** Register the new entry under the matcher(s) it needs;
 position in `hooks.json` has no runtime effect. If the new hook needs
@@ -210,5 +234,5 @@ stream directly. `lib/log_event.py` writes it to
 returns, checked in this order:
 `$IVY_OBSERVABILITY_DIR/sessions/<session uuid>/` when that override is
 set; otherwise `<workspace root>/.observability/sessions/<session uuid>/`;
-otherwise `$TMPDIR/ivy-observability/sessions/<session uuid>/` when no
-workspace root resolves.
+otherwise `$TMPDIR/ivy-observability-<user id>/sessions/<session uuid>/` when
+no workspace root resolves.

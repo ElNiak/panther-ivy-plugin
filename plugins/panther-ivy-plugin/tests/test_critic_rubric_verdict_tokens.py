@@ -8,8 +8,7 @@ consumer-side pin is not a pin at all -- it passes no matter what the documents
 a live critic actually reads happen to say. The suite was green while the
 mechanism failed in production.
 
-Measured 2026-09-11 by the ticket-09 live matrix
-(``.scratch/what-actually-fires/issues/09-the-live-gate-probe.md``, finding 4):
+Measured 2026-09-11 in live sessions:
 six deferred gates fanned out three critics each, and ``record/return-shape.py``
 was able to write only **three** of the six ``gate_verdict`` rows. On the other
 three it journalled ``return_shape_violation`` -- "reply carries no

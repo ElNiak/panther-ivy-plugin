@@ -5,7 +5,7 @@ date: 2026-09-16
 
 # Hooks never import the engine
 
-The plugin's hook scripts run as bare `python3` processes under a per-hook budget of about ten
+The plugin's hook scripts run as separate Python processes under a per-hook budget of about ten
 seconds, and the Ivy language server (`ivy_lsp`) is a separate package that is not guaranteed to
 be on that interpreter's path. We decided that no hook script and no hook library imports
 `ivy_lsp`, not even optionally: the plugin re-implements what it needs as stdlib-only code, and

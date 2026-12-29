@@ -14,7 +14,7 @@ The README is the plugin directory's own, the developer reference; the
 repository's root README is the user's landing page and states no counts.
 
 If this test fails after a structural change, regenerate the counts
-(``python3 scripts/inventory_counts.py``) and update the README's two
+(``scripts/start-python.sh scripts/inventory_counts.py``) and update the README's two
 count surfaces (the Components table and the Directory Structure comments).
 """
 

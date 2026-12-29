@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._statusline_files import workspace_digest
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -49,7 +51,7 @@ def _drain_warnings() -> list[str]:
     """Drain the warning buffer of the ``lib.hook_utils`` detect.py just imported.
 
     Bound at call time, not at import: another test in the same xdist worker
-    may purge ``lib.*`` from ``sys.modules`` (``test_workflow_context.py``
+    may drop ``lib.hook_utils`` from ``sys.modules`` (``test_hook_utils.py``
     does), after which a module-level ``from lib.hook_utils import
     drain_warnings`` reads a buffer the re-imported module no longer writes
     to -- the "passes alone, fails under xdist" stale-binding shape.
@@ -131,9 +133,7 @@ def _sweep(root: Path, payload: dict) -> tuple[list[str], list[str]]:
 
 def _digest(root: Path) -> str:
     """The cache directory name a stamped root keys to."""
-    from lib.statusline_cache import _workspace_digest
-
-    return _workspace_digest(str(root))
+    return workspace_digest(root)
 
 
 class TestDeadWorkspaceCaches:

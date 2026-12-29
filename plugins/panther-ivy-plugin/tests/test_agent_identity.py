@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._module_table import drop_modules
+
 pytestmark = pytest.mark.unit
 
 _HOOK_SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent / "hooks" / "scripts")
@@ -25,16 +27,18 @@ _HOOK_SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent / "hooks" / "scri
 def _patch_sys_path():
     """Temporarily add hooks/scripts/ to sys.path for imports.
 
-    Mirrors ``tests/test_hook_utils.py``'s fixture: purges any cached
-    ``lib.hook_utils*`` modules on teardown so a prior test's import does
-    not shadow (or get shadowed by) this file's fresh import.
+    Mirrors ``tests/test_hook_utils.py``'s fixture: each test loads its own copy
+    of ``lib``, so a prior test's import does not shadow (or get shadowed by)
+    this file's fresh import.
     """
     sys.path.insert(0, _HOOK_SCRIPTS_DIR)
+    # The whole library goes and comes back. Dropped alone, `lib.hook_utils` would come back as a
+    # second copy, and a module loaded before would push its warnings into the first one.
+    loaded = drop_modules("lib")
     yield
     sys.path.remove(_HOOK_SCRIPTS_DIR)
-    for key in list(sys.modules):
-        if key == "lib.hook_utils" or key.startswith("lib.hook_utils."):
-            del sys.modules[key]
+    drop_modules("lib")
+    sys.modules.update(loaded)
 
 
 def _agent_identity():

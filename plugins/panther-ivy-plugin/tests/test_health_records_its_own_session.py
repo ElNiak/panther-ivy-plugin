@@ -38,6 +38,9 @@ from pathlib import Path
 
 import pytest
 
+from tests._shared_helpers import hook_line
+from tests._statusline_files import door, group_file, session_file
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -105,23 +108,11 @@ def _call(mod, monkeypatch: pytest.MonkeyPatch, capsys, sid: str) -> dict:
 
 
 def _line(out: dict) -> str:
-    """The hook's own line, without the in-process ledger warning or the size suffix.
-
-    Driven in-process, the injection ledger cannot see the payload (``read_stdin``
-    is patched), so its ``WARN: … | `` leads the line; a line whose envelope also
-    carries model context ends `` -> model <size>``. Neither is the hook's wording.
-    The write-result check's warning is never stripped (Statusline Repair ticket 39,
-    plan-time ruling P2): a case whose line carries it fails here.
-    """
-    message = out["systemMessage"]
-    if message.startswith("WARN:") and " | " in message:
-        block, message = message.split(" | ", 1)
-        assert sc.UNREAD_WRITE_MARK not in block, block
-    return re.sub(r" -> model .*$", "", message)
+    return hook_line(out["systemMessage"])
 
 
 def _mcp(ws: Path, sid: str = SID) -> dict:
-    return json.loads(sc.session_path_for(str(ws), sid).read_text())["mcp"]
+    return json.loads(session_file(ws, sid).read_text())["mcp"]
 
 
 class TestLatency:
@@ -138,7 +129,7 @@ class TestLatency:
         mcp = _mcp(ws)
         assert mcp["status"] == "up"
         assert isinstance(mcp["latency_ms"], int) and mcp["latency_ms"] >= 1
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         assert _line(out) == f"[ivy-health] OK; recorded mcp status to {path}"
 
     def test_a_live_server_with_no_port_file_records_no_latency(
@@ -193,7 +184,7 @@ class TestUnknownWhenNeitherTierDecides:
         out = _call(mod, monkeypatch, capsys, SID)
 
         assert _mcp(ws)["status"] == "unknown"
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         assert _line(out) == (
             "[ivy-health] liveness unknown (no PID file or port file of this "
             f"session's server); recorded mcp status to {path}"
@@ -228,8 +219,8 @@ KEPT = "mcp left down (no evidence of life since it was recorded)"
 
 
 def _seed_down(ws: Path) -> dict:
-    outcome = sc.update_session_section(
-        str(ws), SID, "mcp", {"status": "down", "last_error": "tcp-unreachable"}
+    outcome = door(ws, SID).write(
+        {"mcp": {"status": "down", "last_error": "tcp-unreachable"}}
     )
     assert outcome.written, outcome
     return _mcp(ws)
@@ -300,7 +291,7 @@ class TestARecordedDownIsKept:
             "status": "up",
             "last_checked_at": _mcp(ws)["last_checked_at"],
         }
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         assert _line(out) == f"[ivy-health] OK; recorded mcp status to {path}"
 
     def test_an_answering_sidecar_replaces_a_recorded_down_with_up(
@@ -330,7 +321,7 @@ class TestARecordedDownIsKept:
     def test_any_other_record_is_written_unknown(
         self, ws, run_dir, server_evidence_seeds, monkeypatch, capsys, section
     ):
-        assert sc.update_session_section(str(ws), SID, "mcp", section).written
+        assert door(ws, SID).write({"mcp": section}).written
         mod = _load(monkeypatch, {})
 
         out = _call(mod, monkeypatch, capsys, SID)
@@ -338,7 +329,7 @@ class TestARecordedDownIsKept:
         written = _mcp(ws)
         assert written["status"] == "unknown"
         assert sc.PROVISIONAL not in written
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         assert _line(out) == (
             "[ivy-health] liveness unknown (no PID file or port file of this "
             f"session's server); recorded mcp status to {path}"
@@ -385,8 +376,8 @@ class TestEachSessionRecordsItsOwnServer:
             "last_error": "died",
             "last_checked_at": _mcp(ws, PEER)["last_checked_at"],
         }
-        default = sc.cache_path_for(str(ws), "default")
-        assert not default.exists(), "a server's status reached the workspace-wide file"
+        default = group_file(ws)
+        assert not default.exists(), "a server's status reached the shared file"
 
 
 # The model's hint on a failed check. The wire probe case `mcp-pretooluse-after-mcp-death`
@@ -437,7 +428,7 @@ class TestAFailedCheckIsNamedOnItsLine:
 
         out = _call(mod, monkeypatch, capsys, SID)
 
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         assert _line(out) == (
             f"{self.DEAD} (died; strike 1 of 3); "
             f"recorded mcp status to {path}"
@@ -466,7 +457,7 @@ class TestAFailedCheckIsNamedOnItsLine:
             mod, monkeypatch, capsys, server_evidence_seeds, 3
         )
 
-        recorded = f"recorded mcp status to {sc.session_path_for(str(ws), SID)}"
+        recorded = f"recorded mcp status to {session_file(ws, SID)}"
         assert _line(first) == f"{self.DEAD} (died; strike 1 of 3); {recorded}"
         assert _line(second) == f"{self.DEAD} (died; strike 2 of 3); {recorded}"
         assert _line(third) == (
@@ -489,7 +480,7 @@ class TestAFailedCheckIsNamedOnItsLine:
 
         outs = [_call(mod, monkeypatch, capsys, SID) for _ in range(3)]
 
-        recorded = f"recorded mcp status to {sc.session_path_for(str(ws), SID)}"
+        recorded = f"recorded mcp status to {session_file(ws, SID)}"
         for out in outs:
             assert _line(out) == (
                 f"{self.REFUSED} (tcp-unreachable; no strike for a refused port, "
@@ -529,7 +520,7 @@ class TestAFailedCheckIsNamedOnItsLine:
 
         out = _call(mod, monkeypatch, capsys, SID)
 
-        recorded = f"recorded mcp status to {sc.session_path_for(str(ws), SID)}"
+        recorded = f"recorded mcp status to {session_file(ws, SID)}"
         assert _line(out) == (
             f"{self.REFUSED} (tcp-unreachable; no strike for a refused port, "
             f"3 consecutive failures recorded, call denied); {recorded}"
@@ -565,7 +556,7 @@ class TestAFailedCheckIsNamedOnItsLine:
 
         out = _call(mod, monkeypatch, capsys, SID)
 
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         assert _line(out) == (
             f"{self.REFUSED} (tcp-unreachable; no strike for a refused port, 0 of 3 recorded); "
             "1 recent errors (0 crashes / 0 timeouts / 0 connection / 1 other) "
@@ -602,7 +593,7 @@ class TestAFailedCheckIsNamedOnItsLine:
 
         out = _call(mod, monkeypatch, capsys, SID)
 
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         assert _line(out) == (
             "[ivy-health] liveness check FAILED (probe-token; strike 1 of 3); "
             f"recorded mcp status to {path}"
@@ -783,7 +774,7 @@ class TestRecentErrorsAreLogRecords:
 
         out = _call(mod, monkeypatch, capsys, SID)
 
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         assert _line(out) == f"[ivy-health] {errors or 'OK'}; recorded mcp status to {path}"
 
     def test_a_record_written_twice_counts_twice(
@@ -799,7 +790,7 @@ class TestRecentErrorsAreLogRecords:
 
         out = _call(mod, monkeypatch, capsys, SID)
 
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         assert _line(out) == (
             "[ivy-health] 2 recent errors (0 crashes / 2 timeouts / 0 connection / 0 other); "
             f"recorded mcp status to {path}"
@@ -820,7 +811,7 @@ class TestRecentErrorsAreLogRecords:
 
         out = _call(mod, monkeypatch, capsys, SID)
 
-        path = sc.session_path_for(str(ws), SID)
+        path = session_file(ws, SID)
         assert _line(out) == f"[ivy-health] {errors or 'OK'}; recorded mcp status to {path}"
 
 

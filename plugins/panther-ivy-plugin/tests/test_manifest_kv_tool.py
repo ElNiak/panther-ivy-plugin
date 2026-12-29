@@ -7,9 +7,9 @@ tools there, so:
 * ``record/workflow-error.py``, inside an active workflow, journals a validate
   FAIL in the tool's own words (``FINDING_PHRASES``) with ``"finding": true``:
   a manifest that is not valid is the tool working. An ERROR, and a reply with a
-  false ``success`` and no reason (a refused ``refresh``), are still tool
-  failures and keep "MCP tool returned failure". A PASS or VACUOUS journals
-  nothing.
+  false ``success`` and no reason (a ``refresh`` with no RFC service), are still
+  tool failures and keep "MCP tool returned failure"; a refused argument keeps
+  the words and carries the marker. A PASS or VACUOUS journals nothing.
 * ``render/tool-result.py`` prints a one-line user digest built from the
   reply's own keys: ``Manifests`` (the reply's ``total_manifests``) for validate
   and info; ``Not valid`` and ``Not checked`` for validate; ``Measured``, ``Not
@@ -34,10 +34,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
-import os
 import re
-import subprocess
-import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -48,6 +45,7 @@ import pytest
 import yaml
 
 from tests import _parity
+from tests._hook_run import run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -62,12 +60,13 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ivy_manifest"
 TOOL = "ivy_manifest"
 _TOOL_PREFIX = "mcp__plugin_panther-ivy-plugin_ivy-tools__"
 _SESSION_ID = "manifest-kv-test-1"
-_STAMP_SESSION_ID = "1a163885-b717-437a-bbe4-ee84a8e05c1a"
+_STAMP_SESSION_ID = "0123abcd-4567-489a-bcde-f0123456789a"
 
 # The engine's builders need a root only for a call that matched no manifest.
 _NO_ROOT = "/nonexistent-workspace-root"
 
 REFRESH_REFUSAL = "rfc_source is required for mode='refresh'"
+NO_RFC_SERVICE = "RFC service not initialized."
 FIVE_MANIFESTS = (
     "protocol-testing/bgp/rfc4271_requirements.yaml",
     "protocol-testing/quic/rfc9000_requirements.yaml",
@@ -176,13 +175,13 @@ def _validate_error() -> dict:
     return _validate_reply([_reading("a.yaml", "_UNEVALUATED", "RFC offline")])
 
 
-def _refresh_refused_bare() -> dict:
-    """The refused refresh as the handler returns it: no outcome."""
-    return _traceability().error_response(REFRESH_REFUSAL)
+def _refresh_without_a_service() -> dict:
+    """A refresh with no RFC service, as the handler returns it: no outcome."""
+    return _traceability().error_response(NO_RFC_SERVICE)
 
 
-def _refresh_refused_typed() -> dict:
-    """The same refusal as the server delivers it, its floor outcome attached (live)."""
+def _refresh_refused() -> dict:
+    """A refresh with no ``rfc_source``, refused as the engine types it."""
     reply = _live("refresh_refused")
     assert reply["message"] == REFRESH_REFUSAL
     return reply
@@ -194,7 +193,7 @@ def _staleness_refused() -> dict:
     h = _parity.import_engine("ivy_lsp.mcp.tools._helpers")
     o = _parity.import_engine("ivy_lsp.mcp.outcome")
     return h._typed(
-        t.error_response("RFC service not initialized."),
+        t.error_response(NO_RFC_SERVICE),
         t._MANIFEST_TOOL,
         o.ERROR,
         "environment_missing",
@@ -229,25 +228,17 @@ def _error_payloads(result: dict, *, active: bool = True, mode: str = "validate"
                     }
                 )
             )
-        env = os.environ.copy()
-        env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-        env["IVY_WORKSPACE_ROOT"] = tmpdir
-        run = subprocess.run(
-            [sys.executable, str(RECORD_WORKFLOW_ERROR)],
-            input=json.dumps(
-                {
-                    "session_id": _SESSION_ID,
-                    "tool_name": _TOOL_PREFIX + TOOL,
-                    "tool_input": {"protocol": "bgp", "mode": mode},
-                    "tool_response": _wire(result),
-                }
-            ),
-            capture_output=True,
-            text=True,
+        run_hook_script(
+            RECORD_WORKFLOW_ERROR,
+            {
+                "session_id": _SESSION_ID,
+                "tool_name": _TOOL_PREFIX + TOOL,
+                "tool_input": {"protocol": "bgp", "mode": mode},
+                "tool_response": _wire(result),
+            },
+            env={"CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT), "IVY_WORKSPACE_ROOT": tmpdir},
             timeout=10,
-            env=env,
         )
-        assert run.returncode == 0, run.stderr
         journal = state_dir / "workflow-journal.yaml"
         entries = yaml.safe_load(journal.read_text()) if journal.exists() else []
         return [e["payload"] for e in entries or [] if e["type"] == "error"]
@@ -265,25 +256,17 @@ def _digest(
     ``replied_by`` names the tool whose formatter rendered the reply, when it
     is not the tool the hook is told ran.
     """
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    run = subprocess.run(
-        [sys.executable, str(RENDER_TOOL_RESULT)],
-        input=json.dumps(
-            {
-                "session_id": _SESSION_ID,
-                "tool_name": _TOOL_PREFIX + tool,
-                "tool_input": tool_input or {"protocol": "bgp"},
-                "tool_response": _wire(result, replied_by or tool),
-            }
-        ),
-        capture_output=True,
-        text=True,
+    out = run_hook_script(
+        RENDER_TOOL_RESULT,
+        {
+            "session_id": _SESSION_ID,
+            "tool_name": _TOOL_PREFIX + tool,
+            "tool_input": tool_input or {"protocol": "bgp"},
+            "tool_response": _wire(result, replied_by or tool),
+        },
+        env={"CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT)},
         timeout=10,
-        env=env,
     )
-    assert run.returncode == 0, run.stderr
-    out = json.loads(run.stdout) if run.stdout.strip() else {}
     return out.get("systemMessage")
 
 
@@ -332,7 +315,7 @@ def test_the_parsed_tools_matcher_runs_on_the_manifest_tool():
     (matcher,) = [
         entry["matcher"]
         for entry in entries
-        if any(h["command"].endswith("/render/tool-result.py") for h in entry["hooks"])
+        if any(h["command"].endswith('/render/tool-result.py"') for h in entry["hooks"])
     ]
     assert re.fullmatch(matcher, _TOOL_PREFIX + TOOL)
 
@@ -358,17 +341,23 @@ def test_a_validate_error_is_still_a_tool_failure():
     ]
 
 
-@pytest.mark.parametrize(
-    "build",
-    [_refresh_refused_bare, _refresh_refused_typed],
-    ids=["no-outcome", "floor-outcome"],
-)
-def test_a_refused_refresh_is_still_a_tool_failure(build: Callable[[], dict]):
-    assert _error_payloads(build(), mode="refresh") == [
+def test_a_refresh_without_a_service_is_still_a_tool_failure():
+    assert _error_payloads(_refresh_without_a_service(), mode="refresh") == [
+        {
+            "pattern": f"MCP tool returned failure: {NO_RFC_SERVICE}",
+            "tool": TOOL,
+            "recoverable": True,
+        }
+    ]
+
+
+def test_a_refresh_with_no_source_is_the_callers_slip_and_no_lesson():
+    assert _error_payloads(_refresh_refused(), mode="refresh") == [
         {
             "pattern": f"MCP tool returned failure: {REFRESH_REFUSAL}",
             "tool": TOOL,
             "recoverable": True,
+            "finding": True,
         }
     ]
 
@@ -501,11 +490,11 @@ def test_the_digest_counts_the_manifests_a_live_info_listed():
 @pytest.mark.parametrize(
     ("build", "mode"),
     [
-        (_refresh_refused_bare, "refresh"),
-        (_refresh_refused_typed, "refresh"),
+        (_refresh_without_a_service, "refresh"),
+        (_refresh_refused, "refresh"),
         (_staleness_refused, "staleness"),
     ],
-    ids=["refresh-no-outcome", "refresh-floor-outcome", "staleness-refused"],
+    ids=["refresh-no-outcome", "refresh-refused", "staleness-refused"],
 )
 def test_a_reply_with_nothing_to_count_digests_to_the_no_pairs_line(
     build: Callable[[], dict], mode: str
@@ -612,26 +601,17 @@ def test_the_stamp_writes_nothing_for_a_manifest_reply(tmp_path):
     # protocol tree, where every journal and record lives, must stay as it was.
     protocol_tree = tmp_path / "protocol-testing"
     before = {p: p.read_bytes() for p in protocol_tree.rglob("*") if p.is_file()}
-    env = dict(os.environ)
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    env["IVY_WORKSPACE_ROOT"] = str(tmp_path)
-    proc = subprocess.run(
-        [sys.executable, str(RECORD_JOURNAL_STAMP)],
-        input=json.dumps(
-            {
-                "session_id": _STAMP_SESSION_ID,
-                "tool_name": _TOOL_PREFIX + TOOL,
-                "tool_input": {"mode": "validate", "protocol": "bgp"},
-                "tool_response": _wire(_live("validate_pass")),
-            }
-        ),
-        capture_output=True,
-        text=True,
-        env=env,
+    out = run_hook_script(
+        RECORD_JOURNAL_STAMP,
+        {
+            "session_id": _STAMP_SESSION_ID,
+            "tool_name": _TOOL_PREFIX + TOOL,
+            "tool_input": {"mode": "validate", "protocol": "bgp"},
+            "tool_response": _wire(_live("validate_pass")),
+        },
+        env={"CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT), "IVY_WORKSPACE_ROOT": str(tmp_path)},
         cwd=tmp_path,
         timeout=30,
     )
-    assert proc.returncode == 0, proc.stderr
-    out = json.loads(proc.stdout)
     assert out["systemMessage"].startswith("[ivy-noop]")
     assert {p: p.read_bytes() for p in protocol_tree.rglob("*") if p.is_file()} == before

@@ -20,12 +20,17 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import re
 import shutil
 import sys
 import textwrap
+from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
 
 import pytest
+
+from tests._module_table import drop_modules
 
 pytestmark = pytest.mark.unit
 
@@ -39,6 +44,7 @@ POSTTOOLUSE_SCRIPT = HOOK_SCRIPTS / "posttooluse" / "lint" / "tree-check.py"
 SESSION_ID = "tree-check-test"
 
 _TOKEN = "${CLAUDE_PLUGIN_ROOT}/"
+_START = f'bash -p "{_TOKEN}scripts/start-python.sh"'
 
 _STUB_LIB = textwrap.dedent(
     '''
@@ -151,13 +157,20 @@ _SCRIPT_UNUSED_IMPORT = _SCRIPT_HEAD + textwrap.dedent(
 
 @pytest.fixture(autouse=True)
 def _patch_sys_path():
-    """Import the real ``lib`` from hooks/scripts, and forget it between tests."""
+    """Import the real ``lib`` from hooks/scripts, and forget it between tests.
+
+    The ``lib`` loaded before the test is put back, because other test files hold
+    names they took from it when they were collected. ``posttooluse`` and ``render``
+    go with it both times: the check of the live tree imports them, and they hold
+    names of the ``lib`` they were loaded with.
+    """
+    packages = ("lib", "posttooluse", "render")
     sys.path.insert(0, str(HOOK_SCRIPTS))
+    loaded = drop_modules(*packages)
     yield
     sys.path.remove(str(HOOK_SCRIPTS))
-    for key in list(sys.modules):
-        if key == "lib" or key.startswith("lib."):
-            del sys.modules[key]
+    drop_modules(*packages)
+    sys.modules.update(loaded)
 
 
 def _fake_plugin(root: Path, scripts: dict[str, str], *, lib_body: str = _STUB_LIB,
@@ -627,41 +640,48 @@ class TestScriptPathsAreParsedAsArgv:
         return extract_script_paths(manifest)
 
     def test_a_quoted_path_with_a_space_survives(self):
-        assert self._paths(f'python3 "{_TOKEN}hooks/scripts/a b.py" --x') == [
+        assert self._paths(f'{_START} "{_TOKEN}hooks/scripts/a b.py" --x') == [
             "hooks/scripts/a b.py"
         ]
 
     def test_an_ordinary_command_is_unchanged(self):
-        assert self._paths(f"python3 {_TOKEN}hooks/scripts/a.py --id g2") == [
+        assert self._paths(f'{_START} "{_TOKEN}hooks/scripts/a.py" --id g2') == [
             "hooks/scripts/a.py"
         ]
 
+    def test_an_option_of_the_start_script_is_passed_over(self):
+        command = f'{_START} --answer-session-start "{_TOKEN}hooks/scripts/a.py"'
+        assert self._paths(command) == ["hooks/scripts/a.py"]
+
+    def test_a_command_that_starts_its_script_itself_is_read_too(self):
+        assert self._paths(f"bash {_TOKEN}hooks/scripts/a.sh") == ["hooks/scripts/a.sh"]
+
     def test_an_unparsable_command_falls_back_to_whitespace(self):
         """``shlex`` raises on an unbalanced quote; the old behaviour is the net."""
-        assert self._paths(f'python3 {_TOKEN}hooks/scripts/a.py "unclosed') == [
+        start = f"{_TOKEN}scripts/start-python.sh"
+        assert self._paths(f'{start} {_TOKEN}hooks/scripts/a.py "unclosed') == [
             "hooks/scripts/a.py"
         ]
 
     def test_a_command_not_referencing_the_plugin_root_is_skipped(self):
         assert self._paths("bash /elsewhere/b.sh") == []
 
-    def test_the_live_manifest_extracts_identically_to_the_old_split(self):
-        """No path in the shipped manifest changes meaning under argv parsing."""
+    def test_the_live_manifest_extracts_the_script_of_every_command(self):
+        """Each shipped command names one ``.py`` file, and that is its script."""
         from lib.hook_utils.tree_check import extract_script_paths
 
         manifest = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text())
-        legacy = [
-            command.split(_TOKEN, 1)[1].split()[0]
+        named = [
+            script
             for entries in manifest["hooks"].values()
             for entry in entries
-            for hook in entry.get("hooks", [])
-            for command in [hook.get("command", "")]
-            if _TOKEN in command
+            for hook in entry["hooks"]
+            for script in re.findall(r"hooks/scripts/[\w/-]+\.py", hook["command"])
         ]
-        assert extract_script_paths(manifest) == legacy
+        assert extract_script_paths(manifest) == named
         # 53 at the tree check's landing (hook-review 10); +2 on 2026-09-21 for
         # record/journal-stamp.py, registered on both engine-writer matchers
-        # (journal map ticket 14); +1 on 2026-09-22 for record/g1-blueprint-done.py
+        # (journal map ticket 14); +1 on 2026-09-22 for record/phase-gates.py
         # on the ivy_workflow_state matcher (hook-review ticket 33); +2 on
         # 2026-09-23 for record/return-shape.py on PostToolUse:Agent and
         # PostToolUseFailure:Agent (hook-review ticket 42, the critic tally);
@@ -681,8 +701,23 @@ class TestScriptPathsAreParsedAsArgv:
         # (the status bar's running specialists). +1 for record/skill-invocation.py
         # on UserPromptExpansion (a name of the plugin's the user typed). +1 for
         # record/askuserquestion.py on PreToolUse:AskUserQuestion (each question
-        # call's input kept as issued).
-        assert len(legacy) == 73
+        # call's input kept as issued). +4 for the entry promise (Workflow
+        # Navigation Landing 34): prompt/orchestrator-entry.py on UserPromptSubmit,
+        # pretooluse/orchestrator-entry.py on the ivy-tools and Write|Edit matchers,
+        # and cleanup/orchestrator-entry.py on SessionStart. +1 for record/typed-twin.py
+        # on the ivy_workflow_state matcher (Workflow Navigation Landing 39, the
+        # typed twin a prose turn's classification row carries). +1 for
+        # pretooluse/builder-clear-phase.py on PreToolUse for the ivy_workflow_state
+        # matcher (Workflow Navigation Landing 42, a builder's completed clear held
+        # until it records phase 3). +1 for pretooluse/builder-claim-g1.py on the same
+        # matcher (Workflow Navigation Landing 46, a builder's work-ticket claim held
+        # until the effort's G1 has voted). +1 for record/return-shape.py on
+        # PostToolUse:SendMessage (the late reply of a resumed gate critic). +1 for
+        # pretooluse/report-object.py on PreToolUse:SubagentHandback (a specialist's
+        # report with no JSON object, refused once). +1 for record/phase-gates.py on
+        # PostToolUseFailure for the ivy_workflow_state matcher (a diagnosis whose
+        # write failed still owes its review).
+        assert len(named) == 83
 
 
 # ------------------------------------------------- one budget, and a skip the model is told
@@ -893,3 +928,53 @@ def test_posttooluse_records_the_check_on_its_end_row(
         env={"CLAUDE_PLUGIN_ROOT": str(root)},
     )
     assert _posttooluse_end_row(tmp_path).get("detail") == detail
+
+
+# ------------------------------------------------ the library these tests found is put back
+
+#: Written out again, so that a package lost from ``_patch_sys_path`` fails a test.
+_LIBRARY = ("lib", "posttooluse", "render")
+
+
+def _library_modules() -> dict[str, ModuleType]:
+    """The loaded modules of the packages in ``_LIBRARY``, by name."""
+    return {
+        name: module
+        for name, module in list(sys.modules.items())
+        if name.split(".")[0] in _LIBRARY
+    }
+
+
+@pytest.fixture(scope="module")
+def library_left_loaded() -> Iterator[dict[str, ModuleType]]:
+    """The packages as another test file leaves them loaded.
+
+    Module-scoped, so it is set up before ``_patch_sys_path`` drops the modules and
+    torn down after that fixture put them back, which is where it checks them. It
+    loads copies of its own and then puts back what it found, so it leaves nothing
+    behind either. The modules it loads add to ``sys.path``, so that goes back too.
+    """
+    path = list(sys.path)
+    found = drop_modules(*_LIBRARY)
+    sys.path.insert(0, str(HOOK_SCRIPTS))
+    importlib.import_module("render.summary.build")
+    loaded = _library_modules()
+    assert set(_LIBRARY) <= set(loaded)
+    yield loaded
+    after = _library_modules()
+    drop_modules(*_LIBRARY)
+    sys.modules.update(found)
+    sys.path[:] = path
+    assert after == loaded
+
+
+def test_the_library_is_dropped_for_a_test_and_put_back(library_left_loaded):
+    """A test meets none of the packages, and what it imports does not outlive it."""
+    assert _library_modules() == {}
+
+    importlib.import_module("render.summary.build")
+    importlib.import_module("lib.gate_tally")
+
+    fresh = _library_modules()
+    for name in _LIBRARY:
+        assert fresh[name] is not library_left_loaded[name]

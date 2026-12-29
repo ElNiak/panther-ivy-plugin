@@ -22,12 +22,10 @@ ivy_compile(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_se
 **Duration**: 18.40s
 **Target**: test
 
-## Compilation: SUCCESS
-**Duration**: 18.40s
-**Target**: `test`
+## Compilation: PASS
 ```
 
-The structural-check + Ivy → C++ compile completed in 18 s. Phase 3 advances.
+The structural-check + Ivy → C++ compile completed in 18 s (the header's `**Duration**`; the body states no header value again). Phase 3 advances.
 
 ## Phase 4 — Verify (FAIL with counterexample)
 
@@ -46,11 +44,11 @@ ivy_verify(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_ser
 **Failed checks**: 1 of 5: `this`
 
 ## Verification: FAIL
-**Duration**: 41.70s
 
-### Failed Checks (1/5)
-**this** / frame.crypto.handle:
-- `quic_server_test_handshake.ivy:142` (assertion)
+### Failed Checks
+| Isolate | Context | Location | Type |
+| --- | --- | --- | --- |
+| this | frame.crypto.handle | `quic_server_test_handshake.ivy:142` | assertion |
 
 ### Counterexample
     Violated assertion (Line 142):
@@ -66,7 +64,7 @@ ivy_verify(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_ser
 
 (The reply's counterexample is a fenced code block; it is indented here only because this example is itself inside one.)
 
-The refiner dispatches G4 inline (three context-isolated `g-fidelity-critic` agents in parallel, per `skills/ivy/references/parallel-dispatch.md`). They cite verifier-pattern catalog `#410` (missing guard) — the trace shows `frame.crypto.handle` firing while `conn_seen(scid)` is still `false`, meaning a precondition is missing on the `before` block. Verdict: `UNSOUND(#410, missing-guard, quic_server_test_handshake.ivy:142)`.
+The verify made G4 owed. The refiner fans nothing out: it goes on to the diagnosis, and the loop votes on G4 when it returns.
 
 ## Phase 6 — Diagnose (inline counterexample interpretation)
 
@@ -95,7 +93,7 @@ This is an inline interpretation by the verifier agent — no separate diagnosti
 
 ## Phase 7 — Fix (apply diff)
 
-Attempt counter is at 0 (first fix on this file this session), well below the cap of 3. The refiner appends `progress{kind: "fix_attempt", key: "quic_server_test_handshake.ivy", attempt: 1}` and applies the unified diff via the `Edit` tool. The edit is to a test spec (`*_test_*.ivy`) while refine is active, so the PostToolUse `posttooluse/gates/run-gate.py --id g3` hook fires the G3 test-spec gate on it.
+Attempt counter is at 0 (first fix on this file this session), well below the cap of 3. The refiner appends `progress{kind: "fix_attempt", key: "quic_server_test_handshake.ivy", attempt: 1}` and ends its run with the unified diff in its reply and the hint `build: apply the fix at quic_server_test_handshake.ivy:142`. The loop dispatches the builder, which applies the diff. The edit is to a test spec (`*_test_*.ivy`), so the PostToolUse `posttooluse/gates/run-gate.py --id g3` hook makes the G3 test-spec gate owed. Once G3 votes SOUND, the loop dispatches the refiner again.
 
 ## Phase 4 — Re-verify (SOUND)
 
@@ -113,23 +111,22 @@ ivy_verify(relative_path="protocol-testing/quic/quic_tests/server_tests/quic_ser
 **Duration**: 39.90s
 
 ## Verification: PASS
-**Duration**: 39.90s
 ```
 
-G4 critics re-dispatch on the new tool result. Verdict: `SOUND` (3-of-3 vote).
+This verify makes G4 owed on the new result, and only that newest dispatch counts for the file. The refiner ends on `[ivy-refine] Phase 4 PASS (G4 owed).` with `gate_status` `OWED`. The loop fans out three context-isolated G4 critics, which vote `SOUND` (3-of-3), and then relays the pass.
 
 ## Completion gate
 
-Invoke `Skill(skill="panther-ivy-plugin:ivy")` and read `references/completion-gate.md` for the 5-step IDENTIFY → RUN → READ → VERIFY → THEN-claim sequence. With the fresh OK + SOUND verdict + the journal showing the fix and re-verify in the same turn, the gate passes. The user-facing "verification passed" claim is now licensed.
+Invoke `Skill(skill="panther-ivy-plugin:ivy")` and read `references/completion-gate.md` for the 5-step IDENTIFY → RUN → READ → VERIFY → THEN-claim sequence. With the fresh PASS and the journal showing the fix and re-verify in the same run, the gate passes. The user-facing "verification passed" claim is licensed once the loop's G4 vote is SOUND.
 
 ## What this example exercised
 
 | Concept | Where it appeared |
 |---|---|
 | Iron law `NO_FIX_WITHOUT_VERIFY` | Re-verify at Phase 4 before the SOUND claim. |
-| Inline G4 dispatch (verifier-owned, not hook-deferred) | Three `g-fidelity-critic` agents at Phase 4 in the same turn. |
+| G4 is owed by the verify and voted by the loop | Three critics when the refiner returns, before its pass is relayed. |
 | Inline counterexample interpretation | Phase 6 catalog walk with no separate diagnostic-agent dispatch. |
-| Counterexample interpretation pattern `#410` | Cited by both G4 verdict and Phase 6 diagnosis. |
+| Counterexample interpretation pattern `#410` | Cited by the Phase 6 diagnosis. |
 | Phase 7 attempt-counter accountability | `progress{kind: "fix_attempt", attempt: 1}` journal event. |
 | `skills/ivy/references/completion-gate.md` | Final IDENTIFY → THEN-claim. |
 | G2/G3 follow the edit | The Phase 7 fix is a test-spec edit under refine, so G3 fires on it. |

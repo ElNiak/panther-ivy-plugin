@@ -14,7 +14,7 @@ Use this skill when propagating an Ivy type change to serializer/deserializer st
 
 ## Authority Rule
 
-The `ivy_propagation(mode="impact", ...)` tool output is the **single source of truth** for which files to edit. This skill does not independently classify files.
+The `ivy_propagation(mode="impact", ...)` tool output is the **single source of truth** for which files to edit. When its `warnings`, which open the reply, count files outside the active workspace, clear the workspace (`ivy_workspace(action="clear")`) and ask again before editing: those files are not in the answer. Set the workspace again after that answer. Do the same when the call is refused with `no_files_matched` and the text says `filtered to the active workspace` or `in the active workspace`. This skill does not independently classify files.
 
 - Only edit files listed in `auto_propagate`. Never edit `manual_review` or `unaffected` files.
 - For each `manual_review` file, present its `reason` string to the user before proceeding.
@@ -81,7 +81,7 @@ These asymmetries apply across all protocols. Always check for them:
 
 ## Integration
 
-- **LOADED BY:** build workflow (Phase 3 Write when a type change affects serializers across layers), verify workflow (Phase 6 Diagnose when a failure traces to an asymmetry between ser and deser).
+- **LOADED BY:** build workflow (Phase 3 Write when a type change affects serializers across layers), refine workflow (Phase 6 Diagnose when a failure traces to an asymmetry between ser and deser).
 - **CALLS:** `ivy_propagation` (impact mode) as the authoritative impact source — for the invocation shape, load the ivy-toolkit skill via `Skill(skill="panther-ivy-plugin:ivy-toolkit")` and consult its tool-invocation-examples reference.
 
 **Related skills:**

@@ -106,9 +106,8 @@ complementary to and does not replace:
 ## Phase 3 — Implement layer
 
 <HARD-GATE>
-Do NOT proceed if G1 verdict is not SOUND. NO_LAYER_WITHOUT_SCAFFOLD binds:
-ivy_diagnostics(mode=structural) MUST be SOUND on the predecessor layer
-before Write/Edit on layer N.
+NO_LAYER_WITHOUT_SCAFFOLD binds: ivy_diagnostics(mode=structural) MUST
+be SOUND on the predecessor layer before Write/Edit on layer N.
 </HARD-GATE>
 
 <iron-law name="NO_LAYER_WITHOUT_SCAFFOLD"
@@ -129,7 +128,7 @@ Ivy-specific failure modes the workflow has historically encountered:
 
 | Thought | Reality |
 |---|---|
-| "ivy_verify SOUND, we're done" | G4 critic verdict required before claim. SOUND alone is necessary but not sufficient. |
+| "ivy_verify PASS, we're done" | PASS alone is necessary but not sufficient. The loop's G4 vote comes before the pass is relayed. |
 | "The IUT trace matches, skip pcap" | Ivy log events do not guarantee wire transmission. Cross-validate pcap. |
 ```
 

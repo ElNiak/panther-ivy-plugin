@@ -16,6 +16,7 @@ RENDER_SCRIPT = PLUGIN_ROOT / "scripts" / "render-project-md.py"
 sys.path.insert(0, str(PLUGIN_ROOT / "hooks" / "scripts"))
 from lib.workflow_state.schema import build_entry, dump_entries  # noqa: E402
 from tests._active_workflow import seed_active_workflow  # noqa: E402
+from tests._hook_run import plugin_python  # noqa: E402
 
 
 def _seed_journal(protocol_dir: Path, events: list) -> None:
@@ -42,7 +43,7 @@ def _read_state(project_md: Path) -> dict:
 
 def _run_render(protocol_dir: Path) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(RENDER_SCRIPT), "--protocol-dir", str(protocol_dir)],
+        [plugin_python(), str(RENDER_SCRIPT), "--protocol-dir", str(protocol_dir)],
         capture_output=True,
         text=True,
         check=False,
@@ -167,7 +168,11 @@ def test_verify_result_fail_opens_counterexample(tmp_path):
                 "type": "verify_result",
                 "workflow": "refine",
                 "phase": "4",
-                "payload": {"status": "FAIL", "isolate": "bgp_connection_test"},
+                "payload": {
+                    "status": "FAIL",
+                    "isolate": "bgp_connection_test",
+                    "reason": "check_failed",
+                },
             }
         ],
     )
@@ -195,7 +200,11 @@ def test_verify_result_pass_after_fail_closes_counterexample(tmp_path):
                 "type": "verify_result",
                 "workflow": "refine",
                 "phase": "4",
-                "payload": {"status": "FAIL", "isolate": "bgp_connection_test"},
+                "payload": {
+                    "status": "FAIL",
+                    "isolate": "bgp_connection_test",
+                    "reason": "check_failed",
+                },
             },
             {
                 "type": "verify_result",
@@ -301,7 +310,8 @@ def test_gate_verdicts_never_populate_last_iut_run(tmp_path):
     assert state["last_iut_run"] is None
 
 
-def test_last_iut_run_from_iut_result(tmp_path):
+@pytest.mark.parametrize("verdict", ["NO_VIOLATION_FOUND", "INCONCLUSIVE"])
+def test_last_iut_run_from_iut_result(tmp_path, verdict):
     """Symmetric positive case to test_last_verify_from_verify_result:
     an iut_result event with a verdict in the closed enum populates
     last_iut_run.
@@ -314,7 +324,7 @@ def test_last_iut_run_from_iut_result(tmp_path):
                 "type": "iut_result",
                 "workflow": "experiment",
                 "phase": "9",
-                "payload": {"iut": "picoquic", "verdict": "NO_VIOLATION_FOUND"},
+                "payload": {"iut": "picoquic", "verdict": verdict},
             }
         ],
     )
@@ -322,7 +332,7 @@ def test_last_iut_run_from_iut_result(tmp_path):
     assert result.returncode == 0, result.stderr
     state = _read_state(protocol_dir / "PROJECT.md")
     assert state["last_iut_run"]["iut"] == "picoquic"
-    assert state["last_iut_run"]["verdict"] == "NO_VIOLATION_FOUND"
+    assert state["last_iut_run"]["verdict"] == verdict
     assert state["last_iut_run"]["timestamp"] is not None
 
 
@@ -344,11 +354,47 @@ def test_unknown_workflow_falls_back_to_idle(tmp_path):
     assert state["mode"] == "idle"
 
 
+def _version(protocol_dir: Path) -> str:
+    """Render the view; the version it names."""
+    result = _run_render(protocol_dir)
+    assert result.returncode == 0, result.stderr
+    return _read_state(protocol_dir / "PROJECT.md")["version"]
+
+
+def test_the_version_file_is_read_and_one_it_cannot_read_is_unknown(tmp_path):
+    protocol_dir = tmp_path / "bgp"
+    _seed_journal(protocol_dir, [])
+    version = protocol_dir / ".panther-ivy" / "version"
+    assert _version(protocol_dir) == "unknown"
+    version.write_text("rfc4271\n", encoding="utf-8")
+    assert _version(protocol_dir) == "rfc4271"
+    version.write_text("\n", encoding="utf-8")
+    assert _version(protocol_dir) == "unknown"
+    version.write_bytes(b"caf\xe9\n")
+    assert _version(protocol_dir) == "unknown"
+
+
+def test_a_state_folder_it_may_not_search_renders_an_idle_view_and_warns(tmp_path):
+    protocol_dir = tmp_path / "bgp"
+    _seed_journal(protocol_dir, [])
+    seed_active_workflow(protocol_dir, "build", "1")
+    folder = protocol_dir / ".panther-ivy"
+    folder.chmod(0)
+    try:
+        result = _run_render(protocol_dir)
+    finally:
+        folder.chmod(0o755)
+    assert result.returncode == 0, result.stderr
+    state = _read_state(protocol_dir / "PROJECT.md")
+    assert (state["mode"], state["version"]) == ("idle", "unknown")
+    assert "cannot read journal at" in result.stderr
+
+
 def test_protocol_arg_resolves_under_cwd(tmp_path, monkeypatch):
     (tmp_path / "protocol-testing" / "bgp").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
     result = subprocess.run(
-        [sys.executable, str(RENDER_SCRIPT), "--protocol", "bgp"],
+        [plugin_python(), str(RENDER_SCRIPT), "--protocol", "bgp"],
         capture_output=True,
         text=True,
         check=False,
@@ -405,12 +451,13 @@ def test_contract_vacuous_survives_the_render(tmp_path):
     assert state["last_verify"]["isolate"] == "iso_b"
 
 
-def test_legacy_not_run_event_reads_as_incomplete(tmp_path):
-    """A pre-cutover journal entry keeps its timestamp and isolate.
+def test_an_old_not_run_row_is_an_unknown_status(tmp_path):
+    """A journal row with the retired status warns and names no run.
 
-    `NOT_RUN` was the word for a run that timed out or died, which the
-    contract calls INCOMPLETE. Translating on read is what lets the journal
-    stay append-only.
+    The journal is append-only, so such a row can still be on disk. NOT_RUN is
+    PROJECT.md's word for "no verification recorded", so it never stands beside
+    the row's timestamp and isolate, and the warning does not list it among the
+    statuses a row may carry.
     """
     protocol_dir = tmp_path / "bgp"
     _seed_journal(
@@ -418,11 +465,17 @@ def test_legacy_not_run_event_reads_as_incomplete(tmp_path):
     )
     result = _run_render(protocol_dir)
     assert result.returncode == 0, result.stderr
-    assert "not in" not in result.stderr, result.stderr
     state = _read_state(protocol_dir / "PROJECT.md")
-    assert state["last_verify"]["status"] == "INCOMPLETE"
-    assert state["last_verify"]["isolate"] == "this"
-    assert state["last_verify"]["timestamp"] is not None
+    assert state["last_verify"] == {
+        "status": "NOT_RUN",
+        "timestamp": None,
+        "isolate": None,
+    }
+    assert (
+        "verify_result status 'NOT_RUN' not in "
+        "['FAIL', 'INCOMPLETE', 'PASS', 'VACUOUS']" in result.stderr
+    ), result.stderr
+    assert state["open_counterexamples"] == []
 
 
 def test_a_load_failure_opens_no_counterexample(tmp_path):
@@ -468,8 +521,9 @@ def test_a_refuted_check_still_opens_a_counterexample(tmp_path):
     assert [c["isolate"] for c in state["open_counterexamples"]] == ["this"]
 
 
-def test_a_reasonless_fail_still_opens_a_counterexample(tmp_path):
-    """The pre-cutover payload shape carried no reason and meant check_failed."""
+def test_a_reasonless_fail_opens_no_counterexample(tmp_path):
+    """The contract gives every FAIL a reason; without one, no check is known
+    to have been refuted."""
     protocol_dir = tmp_path / "bgp"
     _seed_journal(
         protocol_dir, [_verify_event({"status": "FAIL", "isolate": "this"})]
@@ -477,7 +531,8 @@ def test_a_reasonless_fail_still_opens_a_counterexample(tmp_path):
     result = _run_render(protocol_dir)
     assert result.returncode == 0, result.stderr
     state = _read_state(protocol_dir / "PROJECT.md")
-    assert [c["isolate"] for c in state["open_counterexamples"]] == ["this"]
+    assert state["last_verify"]["status"] == "FAIL"
+    assert state["open_counterexamples"] == []
 
 
 # ---------------------------------------------------------------------------

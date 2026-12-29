@@ -3,7 +3,7 @@
 Phase E of the workspace + observability-write discipline plan landed
 2026-05-02. Catches future regressions where a new hook writes a file
 (``json.dump`` / ``yaml.dump`` / ``write_text`` / ``open(... 'w'/'a' ...)``
-/ ``append_journal_event`` / ``statusline_cache.update_*``) but does
+/ ``append_journal_event`` / a write of a ``Statusline`` handle) but does
 not surface where it wrote in its ``systemMessage``.
 
 The discipline is one of three canonical templates documented in
@@ -34,8 +34,7 @@ Four exemption groups:
   ``tests/test_statusline_write_outcome_hooks.py``.
 
 Import aliases are resolved (hook-review ticket 31, 2026-09-22). Until then
-a writer imported as ``from lib.statusline_cache import update_overlay_from_hook
-as _overlay_update`` was invisible to this lint, because it matched the
+a writer imported under another name was invisible to this lint, because it matched the
 *called* name against the write names and never looked at what the alias
 bound -- ``render/workflow-aware-annotation.py`` wrote the statusline overlay
 on every ``.ivy`` edit and reported an orientation hint, and nothing here
@@ -114,29 +113,11 @@ _WRITE_ATTR_NAMES = frozenset({
     "write_text",
     "append_journal_event",
     "append_record",  # lib.side_state: the only append-log writer (spec Q13)
-    "update_from_hook",
-    "update_overlay_from_hook",  # the per-session statusline overlay
-    "update_section",
-    "update_sections",
-    "update_sections_from_hook",
-    "update_session_section",  # the session file (Statusline Repair 19)
-    "update_session_sections",
-    "update_session_section_from_hook",
-    "update_session_sections_from_hook",
     "mark_session_activity",  # touches the session-activity flag slot
 })
 
 _WRITE_BARE_NAMES = frozenset({
     "append_journal_event",
-    "update_from_hook",
-    "update_overlay_from_hook",
-    "update_section",
-    "update_sections",
-    "update_sections_from_hook",
-    "update_session_section",
-    "update_session_sections",
-    "update_session_section_from_hook",
-    "update_session_sections_from_hook",
     "mark_session_activity",
 })
 
@@ -187,9 +168,9 @@ def _open_arg_is_write_mode(node: ast.Call) -> bool:
 def _import_aliases(tree: ast.AST) -> dict[str, str]:
     """Map each locally bound import name to the name it imports.
 
-    ``from lib.statusline_cache import update_overlay_from_hook as
-    _overlay_update`` binds ``_overlay_update``; a call through that name is
-    a call to ``update_overlay_from_hook`` and is matched as one. A plain
+    ``from lib.workflow_state import append_journal_event as _journal`` binds
+    ``_journal``; a call through that name is a call to
+    ``append_journal_event`` and is matched as one. A plain
     import maps to itself, so the lookup below never needs a fallback.
     """
     aliases: dict[str, str] = {}
@@ -201,9 +182,54 @@ def _import_aliases(tree: ast.AST) -> dict[str, str]:
     return aliases
 
 
+def _is_handle(node: ast.AST | None, aliases: dict[str, str]) -> bool:
+    """True for a ``Statusline(...)`` call, under whatever name it was imported."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        return func.attr == "Statusline"
+    return isinstance(func, ast.Name) and aliases.get(func.id, func.id) == "Statusline"
+
+
+def _is_annotated_handle(annotation: ast.AST | None, aliases: dict[str, str]) -> bool:
+    """True for an annotation that names ``Statusline``, alone or in a union."""
+    return annotation is not None and any(
+        (isinstance(part, ast.Attribute) and part.attr == "Statusline")
+        or (
+            isinstance(part, ast.Name) and aliases.get(part.id, part.id) == "Statusline"
+        )
+        for part in ast.walk(annotation)
+    )
+
+
+def _handle_names(tree: ast.AST, aliases: dict[str, str]) -> set[str]:
+    """The names bound to a statusline handle anywhere in the module.
+
+    A name counts when a handle is assigned to it, or when its annotation, a parameter's
+    included, names ``Statusline``. A handle kept in an attribute or a container, or handed to
+    a parameter without an annotation, is not followed.
+    """
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and _is_handle(node.value, aliases):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if _is_handle(node.value, aliases) or _is_annotated_handle(
+                node.annotation, aliases
+            ):
+                names.add(node.target.id)
+        elif isinstance(node, ast.arg) and _is_annotated_handle(
+            node.annotation, aliases
+        ):
+            names.add(node.arg)
+    return names
+
+
 def _writes_state_lines(tree: ast.AST) -> list[int]:
     """Return line numbers where the AST persists state (any write marker)."""
     aliases = _import_aliases(tree)
+    handles = _handle_names(tree, aliases)
     lines: list[int] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -214,11 +240,17 @@ def _writes_state_lines(tree: ast.AST) -> list[int]:
             attr = func.attr
             if attr in _WRITE_ATTR_NAMES:
                 lines.append(node.lineno)
+            # ``write`` is too common a name to count without its receiver.
+            elif attr == "write" and (
+                _is_handle(func.value, aliases)
+                or (isinstance(func.value, ast.Name) and func.value.id in handles)
+            ):
+                lines.append(node.lineno)
             elif attr == "dump" and isinstance(func.value, ast.Name) and func.value.id in ("json", "yaml"):
                 lines.append(node.lineno)
             elif attr == "open" and _open_arg_is_write_mode(node):
                 lines.append(node.lineno)
-        # Bare names: append_journal_event(), update_from_hook(), open(... 'w' ...),
+        # Bare names: append_journal_event(), open(... 'w' ...),
         # resolved through the module's import aliases first.
         elif isinstance(func, ast.Name):
             name = aliases.get(func.id, func.id)
@@ -374,3 +406,26 @@ def test_writing_hooks_cite_path_in_system_message() -> None:
         + "is not user-relevant audit data, add it to _EXEMPT_HOOKS in "
         + "this lint with a comment explaining why."
     )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Statusline(sid).write({'mcp': data})",
+        "bar = Statusline(sid, group)\nbar.write({'workflow': data})",
+        "from lib.statusline_cache import Statusline as Bar\nBar(sid).write({'lsp': {}})",
+        "statusline_cache.Statusline(sid).write({'lsp': {}})",
+        "bar: Statusline = Statusline(sid)\nbar.write({'mcp': data})",
+        "def main(bar: Statusline):\n    bar.write({'mcp': data})",
+        "def main(*, bar: Statusline | None = None):\n    bar.write({'mcp': data})",
+    ],
+)
+def test_a_write_through_the_statusline_handle_counts_as_one(source: str) -> None:
+    """However the handle is named, annotated or handed over, and under whatever import."""
+    assert _writes_state_lines(ast.parse(source)) == [len(source.splitlines())]
+
+
+def test_a_write_of_another_object_and_a_read_count_as_none() -> None:
+    """``write`` alone says nothing: a stream has one too."""
+    source = "sys.stderr.write('x')\nbar = Statusline(sid)\nbar.read('mcp')"
+    assert _writes_state_lines(ast.parse(source)) == []

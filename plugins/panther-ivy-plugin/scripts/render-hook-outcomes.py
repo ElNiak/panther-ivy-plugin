@@ -54,10 +54,10 @@ Ruled by hook-review ticket 11 (2026-09-21); landed by ticket 37, extended by
 ticket 38.
 
 Usage:
-    python3 scripts/render-hook-outcomes.py                    # this session
-    python3 scripts/render-hook-outcomes.py --session <sid>
-    python3 scripts/render-hook-outcomes.py --file <path> [--manifest <hooks.json>] [--now <iso>]
-    python3 scripts/render-hook-outcomes.py --agent <id | type | "main thread">
+    scripts/start-python.sh scripts/render-hook-outcomes.py                    # this session
+    scripts/start-python.sh scripts/render-hook-outcomes.py --session <sid>
+    scripts/start-python.sh scripts/render-hook-outcomes.py --file <path> [--manifest <hooks.json>] [--now <iso>]
+    scripts/start-python.sh scripts/render-hook-outcomes.py --agent <id | type | "main thread">
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ _PHASES = frozenset({"start", "end", "overdue"})
 
 def parse_ts(value: str) -> datetime:
     """Parse the record's ``Z``-suffixed ISO-8601 millisecond timestamps."""
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return datetime.fromisoformat(value)
 
 
 def _ts(row: dict) -> datetime | None:

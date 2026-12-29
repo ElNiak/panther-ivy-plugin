@@ -6,6 +6,9 @@ set -euo pipefail
 
 # Resolved once; used by find_panther_ivy and resolve_session_id.
 _HOOK_SCRIPTS_DIR="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/hooks/scripts"
+# What starts Python, for every call below. `bash -p` reads no BASH_ENV file, which
+# could print into an answer.
+_START_PYTHON=(bash -p "${_HOOK_SCRIPTS_DIR%/hooks/scripts}/scripts/start-python.sh")
 
 # Run one call the launcher delegates to Python, and say so when it fails.
 # Usage: run_python_call <call> <stand-in> <command...>
@@ -38,24 +41,19 @@ run_python_call() {
     if [ "$rc" -eq 0 ]; then
         return 0
     fi
-    local reason="" err_line
-    while IFS= read -r err_line; do
-        if [ -n "$err_line" ]; then
-            reason="$err_line"
-        fi
-    done <<<"$error_output"
+    # The substitution above dropped the newlines at its end, so this is the last
+    # line that is not empty. `tail` takes it: the system bash needs some ten
+    # seconds to cut a line of a hundred thousand characters off a text.
+    local reason
+    reason="$(printf '%s\n' "$error_output" | tail -n 1)" || reason=""
     if [ -z "$reason" ]; then
-        reason="python3 exited with status ${rc}"
+        reason="it exited with status ${rc}"
         if [ -z "$errfile" ]; then
             reason="${reason}; its error output was lost: no temporary file could be made"
         fi
     fi
     _launcher_report "${call} FAILED; its stand-in is ${stand_in}: ${reason}"
-    if [ -n "$error_output" ]; then
-        while IFS= read -r err_line; do
-            _launcher_report "$err_line"
-        done <<<"$error_output"
-    fi
+    _launcher_report_lines "$error_output"
     return "$rc"
 }
 
@@ -69,6 +67,25 @@ _launcher_report() {
     fi
 }
 
+# Every line of <text> into the launcher's own log; nothing for an empty text.
+# Usage: _launcher_report_lines <text>
+#
+# Read through a pipe: a here-string is kept in a temporary file, and a full disk
+# that refuses it would end the launch. The lines get their prefix in a subshell and
+# are logged as one text: for some thousand lines the system bash takes minutes to
+# cut them off a text, or to add them to the kept lines, one by one.
+_launcher_report_lines() {
+    local lines
+    [ -n "$1" ] || return 0
+    lines="$(
+        launcher_log() { printf '%s\n' "$1"; }
+        printf '%s\n' "$1" | while IFS= read -r line; do
+            _launcher_report "$line"
+        done
+    )" || return 0
+    launcher_log "$lines"
+}
+
 # Find panther_ivy directory by walking up from a starting directory.
 # Usage: find_panther_ivy "$PWD"
 # Returns: path to panther_ivy directory (with protocol-testing/ inside)
@@ -76,7 +93,7 @@ find_panther_ivy() {
     local dir="$1"
     # Delegate to canonical Python implementation in hook_utils.
     local result
-    result=$(cd "$dir" && python3 -c \
+    result=$(cd "$dir" && "${_START_PYTHON[@]}" -c \
         "import sys; sys.path.insert(0, '$_HOOK_SCRIPTS_DIR'); from lib.workspace_root import resolve_workspace_root; print(resolve_workspace_root() or '')" \
         2>/dev/null) || true
     if [ -n "$result" ] && [ -d "$result/protocol-testing" ]; then
@@ -88,7 +105,7 @@ find_panther_ivy() {
 
 # The bash walk: up to ten ancestors of a starting directory, for a
 # panther/plugins/services/testers/panther_ivy holding protocol-testing/. It
-# stands in for the resolver when its call fails, and runs no python3.
+# stands in for the resolver when its call fails, and runs no Python.
 # Usage: walk_for_panther_ivy "$PWD"
 # Returns: path to panther_ivy directory (with protocol-testing/ inside)
 walk_for_panther_ivy() {
@@ -126,18 +143,26 @@ walk_for_panther_ivy() {
 # live engine keeps ivy-lsp-stage-* farms of .ivy links in the system temp root,
 # so a session rooted under a temp directory adopted the temp root, prewarmed
 # everything in it and missed Claude Code's 30 s connect budget.
+#
+# An override that names no folder is taken all the same, and its Session folder
+# is then made below it unless IVY_OBSERVABILITY_DIR is set, so it is logged: it
+# may be a mistyped path. It is tested without its outer blanks, as it is taken.
 detect_ivy_workspace() {
     DETECTED_ROOT=""
     DETECTED_TYPE=""
     panther_ivy_dir=""
+    strip_outer "${IVY_WORKSPACE_ROOT:-}"
+    if [ -n "$STRIPPED" ] && [ ! -d "$STRIPPED" ]; then
+        _launcher_report "IVY_WORKSPACE_ROOT names no existing folder: $STRIPPED"
+    fi
 
-    # An empty answer is "no root". Only a failed python3 (a non-zero exit)
+    # An empty answer is "no root". Only a failed call (a non-zero exit)
     # leaves the root to the bash walk, which stands in for it; the walk runs
-    # no second python3 call, so one failure is logged once.
+    # no second Python call, so one failure is logged once.
     local helper_root
     if run_python_call "Workspace root lookup (lib.workspace_root)" \
         "the bash walk for a PANTHER tree from $PWD, then the start directory, typed fallback" \
-        python3 -c \
+        "${_START_PYTHON[@]}" -c \
         "import sys; sys.path.insert(0, '$_HOOK_SCRIPTS_DIR'); from lib.workspace_root import launcher_workspace_root; print(launcher_workspace_root() or '')"; then
         helper_root="$PYTHON_CALL_OUTPUT"
         if [ -n "$helper_root" ]; then
@@ -165,7 +190,7 @@ detect_ivy_workspace() {
 
     # Canonicalize through symlinks for worktree consistency
     if run_python_call "Real path lookup (os.path.realpath)" "the path as given, $DETECTED_ROOT" \
-        python3 -c "import os; print(os.path.realpath('$DETECTED_ROOT'))"; then
+        "${_START_PYTHON[@]}" -c "import os; print(os.path.realpath('$DETECTED_ROOT'))"; then
         DETECTED_ROOT="$PYTHON_CALL_OUTPUT"
     fi
 }
@@ -238,15 +263,31 @@ prepend_panther_ivy_to_pythonpath() {
 # Export the commit and the uncommitted count of the live engine tree
 # ($IVY_LSP_SRC), for the two modes that run it. IVY_ENGINE_COMMIT is left
 # unset when git cannot name the commit; IVY_ENGINE_UNCOMMITTED reads "unknown"
-# when git status fails. The count is the line count of the status that
+# when git status fails. Both stay so for a tree that is not the top of its own
+# work tree: for a plain copy inside another repository git answers for that
+# repository, and for a copy of a submodule, whose .git file still resolves, it
+# answers for the submodule. Git is asked whether the tree is inside its work
+# tree and where ("true" and an empty prefix at the top), because no path is
+# then compared and a symlinked tree reads as its target. A GIT_DIR or
+# GIT_WORK_TREE the launcher inherited can name another repository, so git runs
+# without them. The count is the line count of the status that
 # scripts/session-snapshot.py counts for a pinned server, so every mode counts
 # alike. Always returns 0.
 _export_live_engine_state() {
-    local commit porcelain count
-    if commit="$(git -C "$IVY_LSP_SRC" rev-parse --verify --quiet HEAD 2>/dev/null)" && [ -n "$commit" ]; then
+    local place commit porcelain count
+    local engine_git=(env -u GIT_DIR -u GIT_WORK_TREE git -C "$IVY_LSP_SRC")
+    place="$("${engine_git[@]}" rev-parse \
+        --is-inside-work-tree --show-prefix 2>/dev/null)" || place=""
+    if [ "$place" != "true" ]; then
+        export IVY_ENGINE_UNCOMMITTED=unknown
+        return 0
+    fi
+    if commit="$("${engine_git[@]}" rev-parse --verify --quiet HEAD 2>/dev/null)" \
+        && [ -n "$commit" ]; then
         export IVY_ENGINE_COMMIT="$commit"
     fi
-    if porcelain="$(GIT_OPTIONAL_LOCKS=0 git -C "$IVY_LSP_SRC" status --porcelain -- ivy_lsp 2>/dev/null)"; then
+    if porcelain="$(GIT_OPTIONAL_LOCKS=0 "${engine_git[@]}" \
+        status --porcelain -- ivy_lsp 2>/dev/null)"; then
         if [ -z "$porcelain" ]; then
             count=0
         else
@@ -288,14 +329,19 @@ _export_live_engine_state() {
 #     ivy_lsp/__init__.py): mode pinned, and the snapshot goes first.
 #   - live after a failed export (a non-zero exit, no line printed, or a
 #     directory without the package): mode live-fallback, the tree goes first,
-#     and one line on the launcher's standard error says so.
+#     and one line on the launcher's standard error says so. The exporter
+#     refuses a tree that is not the top of its own work tree, by the test of
+#     _export_live_engine_state. That test passes a copy of a linked worktree,
+#     which is then pinned to the worktree's commit.
 #
 # Exports IVY_ENGINE_MODE (pinned, live-optin or live-fallback),
-# IVY_ENGINE_COMMIT (the commit; unset when git cannot name it),
+# IVY_ENGINE_COMMIT (the commit; unset when git cannot name it or, in a live
+# mode, when the tree is not the top of its own work tree),
 # IVY_ENGINE_UNCOMMITTED (the uncommitted changes under ivy_lsp in the tree,
-# which a pinned server is not running; "unknown" when git cannot say) and,
-# for live-fallback only, IVY_ENGINE_SNAPSHOT_ERROR (the reason). All four are
-# unset first in every case, so nothing a launcher inherited reaches its server.
+# which a pinned server is not running; "unknown" when git cannot say and, in a
+# live mode, for such a tree) and, for live-fallback only,
+# IVY_ENGINE_SNAPSHOT_ERROR (the reason). All four are unset first in every case,
+# so nothing a launcher inherited reaches its server.
 #
 # Sets ENGINE_PIN_NOTE (one line for the caller to log; empty when there is
 # nothing to say) and ENGINE_PIN_ERROR_OUTPUT (the failed export's whole error
@@ -324,18 +370,18 @@ pin_engine_snapshot() {
         return 0
     fi
 
-    # The exporter beside this library's hooks, the same bare python3 as the
-    # library's other calls, and its error output kept the way scripts/launch/
-    # ivy-claude keeps it: in a temporary file, or nowhere when none can be made.
+    # The exporter beside this library's hooks, started as the library's other
+    # calls are, and its error output kept the way scripts/launch/ivy-claude
+    # keeps it: in a temporary file, or nowhere when none can be made.
     local exporter="${_HOOK_SCRIPTS_DIR%/hooks/scripts}/scripts/session-snapshot.py"
     local errfile line rc=0
     errfile="$(mktemp "${TMPDIR:-/tmp}/ivy-engine-pin.XXXXXX" 2>/dev/null)" || errfile=""
     if [ -n "$session_id" ]; then
-        line="$(python3 "$exporter" --kind engine --repo "$IVY_LSP_SRC" \
+        line="$("${_START_PYTHON[@]}" "$exporter" --kind engine --repo "$IVY_LSP_SRC" \
             --server-pid "$server_pid" --server-mode pinned --session-id "$session_id" \
             2>"${errfile:-/dev/null}")" || rc=$?
     else
-        line="$(python3 "$exporter" --kind engine --repo "$IVY_LSP_SRC" \
+        line="$("${_START_PYTHON[@]}" "$exporter" --kind engine --repo "$IVY_LSP_SRC" \
             --server-pid "$server_pid" --server-mode pinned \
             2>"${errfile:-/dev/null}")" || rc=$?
     fi
@@ -349,7 +395,10 @@ pin_engine_snapshot() {
     # the uncommitted count.
     local snap="" commit="" count=""
     if [ "$rc" -eq 0 ] && [ -n "$line" ]; then
-        IFS=$'\t' read -r snap commit count <<<"$line" || true
+        snap="${line%%$'\t'*}"
+        line="${line#*$'\t'}"
+        commit="${line%%$'\t'*}"
+        count="${line#*$'\t'}"
     fi
     if [ -n "$snap" ] && [ -f "$snap/ivy_lsp/__init__.py" ]; then
         export IVY_ENGINE_MODE="pinned"
@@ -364,16 +413,14 @@ pin_engine_snapshot() {
     # else the last line of its error output, without the helper's own prefix;
     # else its exit status.
     ENGINE_PIN_ERROR_OUTPUT="$error_output"
-    local reason="" err_line
+    local reason
     if [ "$rc" -eq 0 ] && [ -n "$snap" ]; then
         reason="the engine snapshot ${snap} holds no ivy_lsp/__init__.py"
     else
-        while IFS= read -r err_line; do
-            if [ -n "$err_line" ]; then
-                reason="$err_line"
-            fi
-        done <<<"$error_output"
-        reason="${reason#session-snapshot: }"
+        # Not cut off in bash, for the reason run_python_call names. A byte that is
+        # no character of the locale stops `sed`, unless that is C.
+        reason="$(printf '%s\n' "$error_output" | tail -n 1 \
+            | LC_ALL=C sed 's/^session-snapshot: //')" || reason=""
         if [ -z "$reason" ]; then
             reason="session-snapshot.py exited with status ${rc}"
             if [ "$rc" -eq 0 ]; then
@@ -381,12 +428,21 @@ pin_engine_snapshot() {
             fi
         fi
     fi
+    # A system limits the bytes that a program may be started with, and too many of them
+    # would start no server. The log has the whole reason. The last character of the short
+    # one goes when it has several bytes, because some of them may be cut off. The reason can
+    # have several lines, and `head` ends before a long one is written to it.
+    local handed="$reason"
+    if [ "$(printf '%s' "$reason" | wc -c)" -gt 500 ]; then
+        handed="$(printf '%s' "$reason" 2>/dev/null | head -c 500 \
+            | LC_ALL=C sed $'$s/[\300-\377][\200-\277]*$//' || true)..."
+    fi
     export IVY_ENGINE_MODE="live-fallback"
-    export IVY_ENGINE_SNAPSHOT_ERROR="$reason"
+    export IVY_ENGINE_SNAPSHOT_ERROR="$handed"
     export PYTHONPATH="${IVY_LSP_SRC}${PYTHONPATH:+:$PYTHONPATH}"
     _export_live_engine_state
     ENGINE_PIN_NOTE="Engine snapshot export (session-snapshot.py) FAILED; its stand-in is the live engine tree ${IVY_LSP_SRC}: ${reason}"
-    printf '%s\n' "${0##*/}: engine snapshot FAILED (${reason}); the live engine tree runs: ${IVY_LSP_SRC}" >&2 || true
+    _write_text "${0##*/}: engine snapshot FAILED (${reason}); the live engine tree runs: ${IVY_LSP_SRC}"$'\n' >&2 2>/dev/null || true
     return 0
 }
 
@@ -403,7 +459,7 @@ pin_engine_snapshot() {
 # sessions/unknown/ directory.
 #
 # The order's step 5 reads Claude Code's own record of the launcher's parent
-# (Statusline Repair 61), so `$PPID` is passed: the python3 below is this
+# (Statusline Repair 61), so `$PPID` is passed: the Python below is this
 # shell's child, and its own parent is the launcher, not Claude Code. That step
 # is what gives the LSP .lsp.json launches its own session's id -- Claude Code
 # sets no session variable for an lspServers child.
@@ -412,7 +468,7 @@ pin_engine_snapshot() {
 # supplied it (the env var's name, "claude session record", or "session
 # file"), and RESOLVED_SESSION_PROC_START to the start Claude Code's record of
 # the launcher's parent carries, or the empty string when there is none; one
-# call answers all three, so no second python3 starts. Returns 0. Unresolved
+# call answers all three, so no second Python starts. Returns 0. Unresolved
 # -- the call failed, or the resolver's own "unknown" sentinel -- sets
 # RESOLVED_SESSION_ID to the empty string and RESOLVED_SESSION_SOURCE to
 # "unresolved" and returns 1, so a caller that needs an id creates nothing.
@@ -426,7 +482,7 @@ resolve_session_id() {
     local result=""
     if run_python_call "Session id lookup (lib.hook_utils.session)" \
         "no id, so the launch runs unresolved" \
-        python3 -c \
+        "${_START_PYTHON[@]}" -c \
         "import sys; sys.path.insert(0, '$scripts_dir'); from lib.hook_utils.session import claude_record_start, resolve_session_id_with_source; sid, source = resolve_session_id_with_source(claude_pid=$PPID); start = claude_record_start($PPID); print(sid + chr(9) + source + chr(9) + (start or ''))"; then
         result="$PYTHON_CALL_OUTPUT"
     fi
@@ -471,7 +527,7 @@ write_lsp_pointer() {
     LSP_POINTER_PATH="${directory}/ivy-lsp-$1-$2.pointer"
     local partial="${LSP_POINTER_PATH}.$$.partial"
     if mkdir -p "$directory" 2>/dev/null \
-        && printf 'procStart=%s\nlog=%s\n' "$3" "$4" > "$partial" 2>/dev/null \
+        && _write_text "procStart=$3"$'\n'"log=$4"$'\n' 2>/dev/null >"$partial" \
         && mv -f "$partial" "$LSP_POINTER_PATH" 2>/dev/null; then
         return 0
     fi
@@ -484,7 +540,7 @@ write_lsp_pointer() {
 #
 # Journal map ticket 10, ruling 1 (landed by 18): Python owns the session
 # directory and bash delegates it exactly as it delegates the id -- one
-# python3 -c call through lib.hook_utils.resolve_log_dir, whose precedence
+# Python call through lib.hook_utils.resolve_log_dir, whose precedence
 # ($IVY_OBSERVABILITY_DIR/sessions/<id>, else <workspace root>/.observability/
 # sessions/<id>, else the tempdir) is pinned equal to the engine's
 # resolve_session_log_dir by tests/test_log_dir_parity.py. Until 18 this
@@ -506,6 +562,11 @@ write_lsp_pointer() {
 # root in its environment, Python would answer a second folder under the
 # start directory, so in that case the root is left out of the call and the
 # answer is the hooks' own. The stand-in answers the temp folder there too.
+#
+# That temp folder can be the start directory itself: Python's last resort, where
+# no temporary folder can be written, is the working directory. The files stay
+# there, together with the session's records, and one line on standard error says
+# where they are.
 RESOLVED_SESSION_LOG_DIR=""
 resolve_session_log_dir() {
     local session_id="$1"
@@ -516,7 +577,7 @@ resolve_session_log_dir() {
     local stand_in
     if [ "$detected_type" = "fallback" ]; then
         local temp_root="${TMPDIR:-/tmp}"
-        stand_in="${temp_root%/}/ivy-observability/sessions/${session_id}"
+        stand_in="${temp_root%/}/ivy-observability-$(id -ru)/sessions/${session_id}"
     else
         stand_in="${IVY_WORKSPACE_ROOT:-$PWD}/.observability/sessions/${session_id}"
     fi
@@ -524,16 +585,24 @@ resolve_session_log_dir() {
     if [ "$detected_type" = "fallback" ]; then
         without_root=(env -u IVY_WORKSPACE_ROOT)
     fi
+    local answered=1
+    RESOLVED_SESSION_LOG_DIR="$stand_in"
     if run_python_call "$call" "the folder $stand_in" \
-        ${without_root[@]+"${without_root[@]}"} python3 -c "$program"; then
+        ${without_root[@]+"${without_root[@]}"} "${_START_PYTHON[@]}" -c "$program"; then
         if [ -n "$PYTHON_CALL_OUTPUT" ]; then
             RESOLVED_SESSION_LOG_DIR="$PYTHON_CALL_OUTPUT"
-            return 0
+            answered=0
+        else
+            _launcher_report "${call} answered nothing; its stand-in is the folder ${stand_in}"
         fi
-        _launcher_report "${call} answered nothing; its stand-in is the folder ${stand_in}"
     fi
-    RESOLVED_SESSION_LOG_DIR="$stand_in"
-    return 1
+    # Three names below the temporary folder; what is left of "/" is empty.
+    local above="${RESOLVED_SESSION_LOG_DIR%/*/*/*}"
+    if [ "$detected_type" = "fallback" ] && [ -z "${IVY_OBSERVABILITY_DIR:-}" ] \
+        && [ "${above:-/}" -ef "$PWD" ]; then
+        _write_text "${0##*/}: The temporary folder is the folder this launch started in; this session's files are in ${RESOLVED_SESSION_LOG_DIR}"$'\n' >&2 2>/dev/null || true
+    fi
+    return "$answered"
 }
 
 # Parse one value under the plugin's boolean spelling set (Statusline Repair
@@ -577,6 +646,19 @@ plugin_flag() {
     [ "$default" = 1 ]
 }
 
+# Take the blanks at both ends of <text> away.
+# Usage: strip_outer <text>
+# Sets: STRIPPED
+#
+# The six characters stripped are spelt out. [[:space:]] follows the locale:
+# under UTF-8 it also takes a no-break space, under C it does not, and the
+# Python readers of the same values could then disagree with this one.
+strip_outer() {
+    local outer=$' \t\n\r\f\v'
+    STRIPPED="${1#"${1%%[!"$outer"]*}"}"
+    STRIPPED="${STRIPPED%"${STRIPPED##*[!"$outer"]}"}"
+}
+
 # A string plugin option and the name that supplied it.
 # Usage: plugin_string <key> <env-var>
 # Sets: PLUGIN_STRING (the value; empty for none)
@@ -584,14 +666,10 @@ plugin_flag() {
 #
 # The environment variable decides first, so a value set for one launch wins
 # over the stored option, CLAUDE_PLUGIN_OPTION_<KEY> (the key upper-cased). A
-# value is stripped at both ends and one that is then empty is no value; case
+# value goes through strip_outer and one that is then empty is no value; case
 # and inner whitespace are kept. The same rule as plugin_string in
 # hooks/scripts/lib/plugin_option.py; tests/test_plugin_options.py holds the
 # two equal over one table.
-#
-# The six characters stripped are spelt out. [[:space:]] follows the locale:
-# under UTF-8 it also takes a no-break space, under C it does not, and the
-# Python reader could then disagree with this one.
 #
 # Both names are assigned on every call, so a caller under `set -u` can read
 # them, and it always returns 0, so a bare call is safe under `set -e`.
@@ -599,16 +677,13 @@ plugin_string() {
     local key="$1" env_name="$2"
     local option_name
     option_name="CLAUDE_PLUGIN_OPTION_$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
-    local outer=$' \t\n\r\f\v'
-    local name value
+    local name
     PLUGIN_STRING=""
     PLUGIN_STRING_SOURCE=""
     for name in "$env_name" "$option_name"; do
-        value="${!name:-}"
-        value="${value#"${value%%[!"$outer"]*}"}"
-        value="${value%"${value##*[!"$outer"]}"}"
-        if [ -n "$value" ]; then
-            PLUGIN_STRING="$value"
+        strip_outer "${!name:-}"
+        if [ -n "$STRIPPED" ]; then
+            PLUGIN_STRING="$STRIPPED"
             if [ "$name" = "$env_name" ]; then
                 PLUGIN_STRING_SOURCE="$env_name"
             else
@@ -630,25 +705,103 @@ plugin_string() {
 # array as an unset variable.
 _LAUNCHER_HELD_LINES=""
 
-# Log one line: appended to $LOG_FILE once that is set, kept until then.
+# Write <text> to standard output, which the caller points at a file or at standard
+# error; non-zero when that refuses it.
+# Usage: _write_text <text> >><path>
+#        _write_text <text> >&2 2>/dev/null
+#
+# In a subshell, because the system bash keeps the bytes a file refused, as on a full
+# disk, and writes them to the shell's own standard output later. A server's
+# standard output is its protocol channel.
+_write_text() {
+    (printf '%s' "$1")
+}
+
+# Log one line: appended to $LOG_FILE once that is set, kept until then. A line the
+# log refuses is lost, and the launch goes on.
 # Usage: launcher_log <line>
 launcher_log() {
     if [ -n "${LOG_FILE:-}" ]; then
-        printf '%s\n' "$1" >>"$LOG_FILE"
+        {
+            [ -e "$LOG_FILE" ] || create_private_file "$LOG_FILE"
+            _write_text "$1"$'\n' >>"$LOG_FILE"
+        } 2>/dev/null || true
     else
         _LAUNCHER_HELD_LINES="${_LAUNCHER_HELD_LINES}$1"$'\n'
     fi
 }
 
 # Make <path> the log from here on and write the kept lines into it first, in
-# the order they were logged. Creates no file when no line was kept.
-# Sets: LOG_FILE
+# the order they were logged. Creates no file when no line was kept. Only the
+# file's owner can read it, a file that was there before included. Returns
+# non-zero when the file cannot be made or refuses the lines, which stay kept.
+# Sets: LOG_FILE, unless it returns non-zero
 # Usage: open_launcher_log <path>
 open_launcher_log() {
-    LOG_FILE="$1"
+    # Before LOG_FILE is set, so a line this logs is kept behind the others.
+    if [ -n "$_LAUNCHER_HELD_LINES" ] || [ -e "$1" ]; then
+        create_private_file "$1" || return 1
+    fi
     if [ -n "$_LAUNCHER_HELD_LINES" ]; then
-        printf '%s' "$_LAUNCHER_HELD_LINES" >>"$LOG_FILE"
+        _write_text "$_LAUNCHER_HELD_LINES" >>"$1" || return 1
         _LAUNCHER_HELD_LINES=""
+    fi
+    LOG_FILE="$1"
+}
+
+# Open the log at <path>. Under `set -e` a log that cannot be opened, or that a full
+# disk refuses, would end the launch, and with it the server. So such a launch logs
+# to a file of the temporary folder, and to nothing when that one cannot be written
+# either; one line on standard error, which Claude Code keeps, names both.
+# A file that was made for nothing goes again: the hooks that wait for a server take an
+# empty log for one that is starting, and wait for a line that never comes.
+# Usage: open_log <path> <launcher name> <time stamp>
+#   the name and the time stamp are those of the launcher's own log files.
+open_log() {
+    local temp_root="${TMPDIR:-/tmp}" path was_there
+    for path in "$1" "${temp_root%/}/$2-$3-$$.log" /dev/null; do
+        was_there=""
+        if [ -e "$path" ] || [ -L "$path" ]; then was_there=1; fi
+        if _can_append "$path" && open_launcher_log "$path" 2>/dev/null; then
+            break
+        fi
+        [ -n "$was_there" ] || rm -f "$path" 2>/dev/null || true
+    done
+    if [ "$path" != "$1" ]; then
+        _write_text "[$2] The log $1 cannot be written; this launch logs to $path"$'\n' >&2 2>/dev/null || true
+    fi
+}
+_can_append() { (umask 077 && : >>"$1") 2>/dev/null; }
+
+# Create <path>, empty, with mode 0600, or close it to other users when it is
+# there. A device, which a log path may name, keeps its mode.
+# Usage: create_private_file <path>
+#
+# The mask is set in a subshell: `exec` would hand another one to the server.
+create_private_file() {
+    if [ ! -e "$1" ]; then
+        (umask 077 && : >>"$1")
+    elif [ -f "$1" ]; then
+        _close_to_owner "$1"
+    fi
+}
+
+# Create the Session folder <path> with mode 0700, or close it to other users
+# when it is there. The folders above it keep their modes.
+# Returns non-zero when it cannot be made, or when no file can be made in it.
+# Usage: make_session_folder <path>
+make_session_folder() {
+    mkdir -p "$1" || return 1
+    _close_to_owner "$1"
+    [ -w "$1" ] && [ -x "$1" ]
+}
+
+# A mode that is refused stops no launch; the first refusal is one line in the log.
+_MODE_REFUSAL_LOGGED=""
+_close_to_owner() {
+    if ! chmod go-rwx "$1" 2>/dev/null && [ -z "$_MODE_REFUSAL_LOGGED" ]; then
+        _MODE_REFUSAL_LOGGED=1
+        _launcher_report "Could not close $1 to other users (chmod go-rwx failed); it keeps its mode"
     fi
 }
 
@@ -699,12 +852,11 @@ export_performance_profile() {
 # Usage: export_tool_timeout_scale
 #
 # Reads the option as Claude Code renders it into the server's environment,
-# CLAUDE_PLUGIN_OPTION_TOOL_TIMEOUT_SCALE, stripped of the same six characters
-# plugin_string strips. A number above 1 and at most 10 is exported as
-# IVY_LSP_TOOL_TIMEOUT_SCALE, and a scale already in the environment keeps its
-# value, so a developer's own variable still wins. 1, the default (1.0 too),
-# exports nothing: the engine then reads its config file and its own default,
-# which a scale exported here would hide.
+# CLAUDE_PLUGIN_OPTION_TOOL_TIMEOUT_SCALE, through strip_outer. A number above 1
+# and at most 10 is exported as IVY_LSP_TOOL_TIMEOUT_SCALE, and a scale already
+# in the environment keeps its value, so a developer's own variable still wins.
+# 1, the default (1.0 too), exports nothing: the engine then reads its config
+# file and its own default, which a scale exported here would hide.
 #
 # The value is compared as a number without a spawned process: a plain decimal
 # (digits, at most one point) is split into its whole and fractional digits.
@@ -715,12 +867,9 @@ export_performance_profile() {
 # call, empty when there is nothing to say, so a caller under `set -u` can read
 # it. Always returns 0.
 export_tool_timeout_scale() {
-    local outer=$' \t\n\r\f\v'
     local decimal='^([0-9]*)(\.([0-9]*))?$'
-    local value="${CLAUDE_PLUGIN_OPTION_TOOL_TIMEOUT_SCALE:-}"
-    local whole fraction
-    value="${value#"${value%%[!"$outer"]*}"}"
-    value="${value%"${value##*[!"$outer"]}"}"
+    strip_outer "${CLAUDE_PLUGIN_OPTION_TOOL_TIMEOUT_SCALE:-}"
+    local value="$STRIPPED" whole fraction
     TOOL_TIMEOUT_SCALE_NOTE=""
     [ -n "$value" ] || return 0
     if ! [[ $value =~ $decimal && $value == *[0-9]* ]]; then
@@ -774,19 +923,21 @@ export_rfc_offline() {
 # Reads each option as Claude Code renders it into the server's environment,
 # CLAUDE_PLUGIN_OPTION_ENABLE_PREWARM_MODEL and its graph twin, beside its older
 # variable, IVY_LSP_PREWARM_MODEL or IVY_LSP_PREWARM_GRAPH, through plugin_flag.
-# Both options are on by default, so either name saying off turns that stage
-# off (ADR 0005), and its variable is then exported as 0 whatever it held: an
-# inherited 1 cannot undo a stored off. On, nothing is exported, so an
-# inherited variable, then the engine's config file, then its own default
-# decide, which an export here would hide. The two stages are read apart. Only
-# the MCP server pre-warms a graph; the language server's sidecar reads the
-# model stage alone. Always returns 0, so a bare call is safe under `set -e`.
+# Both options are off by default (the MCP server then loads its stored indexes
+# at the first call that needs them), so either
+# name saying on turns that stage on (ADR 0005), and its variable is then
+# exported as 1 whatever it held: an inherited 0 cannot undo a stored on. Off,
+# nothing is exported, so an inherited variable, then the engine's config file,
+# then its own default decide, which an export here would hide. The two stages
+# are read apart. Only the MCP server pre-warms a graph; the language server's
+# sidecar reads the model stage alone. Always returns 0, so a bare call is safe
+# under `set -e`.
 export_prewarm_stages() {
-    if ! plugin_flag enable_prewarm_model IVY_LSP_PREWARM_MODEL 1; then
-        export IVY_LSP_PREWARM_MODEL=0
+    if plugin_flag enable_prewarm_model IVY_LSP_PREWARM_MODEL 0; then
+        export IVY_LSP_PREWARM_MODEL=1
     fi
-    if ! plugin_flag enable_prewarm_graph IVY_LSP_PREWARM_GRAPH 1; then
-        export IVY_LSP_PREWARM_GRAPH=0
+    if plugin_flag enable_prewarm_graph IVY_LSP_PREWARM_GRAPH 0; then
+        export IVY_LSP_PREWARM_GRAPH=1
     fi
     return 0
 }

@@ -1,6 +1,6 @@
 # bgp-clean-layer fixture
 
-Minimal BGP layer chain used by `evals/workflow_dispatch_eval.json` verify cases (clean-layer pass, counterexample diagnosis, compile-error abstain, G4 SOUND).
+Minimal BGP layer chain: three small layers to try a verification on.
 
 ## Contents
 
@@ -12,13 +12,6 @@ The three files together exercise the header to (open + keepalive) chain — the
 
 ## Source
 
-Files are exact copies (no modification) of the live tree at
+Files were copied, without modification, from
 `panther/plugins/services/testers/panther_ivy/protocol-testing/bgp/bgp_stack/`
-captured for stable eval input.
-
-## Used by
-
-- `evals/workflow_dispatch_eval.json` — verify cases (4), build cases (4), review cases (3), and the gate-firing cases that reference this fixture path.
-*(`evals/gate_critic_outcome_eval.json` also cited these layers. It was retired 2026-09-11 with the
-other eight trigger evals — 278 lines describing a runner that never existed; the gates are pinned
-by `tests/test_gate_coverage.py` now.)*
+and are kept here as a stable copy; the live files have changed since.

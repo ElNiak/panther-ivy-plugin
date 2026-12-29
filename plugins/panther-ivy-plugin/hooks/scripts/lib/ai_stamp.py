@@ -16,13 +16,21 @@ leaves its model in ``message.usage.iterations`` as an entry of type ``advisor_m
 the assistant rows between the turn's prompt and the act. A session's start-up model field is
 not used: it is empty after a clear and stale after a switch.
 
+A gate's vote is made by its critics, not by the turn that dispatched them: the gate
+tally writer lists each critic's model and, through :func:`advisors_inside`, every
+advisor that answered anywhere in that critic's own transcript.
+
 **The call's input as issued.** The same row's ``tool_use`` block holds the input the model
 sent. A client may rebuild the input a hook is handed from what it rendered, dropping keys, as a
 remote client does with a question's ``metadata``; :func:`find_call_input` reads the original.
 
 **When the row is not there yet.** The row may land after the hook starts, so the read is
-repeated for a short while; past that, the stamp is written with ``models: []`` and the version
-unknown, and the gap is returned for the hook's line, so the record shows it.
+repeated for a short while; past that, the stamp is written with ``models: []``, and the gap is
+returned for the hook's line, so the record shows it. The version then comes from the newest
+earlier row of the same transcript that holds one, and nothing else of that row is used. A row
+can also land only when its call ends, after its PostToolUse hooks, and then no wait finds it:
+recorded so for a ``SendMessage`` call. So a caller that knows the act's models itself, as the
+gate tally writer does, hands them over, and no row is waited for.
 
 **The plugin.** ``.claude-plugin/plugin.json``'s ``version``, the commit of the repository
 holding the plugin root, and whether that repository has uncommitted changes. A root outside
@@ -39,7 +47,7 @@ import json
 import os
 import subprocess
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
 
@@ -170,6 +178,25 @@ def _advisor_models(row: Mapping[str, Any]) -> list[str]:
     ]
 
 
+def advisors_inside(path: Path) -> tuple[tuple[str, ...], bool]:
+    """The advisors that answered inside one subagent's run, from its own transcript.
+
+    An advisor that was only offered leaves no answer, and is not among them.
+
+    Args:
+        path: The subagent's transcript, from :func:`transcript_file`.
+
+    Returns:
+        ``(models, whole)``: each advisor's model once, in the order first heard, and
+        whether the read, the file's last :data:`TAIL_CAP_BYTES`, held all of it.
+
+    Raises:
+        OSError: When the transcript cannot be read.
+    """
+    rows, whole = read_tail(path, TAIL_CAP_BYTES)
+    return tuple(dict.fromkeys(m for row in rows for m in _advisor_models(row))), whole
+
+
 def _turn_from(rows: list[dict[str, Any]], tool_use_id: str, whole: bool) -> Turn | None:
     """The turn that issued the call, when the rows hold its issuing row and its start."""
     issuing = next(
@@ -231,6 +258,11 @@ def find_issuing_turn(path: Path, tool_use_id: str, wait_s: float = ROW_WAIT_S) 
         The turn's models and version, or ``None`` when the row was not found in time.
     """
     return _read_until(path, wait_s, lambda rows, whole: _turn_from(rows, tool_use_id, whole))
+
+
+def _newest_version(rows: list[dict[str, Any]]) -> str | None:
+    versions = (row.get("version") for row in reversed(rows))
+    return next((version for version in versions if isinstance(version, str) and version), None)
 
 
 def _call_input(rows: list[dict[str, Any]], tool_use_id: str) -> dict[str, Any] | None:
@@ -334,7 +366,10 @@ def plugin_identity(root: Path) -> PluginIdentity:
 
 
 def compute_ai_stamp(
-    hook_input: Mapping[str, Any], root: Path, wait_s: float = ROW_WAIT_S
+    hook_input: Mapping[str, Any],
+    root: Path,
+    wait_s: float = ROW_WAIT_S,
+    models: Sequence[str] | None = None,
 ) -> AiStamp:
     """Compute the AI stamp of the act a hook payload names.
 
@@ -342,25 +377,43 @@ def compute_ai_stamp(
         hook_input: The PostToolUse payload of the act's call.
         root: The plugin root, from :func:`plugin_root`.
         wait_s: How long the issuing row is waited for.
+        models: The act's models, when the caller knows them and they are not the issuing
+            turn's. The transcript then gives the version only, and no row is waited for.
 
     Returns:
         The stamp, partial when a part could not be read, and the gaps in words.
     """
     gaps: list[str] = []
     turn: Turn | None = None
+    version: str | None = None
     path = transcript_file(hook_input)
     tool_use_id = hook_input.get("tool_use_id")
     if path is None or not isinstance(tool_use_id, str) or not tool_use_id:
         gaps.append("the hook input names no transcript_path or no tool_use_id")
     else:
-        turn = find_issuing_turn(path, tool_use_id, wait_s)
-        if turn is None:
-            gaps.append(f"the row issuing {tool_use_id} was not in {path} within {wait_s:g} s")
+        waited = wait_s if models is None else 0
+        turn = find_issuing_turn(path, tool_use_id, waited)
+        version = (
+            turn.claude_code_version
+            if turn
+            else _read_until(path, 0, lambda rows, _whole: _newest_version(rows))
+        )
+        if turn is None and (models is None or version is None):
+            source = (
+                f"an earlier row gives its Claude Code version, {version}"
+                if version
+                else "no earlier row holds a Claude Code version"
+            )
+            gaps.append(
+                f"the row issuing {tool_use_id} was not in {path} within {waited:g} s; {source}"
+            )
     identity = plugin_identity(root)
     gaps += identity.gaps
+    if models is None:
+        models = turn.models if turn else ()
     stamp: dict[str, Any] = {
-        "models": list(turn.models) if turn else [],
-        "claude_code_version": turn.claude_code_version if turn else None,
+        "models": list(models),
+        "claude_code_version": version,
         "plugin_version": identity.version,
         "plugin_commit": identity.commit,
     }

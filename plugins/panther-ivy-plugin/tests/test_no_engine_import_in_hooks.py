@@ -1,6 +1,6 @@
 """ADR-0002: no hook script or hook library imports the engine.
 
-A hook runs as bare python3 with no promise that ivy_lsp is importable, so an
+A hook runs in the plugin's own Python with no promise that ivy_lsp is importable, so an
 optional import made behaviour depend on which interpreter spawned the hook --
 and the value it changed was the session id every per-session file is keyed by.
 """

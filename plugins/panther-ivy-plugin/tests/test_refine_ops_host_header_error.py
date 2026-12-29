@@ -5,8 +5,8 @@ test on the standard library's ``udp_impl`` meets ``linux/if_packet.h`` on a hos
 without it), ``ivy_compile`` reads ERROR ``environment_missing``: every error
 diagnostic is a ``cpp_compiler`` error saying an included file was not found,
 although Ivy's front-end check and C++ generation passed. The refiner reads that
-one result as passed and verifies; a compile FAIL, and every other result, keeps
-the diagnose branch. The same reason on a refusal with no such diagnostic (Ivy not
+one result as passed and verifies; only a compile FAIL takes the diagnose
+branch. The same reason on a refusal with no such diagnostic (Ivy not
 importable by the server) is not that result. The refiner holds no
 ``AskUserQuestion``, so its test selection cannot wait for an answer either. The
 toolkit's quick reference orders compile before verify, as the refine skill does.
@@ -30,7 +30,7 @@ PREDICATE = (
 )
 BRANCH = "#### On a missing host header"
 COMPILE_FAIL = "#### On compile FAIL"
-CANNOT_ASK = "#### When you cannot ask"
+SELECT = "#### Step 2: Select the tests"
 
 
 def _between(text: str, start: str, end: str) -> str:
@@ -67,10 +67,11 @@ def test_the_branch_says_generation_passed_and_moves_to_verify() -> None:
     assert "move to Phase 4" in branch
 
 
-def test_any_other_compile_result_keeps_the_diagnose_branch() -> None:
-    branch = _branch()
-    assert "Any other result takes the diagnose branch below" in branch
+def test_only_a_compile_fail_takes_the_diagnose_branch() -> None:
+    branch = " ".join(_branch().split())
+    assert "Only a FAIL `diagnostic_error` takes the diagnose branch below" in branch
     assert "`source: ivy_check`" in branch
+    assert "Any other result takes the diagnose branch below" not in branch
 
 
 def test_the_branch_never_calls_a_step_of_ivy_a_stage() -> None:
@@ -85,13 +86,12 @@ def test_the_phase_4_gate_excepts_that_one_result() -> None:
     assert "linux/if_packet.h" not in gate
 
 
-def test_a_refiner_that_cannot_ask_runs_every_test_and_briefs_in_its_reply() -> None:
+def test_a_refiner_whose_dispatch_names_no_test_runs_every_one_and_names_them() -> None:
     phase_2 = _between(_skill(), "### Phase 2 — Test selection", "### Phase 3 — Compile")
-    section = _between(phase_2, CANNOT_ASK, "#### Step 3: Update state")
-    assert "holds no `AskUserQuestion`" in section
-    assert "every test of the protocol" in section
+    section = _between(phase_2, SELECT, "#### Step 3: Update state")
+    assert "Run the tests the dispatch names. When it names none, run every test of the protocol." in section
+    assert "Ask nothing here" in section
     assert "name each selected test in your reply" in section
-    assert "write the Situation Briefing into the reply" in section
 
 
 def test_the_toolkit_orders_compile_before_verify() -> None:
