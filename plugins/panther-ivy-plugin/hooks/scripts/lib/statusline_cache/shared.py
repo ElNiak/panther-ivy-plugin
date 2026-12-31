@@ -1,62 +1,341 @@
-"""Shared (workspace-scoped) statusline cache writer and readers.
+"""What a statusline write reports, the must-use check, and how every file is read and written.
 
-Handles the active_group-keyed ``statusline.json`` file with fcntl locking
-for cross-process serialization of read-modify-write sequences.
+The homes of the statusline sections (:class:`Partition` here, ``session.SessionFile`` and
+``current_test.CurrentTestFile``) share these: a read that heals an unreadable file, a write
+that replaces a file whole, and an ``fcntl`` lock that serialises read-modify-write sequences
+across processes. The handle (``handle.py``) is their only caller.
+
+**Every write returns a** :class:`WriteOutcome` and none raises to the hook (the crash guard's
+contract): a failure is an outcome with ``written=False`` and a ``reason``, and a file rebuilt
+from the skeleton is an outcome with ``rebuilt=True``, so the calling hook's line says what the
+write did.
+
+**And the hook has to read it.** Every result a verb of the handle returns is noted, and the
+emit layer (``lib/hook_utils/io.py``) asks, at the hook's one emit, for those the hook never
+read: :func:`take_unread_writes`. It finds this module by its name in ``sys.modules``.
 """
 
 # pyright: reportMissingTypeArgument=false
 from __future__ import annotations
 
 import fcntl
+import functools
+import inspect
 import json
 import os
 import tempfile
-from datetime import datetime, timezone
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple, TypeVar
 
-from lib.statusline_cache.paths import (
-    CACHE_VERSION,
-    _normalize_active_group,
-    _resolve_active_group,
-    cache_path_for,
-)
+from lib.private_files import make_private_folder, private_opener
+from lib.statusline_cache.paths import CACHE_VERSION, _cache_path_for
 
-_SECTIONS_WITH_TIMESTAMP = frozenset({"mcp", "lsp"})
+_T = TypeVar("_T")
+
+# The ``reason`` values a caller can see besides ``write failed: <ExcType>``.
+# One reason for no Workspace root, whether the resolver found nothing or found
+# a root with no ``protocol-testing/`` at or above it (Statusline Repair ticket
+# 18, plan-time ruling P1). It read ``no workspace`` until then, and the
+# glossary's **Workspace** is the group selection.
+NO_WORKSPACE_ROOT = "no workspace root"
+NOTHING_TO_WRITE = "nothing to write"
+NOTHING_TO_CLEAR = "nothing to clear"
+# A ``skip_if`` write whose predicate held under the lock: nothing was written.
+UNCHANGED = "unchanged"
+UNSAFE_SESSION_ID = "unsafe session id"
 
 
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+@dataclass(frozen=True)
+class WriteOutcome:
+    """What one statusline write did, for the calling hook to report.
 
+    The hook composes its ``systemMessage`` from these fields at the emit site:
+    ``recorded <x> to <path>`` only when ``written``, otherwise ``<x> not
+    recorded (<reason>)``, and :attr:`rebuild_clause` after it. The T1 text
+    stays a literal at the emit site because the write-discipline lint follows
+    string assignments, not return values; the rebuild clause is not T1, so it
+    is composed once, here.
 
-def _read_cache(path: Path) -> dict:
-    """Read and return the cache JSON, or a fresh skeleton if missing/corrupt.
-
-    Assumes the caller already holds the sibling ``statusline.lock`` exclusive
-    lock; no per-file lock is taken here because ``os.replace`` atomicity
-    already prevents torn reads of the JSON body.
+    Attributes:
+        path: The file the write targeted, whether or not it landed. ``None``
+            when no Workspace root resolved, when nothing was asked of the
+            write, or when resolving the path itself failed.
+        written: True only when the new content reached ``path``.
+        reason: Why nothing was written: ``"no workspace root"``, ``"nothing to
+            write"``, ``"nothing to clear"``, ``"unchanged"``, ``"unsafe
+            session id"`` (a section of the session's own files), ``"write
+            failed: <ExcType>"``, or a refusal that names the section.
+            ``None`` when written.
+        previous: What was there, as read under the lock: each section the
+            write named, or the clear removed, mapped to its prior value
+            (``None`` when absent or not a dict). ``None`` when no file was
+            looked at. A rebuilt file had no readable prior values, so they
+            read ``None``. :meth:`prior` gives one section's.
+        rebuilt: True when an EXISTING file was unparseable, not a JSON object,
+            or of another ``version``, and was replaced by a fresh skeleton
+            carrying this write. A missing file is not a rebuild, and a rebuild
+            whose write then failed replaced nothing, so it reads False.
+        sections_lost: How many non-``version`` top-level keys the rebuild
+            dropped: ``0`` when nothing was rebuilt or the body was not an
+            object, the count for another version's object, ``None`` when the
+            file was unparseable and its keys cannot be counted.
     """
-    if not path.exists():
-        return {"version": CACHE_VERSION}
+
+    path: Path | None
+    written: bool
+    reason: str | None = None
+    previous: dict | None = None
+    rebuilt: bool = False
+    sections_lost: int | None = 0
+
+    def __getattribute__(self, name: str):
+        """Note a read of ``written``, ``reason`` or ``rebuild_clause`` (ticket 39).
+
+        A frozen dataclass's fields are plain attributes, so nothing else can
+        observe a read of them; this leaves every constructor and caller as it
+        was. ``previous``, ``path``, ``rebuilt`` and ``sections_lost`` mark
+        nothing: reading them says nothing about what the line said.
+        """
+        if name in _READ_FIELDS:
+            _mark_read(self, name)
+        return object.__getattribute__(self, name)
+
+    def prior(self, section: str) -> dict | None:
+        """The value ``section`` had before this write.
+
+        Args:
+            section: A section the write or the clear named.
+
+        Returns:
+            Its prior value, or ``None`` when there was none to read.
+        """
+        return (self.previous or {}).get(section)
+
+    @property
+    def rebuild_clause(self) -> str:
+        """The clause a hook's line gains when this write rebuilt a cache file.
+
+        Ticket 06's rulings Q2 and Q7: the self-heal stays, and the loss is on
+        the calling hook's line.
+
+        Returns:
+            ``"; replaced unreadable cache at <path>, N section(s) lost"``, or
+            ``"…, its contents lost"`` when the file was unparseable and its
+            sections cannot be counted; ``""`` when nothing was rebuilt.
+        """
+        if not self.rebuilt:
+            return ""
+        lost = (
+            f"{self.sections_lost} section(s) lost"
+            if self.sections_lost is not None
+            else "its contents lost"
+        )
+        return f"; replaced unreadable cache at {self.path}, {lost}"
+
+
+# --- The must-use check (Statusline Repair ticket 39) -----------------------
+#
+# Ticket 30's rulings (user): a result counts as read once the hook reads
+# ``written``, ``reason`` or ``rebuild_clause``, and a result that rebuilt a
+# cache file must also have its ``rebuild_clause`` read (ruling 4). The emit
+# layer reports one that was not as a ``WARN:`` on the hook's line (ruling 5).
+# The dependency stays one-way: this module imports nothing from
+# ``lib.hook_utils``, and ``io.py`` finds it through ``sys.modules`` only.
+
+#: The words every report of an unread result carries, so a test can find them.
+UNREAD_WRITE_MARK = "write result unread"
+
+_READ_FIELDS = frozenset({"written", "reason", "rebuild_clause"})
+
+
+class UnreadWrite(NamedTuple):
+    """A returned result its hook never read, as the emit layer reports it.
+
+    Attributes:
+        sections: The section(s) the call named, joined with ``+`` as the T1
+            lines join them (``mcp+lsp``); ``?`` for a call that names none.
+        rebuilt: True when the write rebuilt a cache file, so the line owed
+            :attr:`WriteOutcome.rebuild_clause`.
+        path: The file the write targeted, as :attr:`WriteOutcome.path`.
+    """
+
+    sections: str
+    rebuilt: bool
+    path: Path | None
+
+
+class _Noted:
+    """One returned result, held strongly, with its sections and what was read."""
+
+    __slots__ = ("outcome", "sections", "read", "taken")
+
+    def __init__(self, outcome: WriteOutcome, sections: str) -> None:
+        self.outcome = outcome
+        self.sections = sections
+        self.read: set[str] = set()
+        self.taken = False
+
+    def unread(self) -> bool:
+        if not self.read:
+            return True
+        return bool(self.outcome.rebuilt) and "rebuild_clause" not in self.read
+
+
+# Keyed by ``id()`` because a ``WriteOutcome`` cannot be hashed (``previous``
+# is a dict), and holding the result STRONGLY: a hook that discards its result
+# drops the last other reference to it, which is the very case to report. A
+# hook is one short process, so nothing accumulates; the suite resets it per
+# test (``tests/conftest.py``).
+_NOTED: dict[int, _Noted] = {}
+
+
+def _mark_read(outcome: WriteOutcome, name: str) -> None:
+    entry = _NOTED.get(id(outcome))
+    if entry is not None and entry.outcome is outcome:
+        entry.read.add(name)
+
+
+def _sections_named(signature: inspect.Signature, args: tuple, kwargs: dict) -> str:
+    """The section(s) a verb was asked for: its ``section`` or ``sections`` argument."""
+    asked = signature.bind(*args, **kwargs).arguments
+    if "section" in asked:
+        return str(asked["section"])
+    return "+".join(str(name) for name in asked.get("sections") or ()) or "?"
+
+
+def _tracks_write_outcome(fn: Callable[..., WriteOutcome]) -> Callable[..., WriteOutcome]:
+    """Note the result a verb of the handle returns to its caller.
+
+    Applied to every verb that returns a :class:`WriteOutcome`, and to nothing a verb
+    calls, so that one call leaves one note;
+    ``tests/test_statusline_write_result_check.py`` holds each of them to it,
+    so a verb added later cannot return untracked.
+    """
+    signature = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        outcome = fn(*args, **kwargs)
+        _NOTED[id(outcome)] = _Noted(outcome, _sections_named(signature, args, kwargs))
+        return outcome
+
+    wrapper._tracks_write_outcome = True  # type: ignore[attr-defined]
+    return wrapper
+
+
+def take_unread_writes() -> list[UnreadWrite]:
+    """Hand over every noted result the hook has not read, each once.
+
+    The emit layer calls this at the hook's emit, and ``run_hook_main`` again
+    after ``main`` returns, so a result is reported where it was first found
+    unread and never twice.
+
+    Returns:
+        One :class:`UnreadWrite` per unread result not taken before, oldest
+        first.
+    """
+    unread: list[UnreadWrite] = []
+    for entry in _NOTED.values():
+        if entry.taken or not entry.unread():
+            continue
+        entry.taken = True
+        unread.append(
+            UnreadWrite(entry.sections, bool(entry.outcome.rebuilt), entry.outcome.path)
+        )
+    return unread
+
+
+def forget_write_results() -> None:
+    """Drop every noted result. For a test process, which runs many hooks' writes."""
+    _NOTED.clear()
+
+
+def _failed(path: Path | None, exc: BaseException) -> WriteOutcome:
+    """The outcome of a write that raised: nothing landed, and why."""
+    return WriteOutcome(path=path, written=False, reason=f"write failed: {type(exc).__name__}")
+
+
+class _CacheRead(NamedTuple):
+    """What :func:`_read_cache` found: the body to write back, and any rebuild."""
+
+    data: dict
+    rebuilt: bool = False
+    sections_lost: int | None = 0
+    #: The body of a file of another ``version``, which ``data`` stands in for.
+    other_version: dict | None = None
+
+    def landed(self, path: Path, previous: dict | None) -> WriteOutcome:
+        """The outcome of a write of ``data`` to ``path`` that completed."""
+        return WriteOutcome(
+            path=path,
+            written=True,
+            previous=previous,
+            rebuilt=self.rebuilt,
+            sections_lost=self.sections_lost,
+        )
+
+
+# Top-level keys of a cache file that are not sections: the schema version and
+# ``root``, the Workspace root the file is keyed on, stamped by every write so
+# the SessionStart sweep can tell a dead workspace's directory from a live one.
+# A rebuild does not count them as sections lost, and no section takes a name
+# of theirs.
+_FILE_KEYS = frozenset({"version", "root"})
+
+
+def _read_cache(path: Path) -> _CacheRead:
+    """Read the cache JSON, or a fresh skeleton if missing or unreadable as a cache.
+
+    Assumes the caller already holds the sibling ``statusline.json.lock``
+    exclusive lock; no per-file lock is taken here because ``os.replace``
+    atomicity already prevents torn reads of the JSON body.
+
+    The skeleton self-heal stays (ticket 06 Q2); what changed is that it is
+    reported. A file that exists but is unparseable (``ValueError``: a JSON
+    error or bytes that are not text), not a JSON object, or of another
+    ``version`` (absent included) comes back ``rebuilt``, with the count of the
+    sections it held (keys outside :data:`_FILE_KEYS`) — ``None`` for an
+    unparseable one, whose keys cannot be counted. A missing file is not a
+    rebuild. Any other ``OSError``
+    on an existing file (it cannot be read) is raised, not rebuilt over: a
+    writer that replaced a file it could not see would destroy it unread.
+
+    Returns:
+        A :class:`_CacheRead`; readers use its ``data`` alone.
+    """
     try:
         with open(path) as f:
             data = json.load(f)
-        if not isinstance(data, dict):
-            return {"version": CACHE_VERSION}
-        if data.get("version") != CACHE_VERSION:
-            return {"version": CACHE_VERSION}
-        return data
-    except (OSError, json.JSONDecodeError):
-        return {"version": CACHE_VERSION}
+    except FileNotFoundError:
+        return _CacheRead({"version": CACHE_VERSION})
+    except ValueError:
+        return _CacheRead({"version": CACHE_VERSION}, rebuilt=True, sections_lost=None)
+    if not isinstance(data, dict):
+        return _CacheRead({"version": CACHE_VERSION}, rebuilt=True)
+    if data.get("version") != CACHE_VERSION:
+        lost = sum(1 for key in data if key not in _FILE_KEYS)
+        return _CacheRead(
+            {"version": CACHE_VERSION},
+            rebuilt=True,
+            sections_lost=lost,
+            other_version=data,
+        )
+    return _CacheRead(data)
 
 
 def _atomic_write(path: Path, data: dict) -> None:
     """Write ``data`` to ``path`` atomically via tempfile + rename.
 
-    Assumes the caller holds the sibling ``statusline.lock`` exclusive lock.
-    The ``os.replace`` at the end is itself atomic, so readers without the
-    lock still observe either the pre-write or post-write file — never a
+    Assumes the caller holds the sibling ``statusline.json.lock`` exclusive
+    lock. The ``os.replace`` at the end is itself atomic, so readers without
+    the lock still observe either the pre-write or post-write file — never a
     partial write.
+
+    Raises whatever the write raised, after unlinking the temp file. It caught
+    ``OSError`` alone and swallowed it until ticket 12, so a ``TypeError`` from
+    ``json.dump`` left a ``.statusline-*.json.tmp`` beside the cache and a
+    failed write looked, to every caller, like one that landed.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
@@ -68,14 +347,19 @@ def _atomic_write(path: Path, data: dict) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_name, path)
-    except OSError:
+    except BaseException:
+        # Any exception, not only OSError: the temp file is garbage whatever
+        # interrupted it. Re-raised, so the caller reports the failure.
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
+        raise
 
 
-def _with_cache_lock(path: Path, fn: "Callable[[], None]") -> None:
+def _with_cache_lock(
+    path: Path, fn: Callable[[], _T], *, opener: Callable[[str, int], int] | None = None
+) -> _T:
     """Run ``fn()`` while holding an exclusive lock on a sibling lockfile.
 
     Cross-process serialization of the read-modify-write sequence. Without
@@ -87,10 +371,14 @@ def _with_cache_lock(path: Path, fn: "Callable[[], None]") -> None:
     Args:
         path: Cache file path. The lock is taken on ``<path>.lock``.
         fn: Zero-arg callable executed while the lock is held.
+        opener: What opens the lockfile, as ``open`` takes it.
+
+    Returns:
+        Whatever ``fn`` returns.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(path.suffix + ".lock")
-    with open(lock_path, "a") as lockf:
+    with open(lock_path, "a", opener=opener) as lockf:
         fcntl.flock(lockf.fileno(), fcntl.LOCK_EX)
         try:
             return fn()
@@ -98,261 +386,47 @@ def _with_cache_lock(path: Path, fn: "Callable[[], None]") -> None:
             fcntl.flock(lockf.fileno(), fcntl.LOCK_UN)
 
 
-def update_sections(
-    workspace_root: str,
-    sections: dict,
-    *,
-    active_group: str | None = None,
-) -> None:
-    """Atomically merge multiple sections into the cache in one write.
-
-    Hooks that touch several sections at once (e.g. setting both ``workflow``
-    and ``workspace.protocol`` when a skill activates) should use this rather
-    than calling :func:`update_section` repeatedly — it avoids re-reading the
-    cache file per section and collapses the work into one lock acquisition.
+def _with_session_file_lock(path: Path, fn: Callable[[], _T]) -> _T:
+    """:func:`_with_cache_lock` for a file in a Session folder, which only its owner reads.
 
     Args:
-        workspace_root: Absolute path to the Ivy workspace root.
-        sections: Mapping from section name to the fields to merge into it.
-            Sections in :data:`_SECTIONS_WITH_TIMESTAMP` receive
-            ``last_checked_at`` automatically when not supplied.
-        active_group: The current ``ivy_workspace`` selection. When ``None``
-            the cache write goes to the :data:`_DEFAULT_GROUP` partition.
-    """
-    if not workspace_root or not sections:
-        return
-    try:
-        path = cache_path_for(workspace_root, active_group)
-
-        def _apply() -> None:
-            cache = _read_cache(path)
-            for section, data in sections.items():
-                if not section or not isinstance(data, dict):
-                    continue
-                existing = cache.get(section)
-                merged = {**existing, **data} if isinstance(existing, dict) else dict(data)
-                if section in _SECTIONS_WITH_TIMESTAMP and "last_checked_at" not in merged:
-                    merged["last_checked_at"] = _now_iso()
-                cache[section] = merged
-            cache["version"] = CACHE_VERSION
-            _atomic_write(path, cache)
-
-        _with_cache_lock(path, _apply)
-    except Exception:
-        pass
-
-
-def update_section(
-    workspace_root: str,
-    section: str,
-    data: dict,
-    *,
-    active_group: str | None = None,
-) -> None:
-    """Merge ``data`` into ``section`` of the workspace's statusline cache.
-
-    The cache file is created on first write. Concurrent writers from
-    different hooks serialize on a sibling ``statusline.lock`` file so that
-    two simultaneous writes to different sections do not silently overwrite
-    each other.
-
-    Sections in :data:`_SECTIONS_WITH_TIMESTAMP` automatically receive a
-    ``last_checked_at`` field set to the current UTC time unless the caller
-    already provided one. Callers needing freshness tracking for other
-    sections should include the field explicitly.
-
-    Args:
-        workspace_root: Absolute path to the Ivy workspace root.
-        section: Top-level cache key (``"workspace"``, ``"workflow"``,
-            ``"mcp"``, ``"lsp"``, ``"test_file"``).
-        data: Fields to set on the section. Replaces any existing value for
-            the same keys; unspecified keys on the prior section are preserved.
-        active_group: The current ``ivy_workspace`` selection (e.g. ``"bgp"``).
-            When ``None`` the cache write goes to the :data:`_DEFAULT_GROUP`
-            partition; same-protocol sessions then share state while different
-            protocols stay isolated.
-    """
-    if not workspace_root or not section:
-        return
-    try:
-        path = cache_path_for(workspace_root, active_group)
-
-        def _apply() -> None:
-            cache = _read_cache(path)
-            existing = cache.get(section)
-            merged = {**existing, **data} if isinstance(existing, dict) else dict(data)
-            if section in _SECTIONS_WITH_TIMESTAMP and "last_checked_at" not in merged:
-                merged["last_checked_at"] = _now_iso()
-            cache[section] = merged
-            cache["version"] = CACHE_VERSION
-            _atomic_write(path, cache)
-
-        _with_cache_lock(path, _apply)
-    except Exception:
-        # Statusline cache is best-effort; never let it break a hook.
-        pass
-
-
-def clear_section(
-    workspace_root: str,
-    section: str,
-    *,
-    active_group: str | None = None,
-) -> None:
-    """Remove ``section`` from the workspace's statusline cache.
-
-    Hooks use this when they want a section to fall back to the cold-start
-    visual (no key set → renderer shows the dim ``?`` or skips the segment)
-    without wiping the entire cache (which :func:`clear_cache` does and
-    which would lose unrelated keys like ``workspace`` and ``active_skill``).
-
-    No-op when the cache file does not yet exist or already lacks the
-    section. Acquires the same sibling lockfile as :func:`update_section`
-    so a concurrent writer in a different hook cannot race a partial read.
-
-    Args:
-        workspace_root: Absolute path to the Ivy workspace root.
-        section: Top-level cache key to remove.
-        active_group: The current ``ivy_workspace`` selection. When ``None``
-            the clear targets the :data:`_DEFAULT_GROUP` partition.
-    """
-    if not workspace_root or not section:
-        return
-    try:
-        path = cache_path_for(workspace_root, active_group)
-        if not path.exists():
-            return
-
-        def _apply() -> None:
-            cache = _read_cache(path)
-            if section not in cache:
-                return
-            del cache[section]
-            cache["version"] = CACHE_VERSION
-            _atomic_write(path, cache)
-
-        _with_cache_lock(path, _apply)
-    except Exception:
-        # Statusline cache is best-effort; never let it break a hook.
-        pass
-
-
-def _resolve_workspace_root() -> str:
-    """Resolve the panther_ivy directory without importing hook_utils.
-
-    hook_utils uses PEP 604 (``dict | None``) annotations which fail at
-    module-import time on Python < 3.10. This helper inlines the walk-up
-    logic so statusline cache updates work under any Python that can
-    import the standard library — the plugin's deployed runtime is
-    3.10+, but nothing here should rely on that.
+        path: The session's file, at the top level of its Session folder.
+        fn: Zero-arg callable executed while the lock is held.
 
     Returns:
-        Absolute path to the panther_ivy directory containing
-        ``protocol-testing/``, or ``""`` when not found.
+        Whatever ``fn`` returns.
     """
-    ws_env = os.environ.get("IVY_WORKSPACE_ROOT", "").strip()
-    if ws_env and os.path.isdir(os.path.join(ws_env, "protocol-testing")):
-        return ws_env
-
-    check = os.getcwd()
-    for _ in range(10):
-        candidate = os.path.join(
-            check, "panther", "plugins", "services", "testers", "panther_ivy"
-        )
-        if os.path.isdir(os.path.join(candidate, "protocol-testing")):
-            return candidate
-        if os.path.basename(check) == "panther_ivy" and \
-                os.path.isdir(os.path.join(check, "protocol-testing")):
-            return check
-        parent = os.path.dirname(check)
-        if parent == check:
-            break
-        check = parent
-    return ""
+    make_private_folder(path.parent)
+    return _with_cache_lock(path, fn, opener=private_opener)
 
 
-def update_from_hook(
-    section: str,
-    data: dict,
-    *,
-    active_group: str | None = None,
-) -> None:
-    """Convenience wrapper for hooks: resolve workspace root and update cache.
+class Partition:
+    """The home of a per-protocol section: the workspace's cache file for the group.
 
-    Silently no-ops when the workspace cannot be resolved. Hooks that already
-    know their workspace root should prefer :func:`update_section` directly;
-    hooks that touch multiple sections should use
-    :func:`update_sections_from_hook` to avoid redundant reads.
-
-    The ``active_group`` parameter, when ``None``, lands the write in the
-    :data:`_DEFAULT_GROUP` partition — preserving the pre-partitioning
-    behaviour for hooks that have not yet been updated to thread an
-    explicit ``ivy_workspace`` selection. Hooks that want
-    per-protocol partitioning compute the group themselves (typically
-    via :func:`_resolve_active_group`) and pass it here, or call
-    :func:`update_section` directly.
-
-    Args:
-        section: Cache section name (e.g. ``"mcp"``, ``"workflow"``).
-        data: Fields to merge into the section.
-        active_group: Explicit ``ivy_workspace`` selection. ``None``
-            (default) → :data:`_DEFAULT_GROUP` partition.
+    Two sessions of one workspace that selected the same group share the file, so it is keyed on
+    the Workspace root and the group, and no session is named. The renderer's
+    ``statusline_cache_path`` computes the same path.
     """
-    ws_root = _resolve_workspace_root()
-    if not ws_root:
-        return
-    update_section(ws_root, section, data, active_group=active_group)
 
+    per_session = False
+    #: The hook that clears a section decides by what it read in the file, and a clear is also
+    #: what heals a file of another version, so its read must see such a file's sections.
+    reads_other_versions = True
+    locked = staticmethod(_with_cache_lock)
+    load = staticmethod(_read_cache)
 
-def update_sections_from_hook(
-    sections: dict,
-    *,
-    active_group: str | None = None,
-) -> None:
-    """Batched variant of :func:`update_from_hook` for multi-section writes."""
-    ws_root = _resolve_workspace_root()
-    if not ws_root:
-        return
-    update_sections(ws_root, sections, active_group=active_group)
+    @staticmethod
+    def path(root: str, session_id: str, group: str) -> Path:
+        """The group's cache file under ``root``'s Workspace root."""
+        return _cache_path_for(root, group)
 
+    @staticmethod
+    def sections(body: dict, group: str) -> dict:
+        """The part of ``body`` that maps section names to values: all of it."""
+        return body
 
-def read_section_from_hook(
-    section: str,
-    *,
-    active_group: str | None = None,
-) -> dict | None:
-    """Convenience reader: resolve workspace root and return a cache section.
-
-    Mirrors :func:`update_from_hook` for the read path. Used by hooks
-    that need to compare current state against the last-known statusline
-    value (e.g. the mid-session workspace-change hook computes
-    ``(was: <prev>)`` from this).
-
-    Args:
-        section: Cache section name (e.g. ``"workspace"``, ``"mcp"``).
-        active_group: Explicit ``ivy_workspace`` selection. ``None``
-            (default) reads from the :data:`_DEFAULT_GROUP` partition.
-
-    Returns:
-        The section dict, or ``None`` when the workspace cannot be
-        resolved or the cache/section is missing or non-dict.
-    """
-    ws_root = _resolve_workspace_root()
-    if not ws_root:
-        return None
-    try:
-        path = cache_path_for(ws_root, active_group)
-        cache = _read_cache(path)
-        section_data = cache.get(section)
-        return section_data if isinstance(section_data, dict) else None
-    except Exception:
-        return None
-
-
-def clear_cache(workspace_root: str, active_group: str | None = None) -> None:
-    """Delete the cache file for ``workspace_root``. Used for test setup."""
-    try:
-        path = cache_path_for(workspace_root, active_group)
-        path.unlink()
-    except (OSError, FileNotFoundError):
-        pass
+    @staticmethod
+    def stamp(body: dict, key: str) -> None:
+        """Mark ``body`` with its version and the Workspace root its directory's name hashes."""
+        body["version"] = CACHE_VERSION
+        body["root"] = key

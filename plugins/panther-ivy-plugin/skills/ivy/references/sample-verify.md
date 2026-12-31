@@ -11,9 +11,9 @@ Per workflow tag (Option 2.2-ii from the design plan):
 | review (`ivy-reviewer-agent`) | yes | digests carry coverage tables, file:line citations, RFC quotes — assertion-dense |
 | refine (`ivy-refiner-agent`) | yes | digests carry verification verdicts and counterexample interpretations |
 | experiment (`ivy-experimenter-agent`) | yes | digests carry trace-analysis classifications and pcap-cross-validated wire claims |
-| scaffold (`ivy-builder-agent`) | yes | digests carry layer-completeness claims, scaffold paths |
-| triage (`ivy-triage-agent`) | skipped at orchestrator | G7 (post-diagnose) + G8 (post-fix) inline gates inside `triage-ops` already cover triage claims; orchestrator gate would double-check |
-| meta (`ivy-meta-agent`) | skipped | editorial output (implementer + 2 reviewers), not assertion-dense |
+| build (`ivy-builder-agent`) | yes | digests carry layer-completeness claims, scaffold paths |
+| triage (`ivy-triage-agent`) | skipped at orchestrator | G7 (the diagnosis) and G8 (the repair), which the loop votes on when triage returns, already cover triage claims; orchestrator gate would double-check |
+| meta (`ivy-meta-agent`) | skipped | editorial output (an edit and its two audits), not assertion-dense |
 
 ## What counts as an assertable claim
 
@@ -28,7 +28,7 @@ Pick `N = min(3, ceil(claim_count / 5))` highest-leverage claims. The "highest-l
 | Claim type | Verification |
 |---|---|
 | file:line citation | `Read(file, offset=line)` and confirm content matches |
-| RFC quote | `ivy_rfc(mode="section")` or grep against the cached RFC text |
+| RFC quote | `ivy_rfc(mode="section", analyze=false)`, so the section's text comes first, or grep against the cached RFC text |
 | count (coverage %, file count) | re-run the producing tool (`ivy_coverage(mode="stats")`, `ls \| wc -l`) |
 | file existence | `ls` or `Read` (Read errors confirm absence) |
 
@@ -70,9 +70,9 @@ Each gate firing emits journal entries via `ivy_workflow_state(action="append_jo
 
 - Before sampling: `progress{kind: "sample_verify_start", workflow: "<name>", claim_count: <int>, sampled: <N>}`
 - Per-claim verdict: `progress{kind: "sample_verdict", verdict: "PASS"|"FAIL"|"ABSTAIN", claim_summary: "<short>"}`
-- On reject + re-dispatch: `decision{summary: "Re-dispatch <agent> after SAMPLE_FAIL", context: "<falsifying evidence>"}`
+- On reject + re-dispatch: `progress{kind: "escalation", summary: "Re-dispatch <agent> after SAMPLE_FAIL", context: "<falsifying evidence>"}`
 
-These reuse the cluster-7 structured `progress` payload schema so `/nct-observability` surfaces them natively.
+These reuse the cluster-7 structured `progress` payload schema so the journal (`ivy_workflow_state(action="get_journal")`) surfaces them alongside the other structured `progress` kinds.
 
 ## Relationship to other rules
 

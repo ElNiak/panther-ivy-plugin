@@ -3,32 +3,45 @@
     "ivy-tools": {
       "command": "bash",
       "args": [
+        "-p",
         "${CLAUDE_PLUGIN_ROOT}/scripts/start-ivy-server.sh",
         "--mode",
         "mcp"
       ],
       "env": {
-        "CLAUDE_SESSION_ID": "",
         "IVY_LSP_LOG_LEVEL": "${user_config.log_level}",
         "IVY_LSP_DEBUG_LOG": "1",
-        "IVY_LSP_MAX_CONCURRENT_TOOLS": "4",
-        "IVY_LSP_FAST_INDEX_WORKERS": "4",
-        "IVY_LSP_PARSE_WORKERS": "4",
-        "IVY_LSP_BULK_WORKERS": "4",
-        "IVY_LSP_COMPILE_WORKERS": "2",
-        "IVY_LSP_PREWARM_MODEL": "1",
-        "IVY_LSP_PREWARM_GRAPH": "1"
+        "IVY_OBSERVABILITY_LOG_LEVEL": "${user_config.observability_log_level}",
+        "CLAUDE_PLUGIN_OPTION_FORCE_REINSTALL": "${user_config.force_reinstall}",
+        "CLAUDE_PLUGIN_OPTION_OBSERVABILITY_ENABLED": "${user_config.observability_enabled}",
+        "CLAUDE_PLUGIN_OPTION_STARTING_WORKSPACE": "${user_config.starting_workspace}",
+        "CLAUDE_PLUGIN_OPTION_PERFORMANCE_PROFILE": "${user_config.performance_profile}",
+        "CLAUDE_PLUGIN_OPTION_TOOL_TIMEOUT_SCALE": "${user_config.tool_timeout_scale}",
+        "CLAUDE_PLUGIN_OPTION_ENABLE_RFC_OFFLINE": "${user_config.enable_rfc_offline}",
+        "CLAUDE_PLUGIN_OPTION_ENABLE_PREWARM_MODEL": "${user_config.enable_prewarm_model}",
+        "CLAUDE_PLUGIN_OPTION_ENABLE_PREWARM_GRAPH": "${user_config.enable_prewarm_graph}"
       }
     },
     "serena": {
       "command": "bash",
       "args": [
+        "-p",
         "${CLAUDE_PLUGIN_ROOT}/scripts/start-serena.sh"
       ],
       "env": {
-        "CLAUDE_SESSION_ID": "",
         "IVY_LSP_LOG_LEVEL": "${user_config.log_level}",
-        "PANTHER_IVY_ENABLE_SERENA": "${user_config.enable_serena}"
+        "IVY_LSP_ACTIVITY_LEVEL": "file",
+        "IVY_LSP_DEBUG_LOG": "1",
+        "IVY_OBSERVABILITY_LOG_LEVEL": "${user_config.observability_log_level}",
+        "IVY_LSP_DEBOUNCE_DELAY": "0.15",
+        "CLAUDE_PLUGIN_OPTION_ENABLE_SERENA": "${user_config.enable_serena}",
+        "CLAUDE_PLUGIN_OPTION_OBSERVABILITY_ENABLED": "${user_config.observability_enabled}",
+        "CLAUDE_PLUGIN_OPTION_STARTING_WORKSPACE": "${user_config.starting_workspace}",
+        "CLAUDE_PLUGIN_OPTION_PERFORMANCE_PROFILE": "${user_config.performance_profile}",
+        "CLAUDE_PLUGIN_OPTION_TOOL_TIMEOUT_SCALE": "${user_config.tool_timeout_scale}",
+        "CLAUDE_PLUGIN_OPTION_ENABLE_RFC_OFFLINE": "${user_config.enable_rfc_offline}",
+        "CLAUDE_PLUGIN_OPTION_ENABLE_PREWARM_MODEL": "${user_config.enable_prewarm_model}",
+        "CLAUDE_PLUGIN_OPTION_ENABLE_PREWARM_GRAPH": "${user_config.enable_prewarm_graph}"
       }
     }
   }

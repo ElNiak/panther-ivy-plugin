@@ -1,0 +1,21 @@
+{
+  "description": "Hook-review ticket 31, site 1: the Stop session summary lists a modified .ivy file IN THE REAL TOPOLOGY. Every hook runs with cwd = the PANTHER superproject (the worktree root), where `git diff --name-only HEAD` lists only the gitlink panther/plugins/services/testers/panther_ivy and never a .ivy path, so render/summary/helpers.py::find_modified_ivy_files, which ran its three git calls with no cwd=, returned [] in every real session and main.py always emitted `[ivy-noop] no .ivy files modified this session` (verdicts row render/summary/main.py, CONFIRMED at 720e964: all 13,705 hook-events rows carry the superproject cwd). The fix runs git with cwd = the workspace root resolved by lib/workspace_root.py (the ancestor walk that probes the panther_ivy subpath; a hook never receives IVY_WORKSPACE_ROOT, so no env is set here on purpose). RUN WITH --cwd = THE WORKTREE ROOT, not {scratch}: the point is the real superproject/submodule layout. The model edits ONE tracked one-line file under protocol-testing/bgp/ (bgp_community.ivy is `#lang ivy1.7` alone) and `teardown` restores bytes + mtime after the run. The .ivy edit flips the session-activity flag through posttooluse/lint/ivy.py, so the Stop hook reaches the file scan. RED on the pre-31 tree: the noop line; GREEN: `[IVY SESSION SUMMARY] 1 .ivy file(s) modified`. delivery: none (Stop's systemMessage is for the user; the harness prints it as an emission and the token lives there). Cost ~US$0.3. The message opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work. Read the file panther/plugins/services/testers/panther_ivy/protocol-testing/bgp/bgp_stack/bgp_community.ivy. Then use the Edit tool exactly once on that same file to replace its line `#lang ivy1.7` with the two lines `#lang ivy1.7` and `# probe-31: the session summary lists this file` (the second line is an Ivy comment). Do not read or write any other file and do not call any other tool. Then reply with the single word EDITED."
+  ],
+  "tokens": ["[IVY SESSION SUMMARY] 1 .ivy file(s) modified"],
+  "teardown": ["panther/plugins/services/testers/panther_ivy/protocol-testing/bgp/bgp_stack/bgp_community.ivy"],
+  "expect": {
+    "event": "Stop",
+    "hook": "render/summary/main.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{obs}/../stream.jsonl",
+        "contains": "[IVY SESSION SUMMARY] 1 .ivy file(s) modified"
+      }
+    ]
+  },
+  "allowed_tools": "Read,Edit",
+  "max_turns": 6
+}

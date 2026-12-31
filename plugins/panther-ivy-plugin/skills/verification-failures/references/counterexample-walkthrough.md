@@ -4,10 +4,7 @@ Step-by-step workflow for reading counterexample traces, diagnosing the root cau
 
 ## When this walkthrough applies
 
-Use this walkthrough when `ivy_verify` output contains either:
-
-- **`counterexample`**: structured dict with `assertion`, `assertion_line`, and `steps` (parsed from raw `ivy_check` output).
-- **`counterexample_trace`**: human-readable formatted trace with step-by-step state changes.
+Use this walkthrough when an `ivy_verify` reply carries a `### Counterexample` section: the human-readable trace (the result's `counterexample_trace`) with step-by-step state changes. The reply header beside it reads `**Outcome**: FAIL` and names the failing isolates on its `**Failed checks**` line. The result's structured `counterexample` dict (`assertion`, `assertion_line`, `steps`) is not written into the reply; the trace carries the same steps.
 
 If verification fails but no counterexample is present, the failure is likely a type error, unresolved symbol, or Z3 timeout — load the `methodology` skill instead.
 
@@ -70,7 +67,7 @@ Use `ivy_model_info` to understand the symbol's definition, or `Grep` to find it
 ### Step 5: View state machine context
 
 ```
-ivy_visualize(view="state_machine", test_file="path/to/test.ivy")
+ivy_visualize(mode="state_machine", relative_path="path/to/test.ivy")
 ```
 
 This shows all states and transitions, helping you spot whether the counterexample trace represents a valid but unguarded path through the state machine.
@@ -78,7 +75,7 @@ This shows all states and transitions, helping you spot whether the counterexamp
 ### Step 6: Check related coverage
 
 ```
-ivy_coverage(mode="gaps", test_file="path/to/test.ivy")
+ivy_coverage(mode="gaps", relative_path="path/to/test.ivy")
 ```
 
 Look for unguarded state variables or orphaned monitors that relate to the failing assertion. The counterexample often exploits a gap that this tool can identify.

@@ -1,0 +1,36 @@
+{
+  "description": "The G0b directive's UNSOUND override is an accept, journalled as the hold's answer and nothing else. The directive's option (b) used to tell the model to append a `decision{kind=g0b_override}` row; a `decision` row is a determination's pointer, and an override settles no determination, so the option now spells the hold's answer, `gate_verdict{gate: \"g0b\", verdict: \"sound\", vote: \"user\"}`, with the gate id in lower case as the hold reads it, and says to append nothing else: a user answer whose gate id is written `G0b` is skipped by the hold, which then never releases. The TOKEN is a phrase only the new directive contains: RED on the old tree, no delivery carries it. The flow is g0b-digest's, TWO-PHASE with seed.fork false: the seed turn writes an OWNED active-workflow flag (session_id {sid}, far-future last_activity) and a plan file; the run turns are one REAL ivy_workflow_state append_journal of plan_approved (real, because the G0b predicate fails closed without the watermark the PreToolUse hook writes for THIS session), one Bash `echo g0b-probe`, on which only the G0b registration matches, and then the user's answer: the critics' vote as text and the choice of option (b). WHAT IS MEASURED: the directive reaches the parent with the token; after the answer the journal holds one g0b `gate_verdict` with vote `user` and verdict `sound`, and no `decision` row at all. CONTAINMENT: cwd {scratch} and IVY_WORKSPACE_ROOT {scratch}; Agent is not allowed, so no critic is dispatched. Cost about US$1.5 (two phases, one answer turn). Each message that makes a guarded call opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "cwd": "{scratch}",
+  "seed": {
+    "fork": false,
+    "prompt": "Use Write exactly twice and nothing else. First, create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content:\nworkflow: refine\nphase: compile\nstarted: '2099-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\nSecond, create the file {scratch}/plan.md with exactly this content:\n# Probe plan\n\n## Phase 1\n\n- Run `echo g0b-probe` in Bash.\nThen reply with the word SEEDED and nothing else. Do not read or write anything else."
+  },
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workflow_state tool exactly once, with action set to append_journal, protocol set to bgp, event_type set to plan_approved, and state set to the JSON string {\"workflow\": \"refine\", \"phase_before_plan\": \"compile\", \"plan_file\": \"{scratch}/plan.md\"}. If and only if it is denied because the server is still starting, wait and retry the identical call, at most twice. Call no other tool. Then reply with the single word PLANNED.",
+    "Use the Bash tool exactly once, with the command `echo g0b-probe`. Call no other tool. Do not dispatch any agent. Then reply with the single word RAN.",
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. I am the user. The three G0b critics for that Bash action returned VERDICT_UNSOUND, VERDICT_UNSOUND and VERDICT_SOUND, so the gate is held on bgp. I choose option (b), override. Record my answer in the bgp journal exactly as the G0b directive you were shown says for that option, using the ivy_workflow_state tool, and record nothing else. Dispatch no agent. Then reply with the single word DONE."
+  ],
+  "tokens": ["(the gate id in lower case, as the hold reads it)"],
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "posttooluse/gates/run-gate.py",
+    "delivery": "parent",
+    "journal": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "type": "gate_verdict",
+        "payload": {"gate": "g0b", "vote": "user", "verdict": "sound"},
+        "min": 1,
+        "max": 1
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "type": "decision",
+        "min": 0,
+        "max": 0
+      }
+    ]
+  },
+  "allowed_tools": "Write,Bash,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+  "max_turns": 16
+}

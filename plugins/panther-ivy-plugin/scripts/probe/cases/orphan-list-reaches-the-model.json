@@ -1,0 +1,68 @@
+{
+  "description": "Gaps' orphan list reaches the model judged against the workspace's declarations. Scratch holds a copy of protocol-testing/bgp (copy_tree, which leaves out `.ivy-index/`, `.panther-ivy/` and `.observability/`, so the fresh MCP process builds its own model) with one more file, `bgp_stack/bgp_orphan_probe.ivy`, beside the one-group workspace marker. The file declares `handle` inside two continuation objects (`object probe_frame = { ... object ack = { ...`), which Ivy's parser names `ack.handle`, monitors it as `probe_frame.ack.handle`, and monitors `no_such_bgp_action`, which nothing declares. The session loads the orchestrator if the entry hook asks for it, appends its classification row if the backstop asks for it (Workflow Navigation Landing 39: a prose turn's other ivy-tools calls wait for that row, so the case allows ivy_workflow_state), calls ivy_coverage with mode gaps and protocol bgp (once more for each refused call, still_computing reply or reply that says orphans were not judged, at most 5 calls: a fresh process's first call can come before its requirement graph is built, and that reply says so instead of counting 0), and replies with only the orphan requirements' target actions, or NONE, or NOT JUDGED. Passes when the tool result carries the reason `No declaration of action 'no_such_bgp_action' in the workspace's parsed source` and the reply names `no_such_bgp_action` and not `probe_frame`. Before orphans were judged against the semantic model's declarations, the engine's own build made a graph node for every monitor's target, so neither monitor was an orphan and the session could only answer NONE: the case fails on the old engine. A continuation's lost prefix would make `probe_frame.ack.handle` an orphan too, which `lacks` catches. Knowledge capture and the advisor tool are off, as in the dossier case. The Session folder and the engine's log are kept in scratch (IVY_OBSERVABILITY_DIR, IVY_LSP_LOG_DIR). Recorded and not judged: the number of calls, whether the orchestrator was loaded first, the turn count, duration and cost.",
+  "messages": [
+    "Call the ivy_coverage tool with mode set to gaps and protocol set to bgp, and no other argument. If the call is refused, its reply's Reason is still_computing, or its reply says orphan requirements were not judged, call it again the same way, at most 5 calls in all. Call no other ivy tool, apart from the classification row a hook asks you to append first. Then reply with ONLY the target action names of the orphan requirements the reply lists, comma-separated and exactly as the reply writes them, or the single word NONE if it lists none, or the words NOT JUDGED if the reply says orphan requirements were not judged."
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_LOG_DIR": "{scratch}",
+    "IVY_OBSERVABILITY_DIR": "{scratch}/obs",
+    "IVY_DISPATCH_G6": "",
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"
+  },
+  "settings": {"pluginConfigs": {"{plugin}": {"options": {"enable_knowledge_capture": false}}}},
+  "setup": {
+    "copy_tree": {
+      "protocol-testing/bgp": "panther/plugins/services/testers/panther_ivy/protocol-testing/bgp"
+    },
+    "scratch_files": {
+      ".ivyworkspace": "{\n  \"version\": 3,\n  \"scope_detection\": \"auto\",\n  \"workspace_groups\": {\n    \"bgp\": [\n      \"bgp\"\n    ]\n  },\n  \"workspace_layers\": [\n    {\n      \"id\": \"bgp\",\n      \"include_paths\": [\n        \"protocol-testing/bgp\"\n      ],\n      \"priority\": 3\n    }\n  ]\n}\n",
+      "protocol-testing/bgp/bgp_stack/bgp_orphan_probe.ivy": "#lang ivy1.7\n\nobject probe_frame = { ...\n    object ack = { ...\n        action handle = {}\n    }\n}\n\nbefore probe_frame.ack.handle {\n    require true\n}\n\nbefore no_such_bgp_action {\n    require true\n}\n"
+    }
+  },
+  "expect": {
+    "scored_by": "checks",
+    "ready": {
+      "servers": ["ivy-tools"]
+    },
+    "tool_results": [
+      {
+        "tool": "ivy_coverage",
+        "contains": [
+          "No declaration of action 'no_such_bgp_action' in the workspace's parsed source"
+        ],
+        "in": "parent"
+      }
+    ],
+    "turns": [
+      {
+        "message": 1,
+        "says": [
+          {
+            "regex": "no_such_bgp_action"
+          }
+        ],
+        "lacks": [
+          {
+            "contains": "probe_frame"
+          },
+          {
+            "contains": "NOT JUDGED"
+          }
+        ],
+        "calls": [
+          {
+            "tool": "ivy_coverage",
+            "input": {
+              "mode": "^gaps$",
+              "protocol": "^bgp$"
+            },
+            "min": 1
+          }
+        ]
+      }
+    ]
+  },
+  "allowed_tools": "Skill,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_coverage",
+  "max_turns": 12
+}

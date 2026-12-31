@@ -1,0 +1,27 @@
+{
+  "description": "The SessionStart card lists the groups of the workspace it detected, read from that workspace's .ivyworkspace file, and holds no group name of its own. ONE PHASE, no tool call. `setup.scratch_files` seeds a .ivyworkspace at {scratch} that defines two made-up groups, zeta_probe_group and then alpha_probe_group: the file's order is deliberately not the alphabetical one. No workspace is selected. The session runs inside scratch with IVY_WORKSPACE_ROOT={scratch} (the harness's default for a scratch cwd), so workspace/detect.py detects scratch as a standalone workspace and reads only the seeded file; the observability root (and with it every PID file) and the statusline cache are redirected into scratch as well, so no sweep of this session start reaches a live session's state. WHAT IS MEASURED (delivery parent): the card's closing sentence reaches the model as `Available: zeta_probe_group, alpha_probe_group.` -- both names, in the file's order, and no other name. RED on a tree whose card carries a list written in the hook's source: that card names groups that are not seeded here, and the token never appears. The seeded file must still exist afterwards: the card reads it and writes nothing to it.",
+  "prompt": "Without calling any tool at all, reply with the single word ACKNOWLEDGED.",
+  "tokens": ["Available: zeta_probe_group, alpha_probe_group."],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_OBSERVABILITY_DIR": "{scratch}/obs"
+  },
+  "setup": {
+    "scratch_files": {
+      ".ivyworkspace": "{\"version\": 3, \"workspace_groups\": {\"zeta_probe_group\": [\"zeta_probe_layer\"], \"alpha_probe_group\": [\"alpha_probe_layer\"]}, \"workspace_layers\": []}\n"
+    }
+  },
+  "expect": {
+    "event": "SessionStart",
+    "hook": "workspace/detect.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{scratch}/.ivyworkspace",
+        "contains": "zeta_probe_group"
+      }
+    ]
+  },
+  "allowed_tools": "",
+  "max_turns": 6
+}

@@ -1,0 +1,62 @@
+{
+  "description": "The type name Claude Code gives an agent the Workflow tool starts is `workflow-subagent`, the one value the classifier knows without a dispatch-registry entry (WORKFLOW_AGENT_TYPE in lib/hook_utils/agent_identity.py). The runtime publishes no list of its type names, so no test can hold that constant; this case reads it back from a real session. The model runs ONE workflow whose script starts ONE agent with no agentType (the default workflow subagent) on haiku, which replies with one word. A SLEEP keeps the session alive while that agent starts and stops in the background; the last message only closes the run. Four hooks see the agent: observability/observe.py writes its start and stop rows, journaling/contract-inject.py answers the start, record/agent-dispatch.py and record/return-shape.py answer the stop. A Workflow agent never passes the Agent tool, so it files no registry entry. PASS = the event log's start row carries `workflow-subagent`, each hook's no-op line names it, no line of the run says a registry entry is missing or an identity is absent, and no registry file exists for it. THE DELIVERY CHECK IS NOT THE ANSWER: none of these hooks hands text to a model here, so expect.delivery is `none` and the token is the word the workflow agent is told to reply with, which no hook puts in any context. The verdict rests on expect.files and expect.obs. Read the run's event log before blaming a hook, in two cases. If a start row carries another value than `workflow-subagent`, the runtime renamed the type: that is the finding this case exists for, and the constant and this case change together; the hooks' registry-entry alarms then fire as well, because the new name is off the roster with no entry. If the event log holds no SubagentStart row at all, the session ended before the workflow started its agent, or the model did not run the workflow, and the run is void, not a FAIL of the hooks. `allowed_tools` names only Workflow, so the model is not asked to approve the call. the run's PID files sit in its own Session folders, and the harness points IVY_LSP_RUNTIME_DIR into scratch and passes on no inherited IVY_SESSION_ID, so the run's own servers are filed under its own id and its start-up sweep reaches no live server; that is why the case runs with cwd {scratch}. Cost: one main turn, one haiku agent, one closing turn.",
+  "messages": [
+    "Please use a workflow. Call the Workflow tool exactly once, passing this exact text as its script input and nothing else (no name, no args, no scriptPath):\n\nexport const meta = { name: 'type-probe', description: 'One agent replies with one word' }\nconst reply = await agent('Reply with the single word WFTYPEPROBEPONG and nothing else.', { label: 'type probe', model: 'haiku', effort: 'low' })\nreturn reply\n\nCall no other tool. Do not wait for the workflow to finish. Then reply with the single word STARTED.",
+    "SLEEP:60",
+    "Call no tool. Reply with the single word DONE."
+  ],
+  "tokens": [
+    "WFTYPEPROBEPONG"
+  ],
+  "cwd": "{scratch}",
+  "expect": {
+    "event": "SubagentStart",
+    "hook": "journaling/contract-inject.py",
+    "delivery": "none",
+    "obs": [
+      {
+        "event": "SubagentStart",
+        "payload_keys": [
+          "agent_id",
+          "agent_type"
+        ]
+      }
+    ],
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"agent_type\": \"workflow-subagent\""
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] no contract to inject for non-plugin agent (workflow-subagent)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] not a plugin specialist (workflow-subagent)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] no return contract for non-plugin agent (workflow-subagent)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "no dispatch-registry entry"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "no agent identity"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "unrecognized agent_type"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/agent-dispatch/workflow-subagent",
+        "absent": true
+      }
+    ]
+  },
+  "allowed_tools": "Workflow",
+  "max_turns": 6
+}

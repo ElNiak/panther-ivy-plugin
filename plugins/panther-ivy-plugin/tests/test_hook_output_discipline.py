@@ -42,6 +42,11 @@ _NON_HOOK_LIBS = frozenset({
     "workflow_state",
     "statusline_cache",
     "style_utils",
+    # Kept in step with the same-named set in
+    # test_observability_write_discipline.py, which already had this entry.
+    # Two copies of one list drifting by a single name is how a library module
+    # starts getting scanned as though it were a hook entry point.
+    "project_md_state",
 })
 
 
@@ -90,17 +95,34 @@ def test_every_emit_call_passes_system_message() -> None:
     )
 
 
+# The two hooks of the tree check (hook-review map #11 ticket 10, from ticket
+# 09's ruling of 2026-09-21). Both import ``lib.hook_utils`` lazily and report a
+# broken library with the standard library alone, so the one case they exist for
+# -- an in-flight edit that leaves ``lib/hook_utils`` unimportable -- is the one
+# case ``emit_hook_output`` is unavailable to them. Hand-rolling the envelope is
+# the ruled behaviour here, not the drift this lint catches; the exemption is per
+# file and the rest of each script uses the helper normally.
+_HAND_ROLLED_ENVELOPE_EXEMPT = frozenset({
+    "session/start/check-hook-paths.py",
+    "posttooluse/lint/tree-check.py",
+})
+
+
 def test_no_private_envelope_construction() -> None:
     """Catch regressions like journaling/contract-inject.py's old emit().
 
     A hook script that constructs the literal string ``hookSpecificOutput``
     is bypassing the canonical envelope helper and risks shape drift.
     Library modules and the helper itself are exempt; the helper module
-    legitimately mentions the field name in its construction logic.
+    legitimately mentions the field name in its construction logic. So are the
+    two scripts in ``_HAND_ROLLED_ENVELOPE_EXEMPT``, whose whole job is to
+    report that the helper could not be imported.
     """
     forbidden = ('"hookSpecificOutput"', "'hookSpecificOutput'")
     failures: list[str] = []
     for path in _all_hook_scripts():
+        if str(path.relative_to(HOOKS_DIR)) in _HAND_ROLLED_ENVELOPE_EXEMPT:
+            continue
         text = path.read_text()
         for pat in forbidden:
             if pat in text:

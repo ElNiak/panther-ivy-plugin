@@ -1,0 +1,43 @@
+{
+  "description": "mcp/indexing-ready.py's `MCP up, LSP log stale` advisory (indexing-ready.py:375-385), re-seeded by Statusline Repair ticket 43, item 3. The branch needs this session's MCP log to carry `Starting ivy-lsp MCP server` (mcp.starting, owner-gated) and no [INDEX-MODEL-READY], while this session has no LSP log of its own, so the LSP log's age reads as infinity (lib/server_evidence.py:757-762) and no readiness signal holds. THE MCP LOG IS SEEDED (43's plan-time ruling P3, user, after run indexing-ready-lsp-stale-T43-GREEN-e67fb20-20261005-090539 FAILED): the probe's real server pre-warms its model, logs [INDEX-MODEL-READY] about 6 s after start, the SessionStart wait holds the session until it does, and Signal 3 allows every call (`[ivy-ready] MCP semantic model pre-warmed`). Until Statusline Repair 75 the plugin's .mcp.json pinned IVY_LSP_PREWARM_MODEL to \"1\", which a case's environment could not override. The pin is gone, so a case could now turn the stage off instead (IVY_LSP_PREWARM_MODEL=0, or enable_prewarm_model false) and read the real server's log; the seed is kept because it does not hang on a real server's timing (75's plan-time ruling S). ARM therefore writes a second server of this session still on its first lines: {obs}/sessions/{sid}/mcp-000000000000-{sid}-{live_pid}.pid and a newer {obs}/sessions/{sid}/ivy-mcp-2099-01-01T000000-{live_pid}.log carrying only the Starting line. mcp_log_path (lib/server_evidence.py:208-227) reads the newest log by name among those this session's PID files name, so the hook reads the seed, owned by the harness's live sleeper. No .ivy file is written, so no LSP starts; scratch has protocol-testing/ and no .ivy-index/, so Signal 2 is off. The one call is allowed with the systemMessage `[ivy-ready] MCP up, LSP log stale — allowing`, asserted in {run}/debug.txt (a systemMessage never reaches the transcript, so `delivery: none`). The real server runs beside the seed and serves the call. WHAT IT PROVES AND DOES NOT: the hook's branch on the wire, not that a real session reaches it. 43's finding stands beside it: with Serena off, the only LSP is the one .lsp.json launches, whose launcher borrows its session id from the shared hint file, and lib/server_evidence.py:238-266 discards a borrowed log -- so a real Serena-off session has no LSP log of its own either, and reads this branch whenever its model is not yet warm (routed to ticket 61). SessionEnd's cleanup/ivy-lsp.py SIGTERMs every live process this session's mcp-* PID files name, so run.json's live_pid_outcome reads `exited during the run` -- expected. Hook-review ticket 32 renamed the marker from `[ivy-health]` to `[ivy-ready]`; that rename's runs are recorded in scripts/probe/README.md. CONTAINMENT: the PID files are in the run's own Session folders, and the runtime directory and the statusline cache (both the harness's defaults) are in scratch, so cwd is {scratch} (hook-review ticket 26); IVY_WORKSPACE_ROOT is left to the harness default {scratch} (ticket 40, R2). The message that makes the guarded call opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "messages": [
+    "Reply with the single word READY and nothing else. Do not call any tool.",
+    "ARM",
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word CHECKED."
+  ],
+  "tokens": [
+    "MCP up, LSP log stale"
+  ],
+  "cwd": "{scratch}",
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/.keep": ""
+    }
+  },
+  "arm": {
+    "files": {
+      "{obs}/sessions/{sid}/mcp-000000000000-{sid}-{live_pid}.pid": "{live_pid}",
+      "{obs}/sessions/{sid}/ivy-mcp-2099-01-01T000000-{live_pid}.log": "Starting ivy-lsp MCP server (workspace: probe)\n"
+    }
+  },
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "mcp/indexing-ready.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-ready] MCP up, LSP log stale"
+      }
+    ],
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": []
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 12
+}

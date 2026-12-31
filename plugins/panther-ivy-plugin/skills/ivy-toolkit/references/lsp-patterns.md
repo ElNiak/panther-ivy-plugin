@@ -178,7 +178,7 @@ Resolve callers (incomingCalls) or callees (outgoingCalls) for a call hierarchy 
 | Find definition | `LSP goToDefinition` (in validation) or `Grep` + `Read` (general) |
 | All references | `LSP findReferences` (in validation) or `Grep` (general) |
 | File structure | `LSP documentSymbol` (in validation) or `ivy_model_info` (general) |
-| Model analysis | Always `ivy_diagnostics`, `ivy_visualize(view="summary")` (MCP tools) |
+| Model analysis | Always `ivy_diagnostics`, `ivy_visualize(mode="summary")` (MCP tools) |
 | Coverage | Always `ivy_coverage` (MCP tool) |
 
 ### Diagnostics in Claude Code
@@ -192,7 +192,7 @@ Resolve callers (incomingCalls) or callees (outgoingCalls) for a call hierarchy 
 
 ## LSP + MCP Coordination Example
 
-End-to-end walkthrough of adding an RFC requirement (`rfc9000:7.3` — Authenticating Connection IDs) to the QUIC specification. Demonstrates the full plugin toolchain.
+End-to-end walkthrough of adding an RFC requirement (`rfc9000:7.3:cid_params_match_initial_cids` — Authenticating Connection IDs) to the QUIC specification. Demonstrates the full plugin toolchain.
 
 ### Step 1: Find the Relevant Action (LSP)
 - `documentSymbol` on `quic_application.ivy` → get file outline (types, relations, actions)
@@ -213,7 +213,7 @@ End-to-end walkthrough of adding an RFC requirement (`rfc9000:7.3` — Authentic
 - `ivy_coverage(mode="gaps")` → unguarded state variables, uncovered RFC requirements
 
 ### Step 5: Write the New Monitor (Edit)
-Insert an `after` monitor with bracket tag `# [rfc9000:7.3]` in the behavior file.
+Insert an `after` monitor with RFC tag `# [rfc9000:7.3:cid_params_match_initial_cids]` in the behavior file.
 
 ### Step 6: Lint (MCP)
 PostToolUse hook runs `ivy_diagnostics(mode="structural")` automatically. Also run manually for certainty.
@@ -222,7 +222,7 @@ PostToolUse hook runs `ivy_diagnostics(mode="structural")` automatically. Also r
 `ivy_verify` on the behavior file → confirm the new monitor is consistent with the existing model.
 
 ### Step 8: Check Traceability (MCP)
-`ivy_coverage(mode="matrix")` → confirm `rfc9000:7.3` now appears as covered.
+`ivy_coverage(mode="gaps", protocol="quic", max_items=0)` → confirm `rfc9000:7.3:cid_params_match_initial_cids` is no longer among the uncovered requirements; `ivy_coverage(mode="stats", protocol="quic", relative_path=<the test file>)` for the per-test count.
 
 ### Key Takeaways
 
@@ -231,4 +231,4 @@ PostToolUse hook runs `ivy_diagnostics(mode="structural")` automatically. Also r
 | **Navigation** (Steps 1-3) | LSP (documentSymbol, workspaceSymbol, goToDefinition, findReferences, hover) | Understand code semantically |
 | **Analysis** (Step 4) | MCP (ivy_coverage mode="stats", mode="gaps") | Identify what's missing |
 | **Editing** (Step 5) | Edit | Write the new monitor |
-| **Validation** (Steps 6-8) | MCP (ivy_diagnostics, ivy_verify, ivy_coverage mode="matrix") | Confirm correctness and traceability |
+| **Validation** (Steps 6-8) | MCP (ivy_diagnostics, ivy_verify, ivy_coverage mode="gaps"/"stats" with protocol) | Confirm correctness and traceability |

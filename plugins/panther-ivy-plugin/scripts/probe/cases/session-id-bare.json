@@ -1,0 +1,43 @@
+{
+  "description": "Journal map ticket 19 (2026-09-22, landing ticket 11's rulings 2, 4, 5 and 7): one session-id rule. The headless session runs under --session-id {sid}; the SessionStart hook workspace/detect.py publishes that id BARE (no %Y-%m-%dT%H%M- prefix), creates the session directory and its by-start/<stamp>-{sid} -> ../{sid} link, and writes one session file keyed on the resolved workspace root ({scratch}, exported here as IVY_WORKSPACE_ROOT); the MCP launcher start-ivy-server.sh resolves the same bare id through the plugin's Python resolver in the one written order and logs which source answered. TWO-PHASE, seed.fork: false, the seed of journal-stamp-engine-row: an OWNED flag and a one-row journal under {scratch}/protocol-testing/bgp; phase 2 makes one append_journal call so the engine spawns and the stamp hook fires. WHAT IS MEASURED (files, delivery none): the launcher's own log lands under {obs}/sessions/{sid}/ -- the BARE name, no glob -- and says `Session id resolved: {sid} (source:`; the link {obs}/sessions/by-start/*-{sid} resolves to a directory holding the hook stream (its hook-events.jsonl carries the SessionStart row); no {obs}/sessions/2026-* directory exists (RED before 19, when the LSP launcher registered the date-stamped id the session file held); and the engine's row is stamped with the same bare id. WHAT IT DOES NOT PROVE: the engine's unresolved branch and the launcher's no-source branch (tests/test_start_ivy_server.py, the engine's test_session_observability.py), the file-key change (tests/test_session_id_publication.py), or which source the launcher used -- Claude Code's MCP spawn may or may not carry CLAUDE_SESSION_ID, so only the `(source:` prefix is asserted. The message opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "seed": {
+    "fork": false,
+    "prompt": "Use Write exactly twice and nothing else. First, create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content:\nworkflow: refine\nphase: compile\nstarted: '2099-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\nSecond, create the file {scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml with exactly this content:\n- ts: '2026-09-01T00:00:00+00:00'\n  type: progress\n  workflow: refine\n  phase: compile\n  payload:\n    detail: seeded\n  event_id: aaaaaaaaaaaa\nThen reply with the word SEEDED and nothing else. Do not read or write anything else."
+  },
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workflow_state tool exactly once, with action set to append_journal, protocol set to bgp, event_type set to progress, and state set to the JSON string {\"detail\": \"bare-id probe\"}. Do not call any other tool. Then reply with the single word RECORDED."
+  ],
+  "tokens": ["[ivy-stamp] session_id:"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "record/journal-stamp.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/ivy-mcp-*.log",
+        "contains": "Session id resolved: {sid} (source:"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/ivy-mcp-*.log",
+        "lacks": "Session id unresolved"
+      },
+      {
+        "path": "{obs}/sessions/by-start/*-{sid}/hook-events.jsonl",
+        "contains": "\"event_type\": \"SessionStart\""
+      },
+      {
+        "path": "{obs}/sessions/2026-*",
+        "absent": true
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "contains": "session_id: {sid}"
+      }
+    ]
+  },
+  "allowed_tools": "Write,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+  "max_turns": 8
+}

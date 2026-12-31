@@ -1,9 +1,26 @@
 #!/usr/bin/env python3
-"""Stop hook: workflow-aware session summary.
+"""SessionEnd hook: write this session's summary a last time and say where.
 
-Replaces stop-session-summary.sh. Absorbs all existing functionality (lint
-scan, claim counts, tool metrics) and routes through workflow-specific
-summary templates.
+``record/turn-end.py`` keeps the same file current at each turn end, because
+every SessionEnd hook shares one short budget and a cancelled exit cuts this
+one mid-run. This run adds only a turn that never reached its end, such as an
+interrupt followed by an exit. Both hooks build and write through
+``render/summary/build.py``, which makes:
+
+* one section per workflow the session ran, found from this session's own
+  journal rows in every home (the flag says only that the session touched
+  Ivy, so it cannot be the key), rendered from ``styles/summaries/<workflow>.md``;
+* a session-wide section from ``styles/summaries/none.md`` (the ``.ivy`` files
+  modified, lint, claim markers, the agents dispatched, tool metrics), always last;
+* written to ``session-summary.md`` in the session's observability directory,
+  with a T1 line naming it. Whether a SessionEnd line is displayed at all is
+  unmeasured, so the file is the delivery; the model never sees it.
+
+Activity is decided without trusting the session-activity flag alone. A
+session counts as active when the flag is there, or it wrote journal rows, or
+its hook-events record shows an ivy-tools call. Nothing removes the flag at
+this event; the other two signs cover a session whose flag is not where this
+run looks, or was never written.
 
 Non-blocking -- always exits 0.
 """
@@ -13,144 +30,38 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from lib.hook_utils import emit_hook_output, emit_noop, is_session_active, read_stdin
-from lib.workflow_state import WorkflowContext, get_scaffold_state_safe
-from render.summary.helpers import (
-    CLAIM_PATTERNS,
-    audit_journal,
-    check_lint,
-    count_claims,
-    find_modified_ivy_files,
-    gather_tool_metrics,
+from lib.hook_utils import (
+    emit_hook_output,
+    emit_noop,
+    read_stdin,
+    run_hook_main,
 )
-
-
-def build_summary(
-    ivy_files: list[str],
-    workflow: str | None,
-    phase: str | None,
-    protocol_dir: str | None,
-) -> str:
-    """Build the session summary string."""
-    file_count = len(ivy_files)
-
-    # Read each file once for lint and claim analysis
-    lint_issues: list[str] = []
-    total_claims: dict[str, int] = {k: 0 for k in CLAIM_PATTERNS}
-    for f in ivy_files:
-        try:
-            content = Path(f).read_text()
-        except OSError:
-            continue
-        issues = check_lint(content)
-        if issues:
-            lint_issues.append(f"  - {f}: {', '.join(issues)}")
-        for k, v in count_claims(content).items():
-            total_claims[k] += v
-    claim_total = sum(total_claims.values())
-
-    # Tool metrics
-    metrics = gather_tool_metrics()
-
-    # Build state (for scaffold workflow)
-    scaffold_state = None
-    if workflow == "scaffold" and protocol_dir:
-        scaffold_state = get_scaffold_state_safe(protocol_dir)
-
-    # Compose summary
-    parts: list[str] = []
-
-    # Header
-    if lint_issues:
-        parts.append(
-            f"[IVY SESSION SUMMARY] {file_count} .ivy file(s) modified, "
-            f"{len(lint_issues)} with lint issues:\n" + "\n".join(lint_issues) + "\n"
-            "Run ivy_diagnostics(mode=\"structural\") on flagged files before committing."
-        )
-    else:
-        parts.append(
-            f"[IVY SESSION SUMMARY] {file_count} .ivy file(s) modified, "
-            "all pass basic structural checks."
-        )
-
-    # Workflow-specific section
-    if workflow == "refine":
-        if phase:
-            parts.append(f"[WORKFLOW] Refine workflow ended in phase: {phase}")
-
-    elif workflow == "experiment":
-        if phase:
-            parts.append(f"[WORKFLOW] Experiment workflow ended in phase: {phase}")
-
-    elif workflow == "scaffold" and scaffold_state:
-        layers = scaffold_state.get("layers", {})
-        if layers:
-            layer_lines = ["[SCAFFOLD PROGRESS]"]
-            for name, info in layers.items():
-                status = info.get("status", "pending") if isinstance(info, dict) else info
-                layer_lines.append(f"  - {name}: {status}")
-            parts.append("\n".join(layer_lines))
-
-    elif workflow == "triage":
-        if phase:
-            parts.append(f"[TRIAGE] Ended in phase: {phase}")
-
-    elif workflow == "review":
-        parts.append("[REVIEW] Review workflow session.")
-
-    elif workflow == "navigate":
-        parts.append("[WORKFLOW] Navigate workflow session.")
-
-    # Claims section
-    if claim_total > 0:
-        claim_parts = [f"[CLAIM DISCUSSIONS] {claim_total} resolution(s):"]
-        for label, key in [
-            ("confirmed", "resolved"),
-            ("IUT findings", "iut_finding"),
-            ("guards added", "guard_added"),
-            ("deferred", "deferred"),
-            ("N/A", "n_a"),
-            ("known deviations", "known_deviation"),
-        ]:
-            if total_claims[key] > 0:
-                claim_parts.append(f" {total_claims[key]} {label},")
-        claim_line = "".join(claim_parts).rstrip(",")
-        parts.append(claim_line)
-
-    # Metrics
-    if metrics:
-        parts.append(f"[TOOL METRICS] {metrics}")
-
-    # Journal audit
-    if protocol_dir and workflow:
-        audit_warnings = audit_journal(protocol_dir, workflow)
-        if audit_warnings:
-            warning_lines = ["[JOURNAL AUDIT]"] + [f"  - {w}" for w in audit_warnings]
-            parts.append("\n".join(warning_lines))
-
-    return "\n".join(parts)
+from lib.hook_utils.session import payload_session_id
+from render.summary.build import record_summary, session_is_active
 
 
 def main():
-    read_stdin()  # consume stdin
-
-    if not is_session_active():
-        emit_noop("Stop", "no ivy activity this session")
+    data = read_stdin()
+    # The payload's session, never the ambient chain (hook-review ticket 47):
+    # `resolve_session_id` fell through a sessionless payload to a PEER's id,
+    # read the peer's journal rows as activity and wrote the summary into the
+    # peer's record slot. This guard also covers the three
+    # `side_state(hook_input)` reads in `helpers.py`.
+    session_id = payload_session_id(data)
+    if session_id is None:
+        emit_noop("SessionEnd", "the hook input names no session — no summary written")
         return
 
-    ivy_files = find_modified_ivy_files()
-    if not ivy_files:
-        emit_noop("Stop", "no .ivy files modified this session")
+    if not session_is_active(session_id, data):
+        emit_noop("SessionEnd", "no ivy activity this session")
         return
 
-    ctx = WorkflowContext.current()
-    workflow = ctx.workflow if ctx else None
-    phase = ctx.phase if ctx else None
-    protocol_dir = ctx.protocol_dir if ctx else None
-
-    summary = build_summary(ivy_files, workflow, phase, protocol_dir)
-    emit_hook_output("Stop", system_message=summary)
+    write = record_summary(data, session_id)
+    if write.outcome == "nothing":
+        emit_noop("SessionEnd", "no workflow ran and no .ivy files or tool calls to report")
+        return
+    emit_hook_output("SessionEnd", system_message=f"[ivy-summary] {write.clause}")
 
 
 if __name__ == "__main__":
-    main()
+    run_hook_main("SessionEnd", main)

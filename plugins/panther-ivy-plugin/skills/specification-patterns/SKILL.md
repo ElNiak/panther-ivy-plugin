@@ -8,7 +8,7 @@ user-invocable: false
 
 **Type:** flexible — adapt principles to context.
 
-**Journal:** read-only knowledge skill. Per `.claude/rules/journaling-contract.md` §1, this skill does NOT write to `.panther-ivy/workflow-journal.yaml`; the orchestrator and the 5 ops-skills are the writer surfaces.
+**Journal:** read-only knowledge skill. Per `.claude/rules/journaling-contract.md` §1, this skill does NOT write to `.panther-ivy/workflow-journal.yaml`; the orchestrator and the 6 ops-skills (scaffold-ops / refine-ops / experiment-ops / review-ops / triage-ops / meta-self-mod-ops) are the writer surfaces.
 
 > **Workspace**: Set active workspace with `/set-workspace <protocol>` for protocol-scoped operations.
 
@@ -20,38 +20,39 @@ This skill owns *layer-decomposition* decisions (which file does a type belong i
 
 ### Inline minimal-viable reference
 
-A compact one-line-per-layer summary so cold-start sessions (no memory file present) have an immediate decomposition reference. The richer canonical content (decision matrices, optional layers, per-protocol directory templates) lives in the auto-memory file linked below.
+A compact one-line-per-layer summary, so that every session has an immediate decomposition reference. The richer content (decision matrix, optional layers, directory template) lives in the reference files named below.
 
 | # | Layer | Purpose | Typical file |
 |---|-------|---------|--------------|
-| 1 | Types | Primitive types, opaque domains, type aliases (sequence numbers, identifiers, enums) | `<prot>_1_types.ivy` |
-| 2 | Application | Protocol-level payload types (QUIC stream payload, BGP NLRI, CoAP option) | `<prot>_2_application.ivy` |
-| 3 | Security | Cryptographic primitives, key schedule, AEAD / HMAC modules (when in scope) | `<prot>_3_security.ivy` |
-| 4 | Frame | Per-PDU variant hierarchy (`frame.ivy` in QUIC; `message.ivy` in BGP) | `<prot>_4_frame.ivy` |
-| 5 | Packet | Outer wire envelope (long / short header; BGP message envelope; CoAP header) | `<prot>_5_packet.ivy` |
-| 6 | Protection | Header / body protection, AEAD wrap-unwrap, integrity (where layered on framing) | `<prot>_6_protection.ivy` |
-| 7 | Connection | Session / connection state machine (open / established / closed) | `<prot>_7_connection.ivy` |
-| 8 | Transport Params | Negotiated parameters, capabilities, hold-time / version / extensions | `<prot>_8_params.ivy` |
-| 9 | Error | Error codes and error propagation actions | `<prot>_9_error.ivy` |
-| 10 | Entity Defs | Roles (client / server / speaker / peer) and identity types | `<prot>_10_entity.ivy` |
-| 11 | Entity Behavior | Per-role action wiring, before / after monitors, generated-event guards | `<prot>_11_behavior.ivy` |
+| 1 | Types | Primitive types, opaque domains, type aliases (sequence numbers, identifiers, enums) | `<prot>_types.ivy` |
+| 2 | Application | Protocol-level payload types (QUIC stream payload, BGP NLRI, CoAP option) | `<prot>_application.ivy` |
+| 3 | Security | Cryptographic primitives, key schedule, AEAD / HMAC modules (when in scope) | `<prot>_security.ivy` |
+| 4 | Frame | Per-PDU variant hierarchy (frames in QUIC, messages in BGP) | `<prot>_frame.ivy`; BGP has one file per message, such as `bgp_open_message.ivy` |
+| 5 | Packet | Outer wire envelope (long / short header; BGP message envelope; CoAP header) | `<prot>_packet.ivy` |
+| 6 | Protection | Header / body protection, AEAD wrap-unwrap, integrity (where layered on framing) | `<prot>_protection.ivy` |
+| 7 | Connection | Session / connection state machine (open / established / closed) | `<prot>_connection.ivy` |
+| 8 | Transport Params | Negotiated parameters, capabilities, hold-time / version / extensions | no fixed name: `quic_transport_parameters.ivy`, `bgp_optional_params.ivy` |
+| 9 | Error | Error codes and error propagation actions | no fixed name: `quic_transport_error_code.ivy`, `bgp_error_code.ivy` |
+| 10 | Entity Defs | Roles (client / server / speaker / peer) and identity types | `ivy_<prot>_<role>.ivy` |
+| 11 | Entity Behavior | Per-role action wiring, before / after monitors, generated-event guards | `ivy_<prot>_<role>_behavior.ivy` |
 | 12 | Shims | Socket I/O bridge between Ivy actions and the runtime network | `<prot>_shims/` |
-| 13 | Serialization | Wire serdes (`ivy_binary_ser_*`) for variant types declared in layer 4 | `<prot>_13_ser.ivy` |
-| 14 | Utilities | Helpers shared across layers (logging, randomness, time) | `<prot>_utils.ivy` |
+| 13 | Serialization | Wire serdes (`ivy_binary_ser_*`) for variant types declared in layer 4 | `<prot>_ser.ivy`, `<prot>_deser.ivy` |
+| 14 | Utilities | Helpers shared across layers (logging, randomness, time) | `<prot>_utils/` |
 
-Layer numbering is canonical: lower numbers depend on nothing higher. When a protocol omits an optional concept (e.g., no protection for clear-text protocols), the layer number is left as a gap rather than renumbered, so cross-protocol comparison stays straightforward.
+Layer numbering is canonical: lower numbers depend on nothing higher. When a protocol omits an optional concept (e.g., no protection for clear-text protocols), the layer number is left as a gap in this table rather than renumbered, so cross-protocol comparison stays straightforward.
 
-### Auto-memory authoritative source
+### Where the rest of the reference is
 
-The richer canonical reference lives in user auto-memory at `~/.claude/projects/<project>/memory/reference_nct_methodology.md`, mirrored by the `methodology` skill body. The auto-memory file additionally carries:
+`skills/methodology/references/comprehensive-methodology-detail.md`, a reference file of the `methodology` skill, additionally carries:
 
 - Optional (protocol-dependent) layers — Security Sub-Protocol, FSM Modules, Recovery & Congestion, Extensions, Attacks Stack, Stream / Flow Management.
 - Genuinely reusable components across protocols.
 - Decision matrix for template selection (connection-oriented, built-in reliability, multiplexed streams, integrated security, peer-to-peer, pub/sub, extensions, stateless, tunneling, real-time).
-- Minimal viable 7-layer set for a new protocol model.
 - Per-protocol directory-structure template.
 
-`Read` the memory file when designing a new protocol's layer structure or choosing optional layers. `references/pattern-library-detail.md` in this skill holds the expanded formal-model pattern library; `references/frame-queuing-pattern.md` covers the frame-queuing composition pattern. The inline table above is the cold-start fallback when the memory file is unreachable; it is not a substitute for the rich canonical reference.
+The minimal viable 7-layer set for a new protocol model is in `skills/scaffold-ops/references/blueprint-methodology-choices.md`.
+
+`Read` these files when designing a new protocol's layer structure or choosing optional layers. `references/pattern-library-detail.md` in this skill holds the expanded formal-model pattern library; `references/frame-queuing-pattern.md` covers the frame-queuing composition pattern. The inline table above is a summary; it is not a substitute for these files.
 
 ---
 
@@ -86,7 +87,7 @@ module (no deps)
 
 ## Integration
 
-- **LOADED BY:** scaffold workflow (plan phase)
+- **LOADED BY:** build workflow (plan phase)
 
 **Related skills:**
 - **methodology** -- Layer decomposition in NCT/NACT/NSCT workflows

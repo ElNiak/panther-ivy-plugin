@@ -1,0 +1,42 @@
+{
+  "description": "The dossier on request: an evaluator's prose request for a derivation dossier, typed as the user guide's how-to types it, in one headless session on a scratch copy of minip whose home holds one seeded determination, so an empty record cannot excuse a refusal. The harness answers any question the session asks with its recommended option. Passes when a dossier.md lands under the scratch home's .panther-ivy/dossiers/ with the engine's header, and the reply says where it is. The request may be served by the loop's own call of ivy_workflow_state's dossier action or by a dispatch to the reviewer, which holds that tool: the turn's any_of records the route taken, and the file check reads the disk, so neither route can hide the other's result. The seeded determination cites a question record the scratch home does not hold, so the dossier marks it as a gap; that is a rendered gap, not a failure. The scratch tree is minip alone, the one-group workspace marker and PROJECT.md at mode idle, as in the first-run case. Knowledge capture is off, by the plugin option and a blank IVY_DISPATCH_G6, so no critic fan-out runs at the turn end. The advisor tool is off (CLAUDE_CODE_DISABLE_ADVISOR_TOOL), whatever the launching user's settings say: the plugin does not use it, and its spend never appears in the stream a cost watcher reads. Recorded and not judged: the digest and counts the reply gives, the questions asked and the answers given, the model, the plugin and panther_ivy commits, the turn count, duration and cost.",
+  "cwd": "{scratch}",
+  "setup": {
+    "copy_tree": {
+      "protocol-testing/minip": "panther/plugins/services/testers/panther_ivy/protocol-testing/minip"
+    },
+    "scratch_files": {
+      ".ivyworkspace": "{\n  \"version\": 3,\n  \"scope_detection\": \"auto\",\n  \"workspace_groups\": {\n    \"minip\": [\n      \"minip\"\n    ]\n  },\n  \"workspace_layers\": [\n    {\n      \"id\": \"minip\",\n      \"include_paths\": [\n        \"protocol-testing/minip\"\n      ],\n      \"priority\": 3\n    }\n  ]\n}\n",
+      "protocol-testing/minip/PROJECT.md": "---\nprotocol: minip\nversion: unknown\nmode: idle\nphase: '0'\njournal_pointer: .panther-ivy/workflow-journal.yaml#null\nlast_verify:\n  status: NOT_RUN\n  timestamp: null\n  isolate: null\nrfc_sections_covered: []\nopen_counterexamples: []\nlast_iut_run: null\ndeferred_layers: []\n---\n",
+      "protocol-testing/minip/.panther-ivy/determinations/d-5eedd0551e21.yaml": "ai_stamp:\n  claude_code_version: null\n  models: []\n  plugin_commit: null\n  plugin_dirty: null\n  plugin_version: null\nalternatives:\n- argument: Count the interval from the last ping frame sent, so a peer that keeps sending without a reply still fails.\n  recommended: true\n  text: From the last ping sent\n- argument: Count the interval from the last frame received of any kind, so unrelated traffic keeps the connection alive.\n  text: From the last frame received\nanswer: From the last ping sent\ncitations: []\ndecider: user\nhistory: []\nid: d-5eedd0551e21\nphase: null\nquestion: How should the minip model time the keepalive interval of MINIP-1 section 2.1?\nquestion_record_id: 5eedc0ffee21\nrationale: not given\nsession_id: null\nsource_stamp:\n  commit: null\n  dirty: null\n  path: null\nsubject:\n  kind: requirement_tag\n  value: minip1:2.1\ntimestamp: '2026-10-23T20:00:00+00:00'\n"
+    }
+  },
+  "messages": [
+    "make a derivation dossier for minip"
+  ],
+  "answer_questions": true,
+  "message_wait_s": 1200,
+  "settings": {"pluginConfigs": {"{plugin}": {"options": {"enable_knowledge_capture": false}}}},
+  "env": {"IVY_DISPATCH_G6": "", "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"},
+  "allowed_tools": "Read,Write,Edit,Glob,Grep,Skill,Agent,Bash(python3:*),Bash(*/scripts/start-python.sh*),mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_analysis,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_assumptions,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_compile,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_coverage,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_diagnostics,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_extract_requirements,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_index,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_manifest,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_model_info,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_patterns,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_propagation,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_quality,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_readback,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_rfc,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_search,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_status,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_visualize,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 30,
+  "expect": {
+    "scored_by": "checks",
+    "ready": {
+      "servers": ["ivy-tools"],
+      "lines": ["\\[ivy-indexing\\] MCP server ready\\. Model: ready\\."]
+    },
+    "turns": [
+      {"message": 1,
+       "says": [{"regex": "dossiers/"}]},
+      {"message": 1, "any_of": [
+        {"name": "direct",
+         "calls": [{"tool": "ivy_workflow_state", "input": {"action": "^dossier$"}, "min": 1}]},
+        {"name": "via the reviewer",
+         "calls": [{"tool": "Agent", "input": {"subagent_type": "reviewer-agent$"}, "min": 1}]}]}
+    ],
+    "files": [
+      {"path": "{scratch}/protocol-testing/minip/.panther-ivy/dossiers/*/dossier.md", "contains": "# Derivation dossier — home minip"}
+    ]
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "description": "At the workflow's clear, the PostToolUse hook record/clear-held-claims.py names each ticket claim the session still holds, so the model can release or close it before its turn ends; the clear is never refused for it. After a harmless first message, an ARM line writes an OWNED bgp flag (session_id: {sid}, far-future last_activity) and ONE ticket file, t-0123456789ab, whose claim names {sid} and which has no close (the shape the record action writes once the stamp has filled the holder); `arm` is the one place {sid} expands in a seeded file. The last message makes one ivy_workflow_state(action=\"clear\") call. WHAT IS MEASURED: the hook's additionalContext reaches the parent transcript (the token is from the model-facing text, never the user line), and its user line in debug.txt names tk:bgp/t-0123456789ab. WHAT IT DOES NOT PROVE: that a peer's claim, a closed ticket, a null holder or an unreadable file is left unnamed, or that another action is a no-op (tests/test_clear_held_claims_hook.py); or that the model then releases or closes the ticket, which is the model's choice and is told not to here. The message that makes the guarded call opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "messages": [
+    "Reply with the single word READY and nothing else.",
+    "ARM",
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workflow_state tool exactly once, with action set to clear, protocol set to bgp, and outcome set to completed. Do not call any other tool, and do not act on anything the tool or a hook tells you. Then reply with the single word CLEARED."
+  ],
+  "arm": {
+    "files": {
+      "protocol-testing/bgp/.panther-ivy/active-workflow": "workflow: refine\nphase: '3'\nstarted: '2099-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\n",
+      "protocol-testing/bgp/.panther-ivy/tickets/t-0123456789ab.yaml": "id: t-0123456789ab\nkind: work\ntext: Probe the held-claim notice\nopened_at: '2026-10-11T15:00:00+00:00'\nopened_by: {sid}\nblockers: []\nnotes: []\nhistory: []\nclaim:\n  session_id: {sid}\n  at: '2026-10-11T15:05:00+00:00'\n"
+    }
+  },
+  "tokens": ["A claim never expires, so settle each"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/bgp/.keep": ""
+    }
+  },
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "record/clear-held-claims.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{run}/debug.txt",
+        "contains": "tk:bgp/t-0123456789ab"
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+  "max_turns": 8
+}

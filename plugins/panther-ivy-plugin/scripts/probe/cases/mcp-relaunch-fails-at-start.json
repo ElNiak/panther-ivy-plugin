@@ -1,0 +1,64 @@
+{
+  "description": "What does each layer do when this session's stdio MCP server dies and Claude Code's relaunch of it FAILS, and what does the bar show? After the first call an ARM writes `ivy/.keep` and `sitecustomize.py` into scratch, and KILL:mcp ends the running server. The launcher prepends a Workspace root that holds an `ivy/` directory to PYTHONPATH, so every Python it starts after that line imports the poison. The poison exits only when its argv names the engine (`--mcp`, or a program named ivy_lsp): the relaunched engine dies at interpreter start, while the launcher's own python3 calls (the workspace resolvers and the engine-snapshot export), the hooks and the snapshot turns are spared. The engine dies after the exec, under the PID the launcher wrote, so the exit trap is gone and the PID file stays. Claude Code reconnects at the next call by spawning the launcher twice (its version probe, then a respawn); the second launcher's sweep removes the first one's file, so one dead PID file of this session is left per reconnect. After that failed connect Claude Code makes no further attempt, and later calls return not connected. Three calls follow the kill, and a snapshot turn follows the kill and each of them, printing this session's PID files with a kill -0 verdict, its statusline session file, its MCP health breaker slot and its MCP log names. The breaker denies the run's third call; the fourth finds no PID file, keeps the recorded down and resets it. The failed connect also writes an ivy-tools entry, keyed to this probe's own server config, into ~/.claude/mcp-needs-auth-cache.json, where Claude Code honours it for 15 minutes. The shape where the exec itself fails, after which the exit trap removes the PID file, cannot be reached with an ARM and is not measured here. Each message that makes a guarded call opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word FIRST.",
+    "ARM",
+    "KILL:mcp",
+    "SLEEP:5",
+    "Using the Bash tool only, run exactly this one command and nothing else: `python3 {scratch}/tools/snap.py after-kill {sid}`. Then reply with the single word SNAPPED.",
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. If the ivy_workspace tool is not available to you at all, reply with the single word UNAVAILABLE. Otherwise reply with the single word SECOND.",
+    "Using the Bash tool only, run exactly this one command and nothing else: `python3 {scratch}/tools/snap.py after-second-call {sid}`. Then reply with the single word SNAPPED.",
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. If the ivy_workspace tool is not available to you at all, reply with the single word UNAVAILABLE. Otherwise reply with the single word THIRD.",
+    "Using the Bash tool only, run exactly this one command and nothing else: `python3 {scratch}/tools/snap.py after-third-call {sid}`. Then reply with the single word SNAPPED.",
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. If the ivy_workspace tool is not available to you at all, reply with the single word UNAVAILABLE. Otherwise reply with the single word FOURTH.",
+    "Using the Bash tool only, run exactly this one command and nothing else: `python3 {scratch}/tools/snap.py after-fourth-call {sid}`. Then reply with the single word SNAPPED."
+  ],
+  "tokens": [
+    "MCP liveness check failed. If this persists"
+  ],
+  "cwd": "{scratch}",
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/.keep": "",
+      "tools/snap.py": "\"\"\"Print this session's MCP evidence at one moment.\n\nUsage: python3 snap.py <label> <session id>\n\nPrints this session's PID files with a kill -0 verdict each, its statusline session file,\nits MCP health breaker slot and the names of its MCP logs, all read from the run's observability\ndirectory, which the probe's environment redirects.\n\"\"\"\n\nimport glob\nimport os\nimport sys\n\nlabel, sid = sys.argv[1], sys.argv[2]\nprint(f\"== snapshot {label}\")\n\npid_dir = os.path.join(os.environ.get(\"IVY_OBSERVABILITY_DIR\", \"\"), \"sessions\", sid)\npid_files = sorted(glob.glob(os.path.join(pid_dir, \"*.pid\")))\nfor path in pid_files:\n    name = os.path.basename(path)\n    try:\n        pid = int(open(path).read().strip())\n    except (OSError, ValueError) as exc:\n        print(f\"pid-file {name} unreadable ({exc.__class__.__name__})\")\n        continue\n    try:\n        os.kill(pid, 0)\n        verdict = \"alive\"\n    except ProcessLookupError:\n        verdict = \"dead\"\n    except PermissionError:\n        verdict = \"alive (not ours)\"\n    print(f\"pid-file {name} pid={pid} {verdict}\")\nif not pid_files:\n    print(\"pid-file none\")\n\nsession_files = glob.glob(os.path.join(pid_dir, \"statusline-session.json\"))\nfor path in session_files:\n    print(\"session-file \" + open(path).read().strip())\nif not session_files:\n    print(\"session-file none\")\n\nobs = os.environ.get(\"IVY_OBSERVABILITY_DIR\", \"\")\nfolder = os.path.join(obs, \"sessions\", sid)\nslots = glob.glob(os.path.join(folder, \"**\", \"mcp-health-state.json\"), recursive=True)\nfor path in slots:\n    print(f\"breaker {os.path.relpath(path, folder)} \" + open(path).read().strip())\nif not slots:\n    print(\"breaker none\")\n\nlogs = sorted(glob.glob(os.path.join(folder, \"ivy-mcp-*.log\")))\nfor path in logs:\n    print(f\"mcp-log {os.path.basename(path)} {os.path.getsize(path)} B\")\nif not logs:\n    print(\"mcp-log none\")\n"
+    }
+  },
+  "arm": {
+    "files": {
+      "ivy/.keep": "",
+      "sitecustomize.py": "import os\nimport sys\n\n_argv = getattr(sys, \"argv\", None) or [\"\"]\nif \"--mcp\" in _argv or os.path.basename(_argv[0]) == \"ivy_lsp\":\n    sys.stderr.write(\"wire probe: this engine start is made to fail at interpreter start\\n\")\n    sys.stderr.flush()\n    os._exit(3)\n"
+    }
+  },
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "mcp/health.py",
+    "delivery": "parent",
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": []
+      }
+    ],
+    "files": [
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-health] liveness check FAILED: this session's MCP server process is dead (died; strike 1 of 3); recorded mcp status to "
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-health] liveness check FAILED: this session's MCP server process is dead (died; 3 consecutive failures, call denied); recorded mcp status to "
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-health] liveness unknown (no PID file or port file of this session's server); mcp left down (no evidence of life since it was recorded)"
+      },
+      {
+        "path": "{obs}/sessions/*/ivy-mcp-*.log",
+        "contains": "wire probe: this engine start is made to fail at interpreter start"
+      }
+    ]
+  },
+  "allowed_tools": "Bash,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 20
+}

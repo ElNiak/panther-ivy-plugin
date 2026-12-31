@@ -2,7 +2,7 @@
 
 ## When to use
 
-After `ivy_iut_test` returns a verdict or `panther run` completes an experiment against a real IUT (e.g., FRR for BGP, picoquic for QUIC). This procedure traces failures across three layers: model bugs, serializer bugs, and IUT bugs.
+After `ivy_iut_test` returns a verdict on a run against a real IUT (e.g., FRR for BGP, picoquic for QUIC). This procedure traces failures across three layers: model bugs, serializer bugs, and IUT bugs.
 
 ## The 9 steps
 
@@ -23,7 +23,7 @@ For each `assertion_failed` line:
 
 1. Extract `file.ivy: line N`.
 2. Read the file at that line to find the `require` statement.
-3. Look for RFC bracket tags (`# [rfc4271:X.Y]`) on or near that line.
+3. Look for RFC tags (`# [rfc4271:X.Y]`) on or near that line.
 4. Record: which requirement violated, send or receive side (`_generating` check).
 
 ### Step 3: Parse serializer debug output
@@ -88,9 +88,73 @@ If the IUT reports "invalid value":
 ### Step 9: Re-run and compare
 
 1. Recompile: `ivy_compile` on the test file.
-2. Re-run: `panther run` or `ivy_iut_test`.
+2. Re-run: `ivy_iut_test`.
 3. Compare: same assertion? Different error? Clean pass?
 4. Check pcap: does the wire format now decode correctly?
+
+## Wire validation
+
+After an IUT run, cross-validate the Ivy event log against the pcap capture to detect cases where the model passed but the test did not effectively exercise the IUT.
+
+### When to run
+
+Run wire validation after every `ivy_iut_test` that reports no violation. Such a verdict with insufficient wire traffic is a false positive: the model's safety properties held vacuously because the generator never produced meaningful protocol messages.
+
+### Wire step 1: Extract pcap message counts per direction
+
+Use tshark to count protocol messages sent by the Ivy tester and by the IUT:
+
+```bash
+# Messages sent by Ivy (tester -> IUT)
+tshark -r <pcap> -Y "bgp && ip.src==<ivy_ip>" -T fields -e bgp.type | sort | uniq -c
+
+# Messages sent by IUT (IUT -> tester)
+tshark -r <pcap> -Y "bgp && ip.dst==<ivy_ip>" -T fields -e bgp.type | sort | uniq -c
+```
+
+Replace `bgp` with the appropriate protocol filter (e.g., `quic` for QUIC tests). Replace `<ivy_ip>` with the Ivy tester's IP address from the experiment config.
+
+### Wire step 2: Compare pcap counts against iteration count
+
+The test's `iterations_per_test` parameter sets how many random actions the generator attempts. A healthy test produces protocol messages proportional to the iteration count:
+
+- **Expected**: At least 1 protocol message per 10-50 iterations (varies by protocol complexity)
+- **Warning threshold**: Fewer than 1 message per 100 iterations
+- **Failure threshold**: Fewer than 5 total protocol messages across all iterations
+
+If message counts fall below the warning threshold, the generator is likely starved (see `verification-failures` for root causes).
+
+### Wire step 3: Compare pcap message types against Ivy log event types
+
+Extract the set of message types from the Ivy event log and from the pcap. They should be consistent:
+
+- Every message type logged in Ivy events should appear in the pcap (serialization succeeded)
+- Every protocol message in the pcap should correspond to an Ivy event (no unmodeled traffic)
+- Message counts per type should roughly match (accounting for retransmissions)
+
+### Wire step 4: Flag discrepancies
+
+Report as **wire validation failure** if any of the following hold:
+
+1. Pcap contains fewer than 5 protocol messages despite a high iteration count
+2. Ivy log shows message events that do not appear in the pcap (serialization or shim failure)
+3. Pcap contains message types not present in the Ivy event log (unmodeled IUT behavior)
+4. IUT hold timer expires or connection drops before the test completes (insufficient keepalive generation)
+
+A wire validation failure does not invalidate the formal verification result but indicates the IUT was not effectively tested. When the test never exercised the behaviour, classify the run INCONCLUSIVE (`SKILL.md` § "Classify the outcome"). The test should be re-run after fixing the generator (see `verification-failures` for the generator-starvation entry).
+
+### Wire step 5: Record in the reply
+
+Name the wire validation result beside the classification:
+
+```
+Classification: INCONCLUSIVE
+Wire validation: FAIL (3 BGP messages in 1000 iterations)
+  - OPEN: 1 sent, 1 received
+  - KEEPALIVE: 2 sent, 0 received
+  - UPDATE: 0 sent, 0 received
+Recommendation: Generator starvation detected. Review exported actions and timer competition.
+```
 
 ## Quick reference: common error codes
 
@@ -117,11 +181,10 @@ If the IUT reports "invalid value":
 
 ## G5 trace-analysis gate
 
-Fires PostToolUse on every `ivy_iut_test` return. A PostToolUse hook (`posttooluse/gates/run-gate.py --id g5`) spawns G5 trace-analysis critics from the `cross-cutting-reflection-patterns` skill.
+A PostToolUse hook (`posttooluse/gates/run-gate.py --id g5`) makes G5 owed when an `ivy_iut_test` leaves an output directory. The loop fans out the trace-analysis critics when the experimenter returns, with the verbatim prompt in `skills/ivy/references/critic_prompts/g5_trace.md`. Every finished run gets its own vote; an unfinished one gets none once a later run of the same test on the same implementation has finished.
 
-### Trigger and catalog slice
+### Catalog slice
 
-- **Hook**: PostToolUse on `ivy_iut_test`.
 - **Catalog slices applied by critics**: `#100-107` (wire-trace patterns) + `#500-559` (IUT-interaction patterns). Add `#560-589` (NSCT-specific patterns) if the test is running under NSCT.
 
 ### Read order (mandatory)
@@ -147,8 +210,8 @@ The two highest-signal patterns that G5 exists to catch:
 
 - Critics MUST NOT re-invoke `ivy_iut_test` — they analyse the existing run only.
 - On `VERDICT_UNSOUND`, GAP markers are written at the cited spec site and the run's reported verdict is considered suspect.
-- On `VERDICT_ABSTAIN`, the upstream verdict stands provisionally but a concluding G5 re-run is required for conclusive reporting.
+- On `VERDICT_ABSTAIN`: ABSTAIN is insufficient evidence — **never a soft pass and never a WARN**, and it never licenses reporting the run as clean. The IUT verdict stands as the tool returned it, and the **trace audit is unresolved**: the loop holds the gate, says so **with the trace dimension that could not be attributed**, and asks the user whether to accept the run unaudited or have it analysed again. There is no automatic second round. (This line used to say the upstream verdict "stands provisionally" — the upstream verdict is exactly what G5 was dispatched to check, so letting it stand is the soft pass this gate exists to prevent.)
 
 ### Discipline contracts
 
-Verbatim prompts and dual-context isolation: `cross-cutting-reflection-patterns` skill, `references/critic_prompts/g5_trace.md`. GAP-marker conventions: `.claude/rules/gap-markers.md`.
+Verbatim prompts and dual-context isolation: `skills/ivy/references/critic_prompts/g5_trace.md`. GAP-marker conventions: `.claude/rules/gap-markers.md`.

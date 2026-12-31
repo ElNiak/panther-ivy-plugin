@@ -1,10 +1,9 @@
 {
   "name": "panther-ivy-plugin",
   "description": "Ivy formal protocol tester. LSP + MCP servers, NCT/NACT/NSCT methodology, and 14-layer templates for writing, compiling, verifying, and running protocol specs against real implementations.",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "author": {
-    "name": "ElNiak",
-    "email": "elniak@github.com"
+    "name": "ElNiak"
   },
   "repository": "https://github.com/ElNiak/panther-ivy-plugin",
   "license": "MIT",
@@ -28,7 +27,7 @@
     "force_reinstall": {
       "title": "Force Reinstall",
       "type": "boolean",
-      "description": "Force uvx to reinstall ivy-lsp on every server start (use when modifying local ivy-lsp source)",
+      "description": "Force uvx to reinstall ivy-lsp on every server start (use when modifying local ivy-lsp source). Acts only when the launcher runs ivy-lsp through uvx from a local source tree: it has no effect when that tree has its own .venv-3.11 (the launcher runs .venv-3.11/bin/ivy_lsp directly) or when ivy-lsp comes from the remote git URL",
       "default": false,
       "sensitive": false
     },
@@ -39,17 +38,94 @@
       "default": true,
       "sensitive": false
     },
-    "statusline_mode": {
-      "title": "Statusline Mode",
+    "observability_log_level": {
+      "title": "Observability Log Level",
       "type": "string",
-      "description": "How the plugin statusline composes with the global statusline: ivy-only | minimal | full-delegate | suppress-overlaps (default)",
-      "default": "suppress-overlaps",
+      "description": "The level at which the engine mirrors its Python log records into the session's events.jsonl (DEBUG, INFO, WARNING, ERROR). WARNING by default: DEBUG and INFO stay in ivy-lsp.log, which already holds them, and the structured mcp/analysis rows are unaffected.",
+      "default": "WARNING",
       "sensitive": false
     },
-    "statusline_debug": {
-      "title": "Statusline Debug",
+    "injection_mirror": {
+      "title": "Mirror Hook Injections",
       "type": "boolean",
-      "description": "Log statusline render errors to ~/.claude/panther-ivy-plugin/logs/statusline.log",
+      "description": "Echo the full text of every hook injection into the terminal, not just its size. Off by default: the largest injections run to 8 KB and would flood the scrollback. The per-line size suffix and the injection ledger are always on regardless; run /panther-ivy-plugin:injections to read the ledger back.",
+      "default": false,
+      "sensitive": false
+    },
+    "enable_knowledge_capture": {
+      "title": "Enable Knowledge Capture",
+      "type": "boolean",
+      "description": "Run the knowledge-capture gate. When a turn ends with fresh candidate learnings in the workflow journal, the plugin records that the gate is owed. The next time the orchestrator starts with no workflow to resume, the gate's three critics judge which of them are worth keeping, and that turn waits for them. On by default. When off, nothing new is recorded as owed. A change applies from the next session start.",
+      "default": true,
+      "sensitive": false
+    },
+    "enable_ticket_claim": {
+      "title": "Enable Ticket Claim",
+      "type": "boolean",
+      "description": "Record which tickets of a `.scratch/` tracker this session holds. When on, a hook reads the header of every `.scratch/<map>/issues/*.md` under the nearest directory, from the session's own upward, that holds a `.scratch/<map>/map.md`. It records in the session's statusline cache each ticket whose `Status:` is `open` or `claimed` and whose `Claimed:` line carries this session's full id, and it says so when an edit writes a `Claimed:` line without that id. Off by default: nothing is scanned or recorded. A change applies from the next session start.",
+      "default": false,
+      "sensitive": false
+    },
+    "session_folders_cap_gb": {
+      "title": "Session Folders Cap (GB)",
+      "type": "number",
+      "description": "The size, in gigabytes, that the Session folders of one workspace root may reach together (1 GB = 1,000,000,000 bytes). At each session start, while they exceed it, the plugin removes whole Session folders of other sessions, the least recently written first. A removal is permanent: the folder's logs, records and answered questions go with it. The current session's folder and any folder written in the last 24 hours are never removed. Fractions are allowed. A change applies at the next session start.",
+      "default": 10,
+      "min": 1,
+      "max": 1000,
+      "sensitive": false
+    },
+    "starting_workspace": {
+      "title": "Starting Workspace",
+      "type": "string",
+      "description": "The workspace a session starts with when it has chosen none of its own: the name of a group that the workspace root's `.ivyworkspace` file defines. Empty by default, which means none: such a session starts with no workspace, which means every file. A session that has chosen a workspace, or cleared its choice, keeps that across its launches and does not read this option. A name the workspace root does not define counts as none. The option is the same for every session of one user. `IVY_STARTING_WORKSPACE`, when it is set and not blank, decides before it. A change applies to sessions started after it.",
+      "default": "",
+      "sensitive": false
+    },
+    "startup_wait_seconds": {
+      "title": "Startup Wait (seconds)",
+      "type": "number",
+      "description": "How long, in seconds, a session start waits for this session's Ivy MCP server to be ready, from 0 to 10. The wait usually ends at this limit, because the semantic model takes minutes to build. 0 switches the wait off: nothing waits at session start, and the ivy-tools checks judge the server at the first ivy-tools call. Fractions are allowed. A change applies at the next session start. A longer wait, up to 25 seconds, is set with the environment variable IVY_LSP_INDEX_TIMEOUT, which decides before this option.",
+      "default": 10,
+      "min": 0,
+      "max": 10,
+      "sensitive": false
+    },
+    "performance_profile": {
+      "title": "Performance Profile",
+      "type": "string",
+      "description": "How much parallel work each server the plugin starts may do: low, balanced or high. balanced, the default, sets nothing, so each server keeps its own defaults. low does less at once, which suits a busy machine or many open sessions; high does more at once, which suits one session on an idle machine. A count already set in its own environment variable (IVY_LSP_FAST_INDEX_WORKERS, IVY_LSP_PARSE_WORKERS, IVY_LSP_BULK_WORKERS, IVY_LSP_COMPILE_WORKERS, IVY_LSP_MAX_CONCURRENT_TOOLS) wins for that count. A change applies from the next session start.",
+      "options": ["low", "balanced", "high"],
+      "default": "balanced",
+      "sensitive": false
+    },
+    "tool_timeout_scale": {
+      "title": "Tool Budget Scale",
+      "type": "number",
+      "description": "How many times longer every ivy-tools call may run before its server stops it, from 1 to 10. 1, the default, sets nothing, so the variable IVY_LSP_TOOL_TIMEOUT_SCALE or the tool_timeout_scale key in .ivy-lsp.yaml decides. Fractions are allowed. Raise it on a slow or busy machine. The variable, when set, decides before this option; this option decides before .ivy-lsp.yaml. A change applies at each server's next start; until every server has restarted, a server may warn that another serves different tool budgets. It does not change the 120 seconds a default ivy_verify call is given: that is the call's own timeout argument.",
+      "default": 1,
+      "min": 1,
+      "max": 10,
+      "sensitive": false
+    },
+    "enable_rfc_offline": {
+      "title": "RFC Offline Mode",
+      "type": "boolean",
+      "description": "Fetch no RFC from the network. Every ivy-tools call that needs an RFC's text or record is served from the cache, whatever the cached copy's age, or from a local file; an RFC in neither is refused with an error that names this mode, and RFC search is unavailable. Off by default. The variable IVY_LSP_RFC_OFFLINE=1 also turns it on; while this option is on, the variable cannot turn it off. A change applies at the next server start.",
+      "default": false,
+      "sensitive": false
+    },
+    "enable_prewarm_model": {
+      "title": "Pre-warm the Semantic Model",
+      "type": "boolean",
+      "description": "Build each server's semantic model in the background when the server starts, before any ivy-tools call asks for it; on, the ivy-tools MCP server also loads its stored indexes at start. Off by default: the MCP server loads its stored indexes at the first call that needs them, unless one is out of date or was built by another engine, which pre-warms as before, and the first ivy-tools call that needs the model starts its build, and waits for it or is asked to retry; the status bar reads model:off. The variable IVY_LSP_PREWARM_MODEL=1 also turns it on; while this option is on, the variable cannot turn it off. A change applies at the next server start.",
+      "default": false,
+      "sensitive": false
+    },
+    "enable_prewarm_graph": {
+      "title": "Pre-warm the Requirement Graph",
+      "type": "boolean",
+      "description": "Build the ivy-tools MCP server's requirement graph in the background when it starts; on, it also loads its stored indexes at start. Off by default: the first ivy-tools call that needs the graph loads the stored indexes and starts its build, and waits for it or is asked to retry; a start whose stored index is out of date or was built by another engine pre-warms as before. Only the MCP server pre-warms a graph; the language server has none. The variable IVY_LSP_PREWARM_GRAPH=1 also turns it on; while this option is on, the variable cannot turn it off. A change applies at the next server start.",
       "default": false,
       "sensitive": false
     }

@@ -1,6 +1,6 @@
 """Regression test pinning `tool_response` as the canonical PostToolUse stdin field.
 
-Bug history: session 5611907a-131f-422f-a908-e07a141fc452 (2026-05-04) showed
+Bug history: a session of 2026-05-04 showed
 ivy_workspace, ivy_status, ivy_coverage, ivy_manifest delivering empty {} to
 PostToolUse hooks. Three hooks read non-canonical field names and fell back to
 empty string. Fixed by aligning all PostToolUse hooks on `tool_response`,

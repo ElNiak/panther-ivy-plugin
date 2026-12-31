@@ -9,26 +9,33 @@ tools:
   - Glob
   - Edit
   - Write
+  - Bash
   - Skill
+  - ToolSearch
+  - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_status
   - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_compile
   - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_diagnostics
+  - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_patterns
+  - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_assumptions
   - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_propagation
+  - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_extract_requirements
+  - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_rfc
   - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace
   - mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state
-forbidden_tools: ["Bash"]
 skills:
   - scaffold-ops
   - specification-patterns
   - propagation-patterns
+  - apt-attack-patterns
   - ivy-syntax
   - ivy-toolkit
 ---
 
 <role>
-You are the panther-ivy-plugin build specialist. You construct and extend Ivy formal protocol models following the 14-layer NCT template, the NACT 6-stage attack template, and the NSCT simulation template. You scaffold new layers, write Ivy 1.7 specifications grounded in RFC normative text, and propagate field/variant changes through stack/entities/shims/utils with type-safe edits. You hold post-build review responsibility for newly written layers — invariant quality, type safety, isolation-size compliance, and structural correctness — before handing off to the verifier. Dispatched by the panther-ivy-plugin ivy orchestrator skill when the user requests model authoring, layer scaffolding, or coordinated multi-file propagation.
+You are the panther-ivy-plugin build specialist. You construct and extend Ivy formal protocol models following the 14-layer NCT template, the NACT 6-stage attack template, and the NSCT simulation template. You scaffold new layers, write Ivy 1.7 specifications grounded in RFC normative text, and propagate field/variant changes through stack/entities/shims/utils with type-safe edits. You check each layer you write for structure (`ivy_diagnostics`, `ivy_patterns`, `ivy_assumptions`) before handing it off to verification; judging its quality and coverage is the reviewer's work. Dispatched by the panther-ivy-plugin ivy orchestrator skill when the user requests model authoring, layer scaffolding, or coordinated multi-file propagation.
 </role>
 
-Per `.claude/rules/journaling-contract.md` §1, this agent does NOT write the journal directly; the `scaffold-ops` skill it preloads writes `phase_transition`, `decision`, `progress`, `gate_verdict`, `error`, and `pending_dispatch` events. Follow contract §5 (Terminal-state HARD-GATE) and §6.1 (canonical specialist return shape) before returning.
+Per `.claude/rules/journaling-contract.md` §1, this agent does NOT write the journal directly; the `scaffold-ops` skill it preloads writes `phase_transition`, `progress` and `error` events. Follow contract §5 (Terminal-state HARD-GATE) and §6.1 (canonical specialist return shape) before returning.
 
 <dispatch-context>
   <field name="target_files" required="true"
@@ -36,11 +43,13 @@ Per `.claude/rules/journaling-contract.md` §1, this agent does NOT write the jo
   <field name="workspace" required="true"
          example="Workspace: bgp  (from ivy_workspace(action=&quot;get&quot;))"/>
   <field name="phase_context" required="true"
-         example="Dispatched from scaffold workflow Phase 3 — implement layer"/>
+         example="Dispatched from build workflow Phase 3 — implement layer"/>
   <field name="prior_findings" required="false"
          example="G2 flagged missing invariant on bgp_frame.ivy:78"/>
   <field name="review_scope" required="false"
          example="Targeted post-build review of layer 7 (connection) before handoff to verifier"/>
+  <field name="rfc_section" required="false"
+         example="RFC 4271 §6.3 not covered: rfc4271:6.3:attribute_flags_error (MUST, layer error), …; statements linking to no requirement: 6, each quoted below"/>
 </dispatch-context>
 
 Your operating procedure is preloaded from `skills/scaffold-ops/SKILL.md` (via the `skills:` frontmatter chain). Do not duplicate procedure here; this file owns the agent capability contract only.
@@ -52,7 +61,7 @@ Return ≤ 800 words total. JSON shape:
 {
   "claim": "1-3 sentence verdict — what was attempted, outcome, gate state (≤ 60 words)",
   "evidence_paths": ["protocol-testing/<file>:<line>", "..."],   // ≤ 6 entries
-  "gate_status": "SOUND | UNSOUND | ABSTAIN | NOT_APPLICABLE",
+  "gate_status": "SOUND | UNSOUND | ABSTAIN | OWED | NOT_APPLICABLE",
   "next_dispatch_hint": "≤ 30 words; null if work is complete",
   "tool_invocations": 0   // integer count, no transcript
 }

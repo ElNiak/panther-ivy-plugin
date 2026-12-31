@@ -1,0 +1,29 @@
+{
+  "description": "A specialist dispatched outside a workflow is named at its dispatch, and its stop writes no journal row and says so. record/agent-dispatch.py draws two lines for one plugin specialist when this session owns no workflow. At PreToolUse Agent, [ivy-noop] <agent> dispatched outside a workflow; nothing journalled (the recovery card still rides that exit, so the injection suffix follows), and at SubagentStop, [ivy-noop] <agent> returned; the journal records a specialist at its dispatch only. The model dispatches ONE plugin specialist, ivy-meta-agent, by type alone and on the haiku model, with a prompt that asks for one word and no tool, and waits for it. The message opens with the orchestrator's typed name, which loads it and owes no classification row, so no hook refuses the dispatch. THE DELIVERY CHECK IS NOT THE ANSWER: both lines are systemMessage, which no model context receives, so the verdict rests on expect.files, read from the run's own debug.txt, where every hook's line is logged. The checks also require that no agent_dispatch_complete appears there. The case runs with cwd {scratch}, where no workflow flag exists, which is the path under test; the harness points IVY_LSP_RUNTIME_DIR into scratch and passes on no inherited IVY_SESSION_ID. A headless session that does not offer the plugin's agents refuses the call (`Agent type ... not found`) and the checks fail for a reason that is not the hook's: read the stream's tool result before blaming it. `allowed_tools` names both spellings of the dispatch tool because the runtime's init lists it as Task while hooks see it as Agent. Cost: a subagent turn.",
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Use the Agent tool exactly once, with subagent_type set to panther-ivy-plugin:ivy-meta-agent, model set to haiku, description set to dispatch line probe, and the prompt: Call no tool. Reply with the single word DISPATCHLINEPONG and nothing else. Do not set a name. Wait for its result. Then reply with the single word DONE. Do not call any other tool."
+  ],
+  "tokens": [
+    "DISPATCHLINEPONG"
+  ],
+  "cwd": "{scratch}",
+  "expect": {
+    "scored_by": "checks",
+    "files": [
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] ivy-meta-agent dispatched outside a workflow; nothing journalled"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] ivy-meta-agent returned; the journal records a specialist at its dispatch only"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "agent_dispatch_complete"
+      }
+    ]
+  },
+  "allowed_tools": "Agent,Task",
+  "max_turns": 6
+}

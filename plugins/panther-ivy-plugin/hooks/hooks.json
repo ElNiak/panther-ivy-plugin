@@ -6,22 +6,67 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pretooluse/block-direct-ivy.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pretooluse/block-direct-ivy.py\"",
             "timeout": 5
           }
         ]
       },
       {
-        "matcher": "mcp__.*ivy",
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__.*",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/health.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/health.py\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/indexing-ready.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/indexing-ready.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/unknown-params.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/plan-approved-watermark.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pretooluse/orchestrator-entry.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(verify|compile)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pretooluse/drift-advisory.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/caller-check.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pretooluse/builder-clear-phase.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pretooluse/builder-claim-g1.py\"",
             "timeout": 5
           }
         ]
@@ -31,17 +76,57 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/workspace/scope.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/workspace/scope.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pretooluse/orchestrator-entry.py\"",
             "timeout": 5
           }
         ]
       },
       {
-        "matcher": "mcp__|Bash|Write|Edit|Agent",
+        "matcher": "Agent",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event PreToolUse",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/agent-dispatch.py\" --event PreToolUse",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/prompt-capture.py\" --event PreToolUse",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/askuserquestion.py\" --event PreToolUse",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "SubagentHandback",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/pretooluse/report-object.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*|Bash|Write|Edit|Agent|Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event PreToolUse",
             "timeout": 5
           }
         ]
@@ -53,7 +138,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/render/workflow-aware-annotation.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/render/workflow-aware-annotation.py\"",
             "timeout": 5
           }
         ]
@@ -63,13 +148,33 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/lint/ivy.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/lint/ivy.py\"",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/lint/python-format.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/lint/python-format.py\"",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/drift/ivy-edit.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/claim.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/gates/run-gate.py\" --id g2,g3",
+            "timeout": 10
           }
         ]
       },
@@ -78,42 +183,42 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/gates/run-gate.py --id g2",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/gates/run-gate.py\" --id g0b",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/gates/run-gate.py --id g3",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/gates/run-gate.py --id g0b",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/lint/tree-check.py\"",
             "timeout": 10
           }
         ]
       },
       {
-        "matcher": "ivy_iut_test",
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_iut_test",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/gates/run-gate.py --id g5",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/posttooluse/gates/run-gate.py\" --id g5",
             "timeout": 15
           }
         ]
       },
       {
-        "matcher": "ivy_verify|ivy_compile|ivy_diagnostics|ivy_coverage|ivy_iut_test|ivy_quality",
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(verify|compile|diagnostics|coverage|iut_test|quality|assumptions|manifest)",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/workflow-error.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/workflow-error.py\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/render/tool-result.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/journal-stamp.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/render/tool-result.py\"",
             "timeout": 10
           }
         ]
@@ -123,7 +228,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/activity.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/activity.py\"",
             "timeout": 5
           }
         ]
@@ -133,7 +238,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/skill-invocation.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/skill-invocation.py\"",
             "timeout": 10
           }
         ]
@@ -143,8 +248,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/askuserquestion.py",
-            "timeout": 5
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/askuserquestion.py\"",
+            "timeout": 15
           }
         ]
       },
@@ -153,7 +258,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/workspace/change-notify.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/workspace/change-notify.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/sync.py\"",
             "timeout": 5
           }
         ]
@@ -163,22 +273,67 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/render/project-md.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/workflow-session.py\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/sync.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/journal-stamp.py\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/phase-gates.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/clear-held-claims.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/typed-twin.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/render/project-md.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/sync.py\"",
             "timeout": 5
           }
         ]
       },
       {
-        "matcher": "mcp__|Bash|Write|Edit|Agent",
+        "matcher": "Agent",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event PostToolUse",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/return-shape.py\" --event PostToolUse",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/return-shape.py\" --event PostToolUse",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*|Bash|Write|Edit|Agent|Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event PostToolUse",
             "timeout": 5
           }
         ]
@@ -186,11 +341,31 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(status|diagnostics|model_info|coverage)",
+        "matcher": "mcp__.*ivy_workflow_state",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/retry.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/phase-gates.py\" --event PostToolUseFailure",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_(status|diagnostics|model_info|coverage|index|verify)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/retry.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/return-shape.py\" --event PostToolUseFailure",
             "timeout": 5
           }
         ]
@@ -200,7 +375,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event PostToolUseFailure",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event PostToolUseFailure",
             "timeout": 5
           }
         ]
@@ -211,7 +386,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/journaling/contract-check.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/journaling/contract-check.py\"",
             "timeout": 5
           }
         ]
@@ -220,16 +395,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session/start/check-hook-paths.py",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/workspace/detect.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" --answer-session-start \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/session/start/check-hook-paths.py\"",
             "timeout": 10
           }
         ]
@@ -238,7 +404,16 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/cleanup/stale-pids.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/workspace/detect.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/cleanup/stale-pids.py\"",
             "timeout": 5
           }
         ]
@@ -247,7 +422,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/cleanup/stale-workflow.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/cleanup/stale-workflow.py\"",
             "timeout": 5
           }
         ]
@@ -256,7 +431,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/sync.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/cleanup/orchestrator-entry.py\"",
             "timeout": 5
           }
         ]
@@ -265,7 +440,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/prompt/using-plugin.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/sync.py\"",
             "timeout": 5
           }
         ]
@@ -274,7 +449,25 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/indexing-wait.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/claim.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/prompt/using-plugin.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/indexing-wait.py\"",
             "timeout": 30
           }
         ]
@@ -283,7 +476,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event SessionStart",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event SessionStart",
             "timeout": 5
           }
         ]
@@ -294,7 +487,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/cleanup/ivy-lsp.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/cleanup/ivy-lsp.py\"",
             "timeout": 5
           }
         ]
@@ -303,8 +496,26 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event SessionEnd",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/render/summary/main.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event SessionEnd",
             "timeout": 2
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/askuserquestion.py\" --event SessionEnd",
+            "timeout": 5
           }
         ]
       }
@@ -314,7 +525,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/session-end.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/turn-end.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/sync.py\"",
             "timeout": 5
           }
         ]
@@ -323,16 +539,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/render/summary/main.py",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event Stop",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event Stop",
             "timeout": 5
           }
         ]
@@ -344,12 +551,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/journaling/contract-inject.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/journaling/contract-inject.py\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event SubagentStart",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/agent-dispatch.py\" --event SubagentStart",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event SubagentStart",
             "timeout": 5
           }
         ]
@@ -361,7 +573,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event SubagentStop",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/agent-dispatch.py\" --event SubagentStop",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/return-shape.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event SubagentStop",
             "timeout": 5
           }
         ]
@@ -373,7 +595,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event PreCompact",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event PreCompact",
             "timeout": 5
           }
         ]
@@ -384,12 +606,53 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/prompt/style.py",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/prompt/style.py\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event UserPromptSubmit",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" --answer-prompt \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/prompt/orchestrator-entry.py\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/statusline/sync.py\"",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event UserPromptSubmit",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/prompt-capture.py\" --event UserPromptSubmit",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/askuserquestion.py\" --event UserPromptSubmit",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "matcher": "^panther-ivy-plugin:",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/record/skill-invocation.py\" --event UserPromptExpansion",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event UserPromptExpansion",
             "timeout": 5
           }
         ]
@@ -401,17 +664,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/mcp/disconnect-notify.py",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event Notification",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event Notification",
             "timeout": 5
           }
         ]
@@ -423,7 +676,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py --event PermissionRequest",
+            "command": "bash -p \"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/observability/observe.py\" --event PermissionRequest",
             "timeout": 5
           }
         ]

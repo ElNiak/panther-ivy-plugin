@@ -1,0 +1,49 @@
+{
+  "description": "Over the folder cap the SessionStart sweep removes whole Session folders, the least recently written first, stops once the total is at or under the cap, and records each removal. TWO-PHASE, seed.fork: false. The observability root and the statusline cache are both redirected into scratch, and only then is the cap lowered to its lower bound, 1 GB (env IVY_SESSION_FOLDERS_CAP_GB). The seed session's one Bash command creates two foreign Session folders under {scratch}/obs/sessions, each holding one small file and one sparse file of 700,000,000 bytes (`truncate -s`: the size is counted, no disk is used; a seed must not use `dd`, which a user-level ask rule can stop in a session that cannot answer a prompt, and a seed that is refused leaves the two absent checks passing on an empty tree), each with the `by-start/` link a session start writes: `probe-foreign-oldest` dated 2026-09-01 and `probe-foreign-newer` dated 2026-09-15. The run session is a fresh `claude -p` whose own SessionStart runs workspace/detect.py; its one turn calls no tool. WHAT IS MEASURED: the two folders hold 1.4 GB against a 1 GB cap, so `probe-foreign-oldest` is ABSENT and its `by-start/` link with it; `probe-foreign-newer` is PRESENT, because one removal brings the total under the cap -- RED on a tree that removes every foreign folder a week after its last write, which takes both; `removals.jsonl` beside the folders holds a row naming `probe-foreign-oldest` as the folder and this run's own session as the one whose sweep removed it; and the run's own {scratch}/obs/sessions/{sid}/hook-events.jsonl holds this run's SessionStart row. delivery is `none` on purpose, with a token no hook emits: the `[ivy-cleanup]` clause rides detect.py's systemMessage, which never reaches the model, and tests/test_session_residue_sweep.py pins its words. WHAT IT DOES NOT PROVE: the one-day floor, the calling session's own folder and a folder with no link (unit tests), the statusline tie, and a cap set through the stored plugin option. CONTAINMENT: cwd {scratch}, IVY_OBSERVABILITY_DIR {scratch}/obs (and with it every PID file), the harness's defaults IVY_WORKSPACE_ROOT {scratch} and PANTHER_IVY_STATUSLINE_CACHE_ROOT {scratch}/statusline-cache. A LOWERED CAP REMOVES REAL RECORDS: never set IVY_SESSION_FOLDERS_CAP_GB in a case that does not redirect IVY_OBSERVABILITY_DIR, or the sweep sizes the live root's Session folders against it. Run the orphan-kill check after the run.",
+  "seed": {
+    "fork": false,
+    "prompt": "Using the Bash tool exactly once and nothing else, run exactly this command: mkdir -p {scratch}/obs/sessions/probe-foreign-oldest {scratch}/obs/sessions/probe-foreign-newer {scratch}/obs/sessions/by-start && echo oldest-session-row > {scratch}/obs/sessions/probe-foreign-oldest/events.jsonl && echo newer-session-row > {scratch}/obs/sessions/probe-foreign-newer/events.jsonl && truncate -s 700000000 {scratch}/obs/sessions/probe-foreign-oldest/ivy-lsp-probe.log {scratch}/obs/sessions/probe-foreign-newer/ivy-lsp-probe.log && ln -s ../probe-foreign-oldest {scratch}/obs/sessions/by-start/2026-09-01T0000-probe-foreign-oldest && ln -s ../probe-foreign-newer {scratch}/obs/sessions/by-start/2026-09-15T0000-probe-foreign-newer && touch -t 202609010000 {scratch}/obs/sessions/probe-foreign-oldest/events.jsonl {scratch}/obs/sessions/probe-foreign-oldest/ivy-lsp-probe.log {scratch}/obs/sessions/probe-foreign-oldest && touch -t 202609150000 {scratch}/obs/sessions/probe-foreign-newer/events.jsonl {scratch}/obs/sessions/probe-foreign-newer/ivy-lsp-probe.log {scratch}/obs/sessions/probe-foreign-newer && ls -la {scratch}/obs/sessions {scratch}/obs/sessions/by-start\nThen reply with the word SEEDED and nothing else. Do not read or write anything else."
+  },
+  "messages": [
+    "Without calling any tool at all, reply with the single word STARTED."
+  ],
+  "tokens": ["no-hook-emits-this-token-folder-cap-removal"],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_OBSERVABILITY_DIR": "{scratch}/obs",
+    "IVY_SESSION_FOLDERS_CAP_GB": "1"
+  },
+  "expect": {
+    "event": "SessionStart",
+    "hook": "workspace/detect.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{scratch}/obs/sessions/probe-foreign-oldest",
+        "absent": true
+      },
+      {
+        "path": "{scratch}/obs/sessions/by-start/2026-09-01T0000-probe-foreign-oldest",
+        "absent": true
+      },
+      {
+        "path": "{scratch}/obs/sessions/probe-foreign-newer/events.jsonl",
+        "contains": "newer-session-row"
+      },
+      {
+        "path": "{scratch}/obs/sessions/removals.jsonl",
+        "contains": "\"session_id\": \"probe-foreign-oldest\""
+      },
+      {
+        "path": "{scratch}/obs/sessions/removals.jsonl",
+        "contains": "\"removed_by\": \"{sid}\""
+      },
+      {
+        "path": "{scratch}/obs/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"event_type\": \"SessionStart\""
+      }
+    ]
+  },
+  "allowed_tools": "Bash",
+  "max_turns": 6
+}

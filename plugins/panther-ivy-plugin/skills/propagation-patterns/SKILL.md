@@ -8,13 +8,22 @@ user-invocable: false
 
 **Type:** flexible — adapt principles to context.
 
-**Journal:** read-only knowledge skill. Per `.claude/rules/journaling-contract.md` §1, this skill does NOT write to `.panther-ivy/workflow-journal.yaml`; the orchestrator and the 5 ops-skills are the writer surfaces.
+**Journal:** read-only knowledge skill. Per `.claude/rules/journaling-contract.md` §1, this skill does NOT write to `.panther-ivy/workflow-journal.yaml`; the orchestrator and the 6 ops-skills (scaffold-ops / refine-ops / experiment-ops / review-ops / triage-ops / meta-self-mod-ops) are the writer surfaces.
 
 Use this skill when propagating an Ivy type change to serializer/deserializer state machines. It provides the exact C++ patterns, encoding conventions, and asymmetry warnings needed to generate correct edits.
 
 ## Authority Rule
 
-The `ivy_propagation(mode="impact", ...)` tool output is the **single source of truth** for which files to edit; see `.claude/rules/propagation-authority.md` for the full rule set. This skill does not independently classify files.
+The `ivy_propagation(mode="impact", ...)` tool output is the **single source of truth** for which files to edit. When its `warnings`, which open the reply, count files outside the active workspace, clear the workspace (`ivy_workspace(action="clear")`) and ask again before editing: those files are not in the answer. Set the workspace again after that answer. Do the same when the call is refused with `no_files_matched` and the text says `filtered to the active workspace` or `in the active workspace`. This skill does not independently classify files.
+
+- Only edit files listed in `auto_propagate`. Never edit `manual_review` or `unaffected` files.
+- For each `manual_review` file, present its `reason` string to the user before proceeding.
+- For hardcoded constants encountered during editing, always warn the user even if the file
+  is in `auto_propagate` — `ivyc` cannot validate a semantic constant.
+
+<!-- Inlined 2026-09-09 from .claude/rules/propagation-authority.md, whose `**/*.ivy`,
+     `**/*.cpp` and `**/*.h` globs resolve plugin-root-relative and so never matched a real
+     model or serializer. The skill body is delivered on invocation; the glob was not. -->
 
 ## Ivy Type-to-C++ Encoding Table
 
@@ -72,7 +81,7 @@ These asymmetries apply across all protocols. Always check for them:
 
 ## Integration
 
-- **LOADED BY:** scaffold workflow (Phase 3 Write when a type change affects serializers across layers), verify workflow (Phase 6 Diagnose when a failure traces to an asymmetry between ser and deser).
+- **LOADED BY:** build workflow (Phase 3 Write when a type change affects serializers across layers), refine workflow (Phase 6 Diagnose when a failure traces to an asymmetry between ser and deser).
 - **CALLS:** `ivy_propagation` (impact mode) as the authoritative impact source — for the invocation shape, load the ivy-toolkit skill via `Skill(skill="panther-ivy-plugin:ivy-toolkit")` and consult its tool-invocation-examples reference.
 
 **Related skills:**

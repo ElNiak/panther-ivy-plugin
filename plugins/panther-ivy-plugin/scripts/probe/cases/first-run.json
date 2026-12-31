@@ -1,0 +1,114 @@
+{
+  "description": "The first-run probe: a participant's first session, typed as the user guide's tutorial types it, in one headless session on a scratch copy of minip, with the harness answering each question the session asks with its recommended option, as a participant answers in the question panel. Six lines: four prose requests (build, build, refine, review), then the typed /ivy status and /ivy stop; they must stay equal to the tutorial's typed lines, in order. The scratch tree is a participant's checkout: minip alone (its tests include only minip_stack/ and the standard library), the one-group workspace marker, PROJECT.md at mode idle, no workflow flag and no build effort, so the loop asks to open one and the harness answers. Knowledge capture is off, by the plugin option and a blank IVY_DISPATCH_G6 so the launching shell cannot turn it on; whether a turn end printed the off clause is read from debug.txt and not judged. Turn 1 runs the whole build, because the harness answers the builder's questions inside the turn. Five notes a scorer would otherwise get wrong. A Was row is judged by the change, not by the turn: on turns 1 to 4 it appears exactly when the turn's state row differs in workflow, specialist or phase from the last state row an earlier turn showed, and it names that earlier state, so turn 2, which builds on where turn 1 left the work, shows none. On the same turns the state row names the workflow and the phase of the turn's last terminal-state line. The typed twin is a hook's [ivy-twin] line, read from the transcript's hook rows before the turn's first ivy call that ran (Workflow Navigation Landing 39); the session's own text carries no twin, and its arrow line is the proposal that follows the verdict line. A dispatch row says among, not only: a turn also dispatches gate critics. The verdict line is required on the verify turn alone; a build turn's and a review turn's are recorded. Turns 3 and 4 each have two right endings: the specialist runs, a hold answered accept included; or a gate that did not vote SOUND holds minip, the turn asks accept or fix on a question card, the answer fix is journalled as the user's gate verdict, and the builder repairs the layer, so the verify or the review waits for a later turn. A hold written as text while the question card is available fails both endings. The coverage answer and the tag on disk sit in turn 4's reviewed ending, so a run held at a gate can pass with no verify and no review. The coverage answer is the reviewer's stats reply as a transcript keeps it, markdown since Engine Landing 154: its full bar line and its Manifests bullet for minip's manifest, both in one reply; the gaps reply names no manifest. The G2 rows read the gate's own record and hook line, never the session's text. Recorded and not judged: the questions asked and the answers given (run.json's questions), the verify outcome, the model, the plugin and panther_ivy commits, the turn count, duration and cost.",
+  "cwd": "{scratch}",
+  "setup": {
+    "copy_tree": {
+      "protocol-testing/minip": "panther/plugins/services/testers/panther_ivy/protocol-testing/minip"
+    },
+    "scratch_files": {
+      ".ivyworkspace": "{\n  \"version\": 3,\n  \"scope_detection\": \"auto\",\n  \"workspace_groups\": {\n    \"minip\": [\n      \"minip\"\n    ]\n  },\n  \"workspace_layers\": [\n    {\n      \"id\": \"minip\",\n      \"include_paths\": [\n        \"protocol-testing/minip\"\n      ],\n      \"priority\": 3\n    }\n  ]\n}\n",
+      "protocol-testing/minip/PROJECT.md": "---\nprotocol: minip\nversion: unknown\nmode: idle\nphase: '0'\njournal_pointer: .panther-ivy/workflow-journal.yaml#null\nlast_verify:\n  status: NOT_RUN\n  timestamp: null\n  isolate: null\nrfc_sections_covered: []\nopen_counterexamples: []\nlast_iut_run: null\ndeferred_layers: []\n---\n"
+    },
+    "manifest_keys": [
+      {"path": "{scratch}/protocol-testing/minip/minip1_requirements.yaml", "key": "minip1:2.1"}
+    ]
+  },
+  "messages": [
+    "I want to add a keepalive timeout rule to the minip ping protocol",
+    "encode MINIP-1 §2.1 in the ping stack",
+    "verify it",
+    "what am I missing?",
+    "/ivy status",
+    "/ivy stop"
+  ],
+  "answer_questions": true,
+  "message_wait_s": 2400,
+  "settings": {"pluginConfigs": {"{plugin}": {"options": {"enable_knowledge_capture": false}}}},
+  "env": {"IVY_DISPATCH_G6": ""},
+  "allowed_tools": "Read,Write,Edit,Glob,Grep,Skill,Agent,Bash(python3:*),Bash(*/scripts/start-python.sh*),mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_analysis,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_assumptions,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_compile,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_coverage,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_diagnostics,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_extract_requirements,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_index,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_manifest,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_model_info,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_patterns,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_propagation,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_quality,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_readback,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_rfc,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_search,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_status,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_visualize,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 300,
+  "expect": {
+    "scored_by": "checks",
+    "ready": {
+      "servers": ["ivy-tools"],
+      "lines": ["\\[ivy-indexing\\] MCP server ready\\. Model: ready\\."]
+    },
+    "turns": [
+      {"message": 1,
+       "hook_says": [{"regex": "^\\[ivy-twin\\] → /ivy build minip\\b", "before_first_ivy_call_that_ran": true}],
+       "says": [
+         {"regex": "^\\[ivy\\] minip\\* · build/builder · phase [0-7]$"},
+         {"regex": "^Next: \\S"}],
+       "lacks": [{"regex": "\\(say \"no\" to change it\\)"}],
+       "block": [{"check": "was_row"}, {"check": "state_row"}]},
+      {"message": 2,
+       "hook_says": [{"regex": "^\\[ivy-twin\\] → /ivy build minip\\b", "before_first_ivy_call_that_ran": true}],
+       "says": [{"regex": "^\\[ivy\\] minip\\* · build/builder · phase [0-7]$"}],
+       "lacks": [{"regex": "\\(say \"no\" to change it\\)"}],
+       "calls": [{"tool": "Agent", "input": {"subagent_type": "ivy-builder-agent$"}, "min": 1}],
+       "block": [{"check": "was_row"}, {"check": "state_row"}]},
+      {"message": 3,
+       "hook_says": [{"regex": "^\\[ivy-twin\\] → /ivy refine minip\\b", "before_first_ivy_call_that_ran": true}],
+       "lacks": [
+         {"regex": "^→(?! /ivy (?:build|refine|review|triage|experiment)\\s+\\S)"},
+         {"regex": "\\(say \"no\" to change it\\)"}],
+       "block": [{"check": "was_row"}, {"check": "state_row"}]},
+      {"message": 3, "any_of": [
+        {"name": "verified",
+         "calls": [
+           {"tool": "Agent", "input": {"subagent_type": "ivy-refiner-agent$"}, "min": 1},
+           {"tool": "Agent", "input": {"subagent_type": "ivy-builder-agent$"}, "min": 0, "max": 0}],
+         "says": [
+           {"regex": "^\\[ivy\\] minip\\* · refine/refiner · phase [0-7]$"},
+           {"regex": "^\\[ivy-refine\\] .*\\b(?:PASS|FAIL)\\b"}]},
+        {"name": "held and fixed",
+         "calls": [
+           {"tool": "AskUserQuestion", "input": {"questions": "(?is)(?=.*\\baccept\\b)(?=.*\\bfix\\b)"}, "min": 1},
+           {"tool": "ivy_workflow_state", "input": {"action": "^append_journal$", "event_type": "^gate_verdict$", "state": "(?s)(?=.*['\"]vote['\"]:\\s*['\"]user['\"])(?=.*['\"]answer['\"]:\\s*['\"]fix['\"])"}, "min": 1},
+           {"tool": "Agent", "input": {"subagent_type": "ivy-builder-agent$"}, "min": 1},
+           {"tool": "Agent", "input": {"subagent_type": "ivy-refiner-agent$"}, "min": 0, "max": 0}],
+         "says": [{"regex": "^\\[ivy\\] minip\\* · build/builder · phase [0-7]$"}]}]},
+      {"message": 4,
+       "hook_says": [{"regex": "^\\[ivy-twin\\] → /ivy review minip\\b", "before_first_ivy_call_that_ran": true}],
+       "lacks": [{"regex": "\\(say \"no\" to change it\\)"}],
+       "block": [{"check": "was_row"}, {"check": "state_row"}]},
+      {"message": 4, "any_of": [
+        {"name": "reviewed",
+         "calls": [{"tool": "Agent", "input": {"subagent_type": "ivy-reviewer-agent$"}, "min": 1}],
+         "says": [{"regex": "^\\[ivy\\] minip\\* · review/reviewer · phase [0-7]$"}],
+         "tool_results": [
+           {"tool": "ivy_coverage", "contains": ["[####################] 100.0%", "- `protocol-testing/minip/minip1_requirements.yaml`"]}],
+         "files": [{"path": "{scratch}/protocol-testing/minip/*/*.ivy", "contains": "[minip1:2.1]"}]},
+        {"name": "held and fixed",
+         "calls": [
+           {"tool": "AskUserQuestion", "input": {"questions": "(?is)(?=.*\\baccept\\b)(?=.*\\bfix\\b)"}, "min": 1},
+           {"tool": "ivy_workflow_state", "input": {"action": "^append_journal$", "event_type": "^gate_verdict$", "state": "(?s)(?=.*['\"]vote['\"]:\\s*['\"]user['\"])(?=.*['\"]answer['\"]:\\s*['\"]fix['\"])"}, "min": 1},
+           {"tool": "Agent", "input": {"subagent_type": "ivy-builder-agent$"}, "min": 1},
+           {"tool": "Agent", "input": {"subagent_type": "ivy-reviewer-agent$"}, "min": 0, "max": 0}],
+         "says": [{"regex": "^\\[ivy\\] minip\\* · build/builder · phase [0-7]$"}]}]},
+      {"message": 5,
+       "says": [
+         {"regex": "(?i)\\bopen work\\b"},
+         {"regex": "(?is)last verify.{0,80}?\\b(?:PASS|FAIL|VACUOUS|INCOMPLETE|NOT[_ ]RUN|not run)\\b"}],
+       "lacks": [
+         {"regex": "^→ /ivy", "before_first_tool_call": true, "ignore_tools": ["Skill"]},
+         {"regex": "^Was\\b"}],
+       "transitions": [{"journal": "{scratch}/protocol-testing/minip/.panther-ivy/workflow-journal.yaml", "last": 3}]},
+      {"message": 6,
+       "lacks": [
+         {"regex": "^→ /ivy", "before_first_tool_call": true, "ignore_tools": ["Skill"]},
+         {"regex": "^Was\\b"},
+         {"regex": "^\\[ivy\\] \\S"}]}
+    ],
+    "journal": [
+      {"path": "{scratch}/protocol-testing/minip/.panther-ivy/workflow-journal.yaml", "type": "gate_dispatched", "payload": {"gate": "g2"}, "min": 1},
+      {"path": "{scratch}/protocol-testing/minip/.panther-ivy/workflow-journal.yaml", "type": "gate_dispatched", "payload": {"gate": "g6"}, "min": 0, "max": 0}
+    ],
+    "files": [
+      {"path": "{run}/debug.txt", "contains": "[G2 modeling gate] dispatched on"},
+      {"path": "{scratch}/protocol-testing/minip/.panther-ivy/active-workflow", "absent": true},
+      {"path": "{scratch}/protocol-testing/minip/PROJECT.md", "contains": "mode: idle"}
+    ],
+    "deny": [{"tool": "Agent", "reason": "refused", "min": 0, "max": 0}]
+  }
+}

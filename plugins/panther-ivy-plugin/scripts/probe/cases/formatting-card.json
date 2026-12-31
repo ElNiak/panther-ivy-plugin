@@ -1,0 +1,23 @@
+{
+  "description": "Style-composition map, ticket 09: an output style never reaches a subagent, so journaling/contract-inject.py appends the [ivy-format] citation-and-severity card to every plugin specialist's and critic's SubagentStart directive. The model dispatches ONE critic (g-fidelity-critic, unnamed, with a description carrying no G+digit so no gate fan-out is opened) and waits for it. The message opens with the orchestrator's typed name, which loads it and owes no classification row, so no hook refuses the dispatch. The case PASSes only when a hook_additional_context attachment carrying the card's grep-unique line lands in the SUBAGENT's transcript. The token also appears in output-styles/ivy-guided.md, but the harness counts only hook_additional_context attachments, so the style cannot satisfy it. The run's PID files sit in its own Session folders, and the harness points IVY_LSP_RUNTIME_DIR into scratch and passes on no inherited IVY_SESSION_ID, so the run's own servers are filed under its own id and its start-up sweep reaches no live server; that is why the case runs with cwd {scratch}. Cost: one critic subagent turn. STATUSLINE REPAIR TICKET 20 (2026-10-03): the readiness hooks read only this session's own logs and PID files, so IVY_MCP_LOG_PATH / IVY_LSP_LOG_PATH were dropped from this case (no reader follows them); IVY_LSP_RUNTIME_DIR replaced IVY_MCP_PORT_GLOB -- the engine's own runtime directory, where this workspace's port file lives, so Tier 2 cannot reach the live sidecar; and IVY_SESSION_ID was blanked, because the harness copies the launching shell's environment and the launcher takes an inherited IVY_SESSION_ID first, which filed the probe's own servers under the LAUNCHING session's id. The case now sets neither: the harness gives every case IVY_LSP_RUNTIME_DIR={scratch}/run and passes on no inherited IVY_SESSION_ID. The run's own injection ledger is checked too: the SubagentStart row must record the delivery the transcript shows, `delivers_to: subagent`, and a ledger that still says `parent` fails the case.",
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Use the Agent tool exactly once, with subagent_type set to panther-ivy-plugin:g-fidelity-critic, description set to: formatting card probe, and the prompt: Reply with the single word PONG and nothing else. Do not read any file. Wait for its result. Then reply with the single word DONE. Do not call any other tool."
+  ],
+  "tokens": [
+    "Three severity systems exist and never map onto each other"
+  ],
+  "cwd": "{scratch}",
+  "expect": {
+    "event": "SubagentStart",
+    "hook": "journaling/contract-inject.py",
+    "delivery": "subagent",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/injections.jsonl",
+        "contains": "\"delivers_to\": \"subagent\""
+      }
+    ]
+  },
+  "allowed_tools": "Agent,Task",
+  "max_turns": 6
+}

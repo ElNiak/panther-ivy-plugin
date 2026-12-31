@@ -1,0 +1,9 @@
+2026-10-27 13:21:54,864 ivy_lsp CRITICAL: [MCP-FATAL] Ivy MCP server crashed: serve (1 sub-exception)
+  + Exception Group Traceback (most recent call last):
+  |   File "/private/tmp/claude/331/r2/pi/submodules/work/ivy_lsp/__main__.py", line 748, in _main_impl
+  |     start_mcp(
+  |   File "<string>", line 23, in start_mcp
+  | ExceptionGroup: serve (1 sub-exception)
+  +-+---------------- 1 ----------------
+    | ValueError: not a cancel scope
+    +------------------------------------

@@ -1,0 +1,78 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000003",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_coverage",
+  "tool_input": {
+    "mode": "stats",
+    "protocol": "bgp"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "**Outcome**: PASS\n**Detail**: a requirement counts as covered only when a non-trivial assertion witnesses it; triviality is detected lexically, so `require true` is caught and `require x = x` is not\n**Evidence**: requirements, 17 evaluated, 17 discharged, 0 refuted, 3 skipped\n**Contract**: 1.0.0\n\n## RFC Coverage Statistics\n[#################...] 85.0%\n17/20 requirements covered\n\n| Level | Covered | Total | % |\n| --- | --- | --- | --- |\n| `MUST` | 17 | 20 | 85.0% |\n\n### By Layer\n| Layer | Covered | Total | % |\n| --- | --- | --- | --- |\n| fsm | 17 | 20 | 85.0% |\n\n### Uncovered (3)\n- `rfc4271:6.8.1`\n- `rfc4271:6.8.2`\n- `rfc4271:9`"
+    }
+  ],
+  "_provenance": "ivy-lsp _format_result, 2026-10-29",
+  "_provenance_note": "tool_response is the reply the engine renders for _result, a text-block list as Claude Code delivers it to a hook since the engine sends no structuredContent on stdio. _result is a result dict reconstructed field by field from the rendered markdown this fixture held before (ivy-lsp formatters, 2026-09-04); an outcome it lacked was computed by the engine's own function for this tool. Regenerate it by rendering _result with ivy-lsp's _format_result; never edit the reply by hand.",
+  "_result": {
+    "total": 20,
+    "covered": 17,
+    "uncovered": 3,
+    "coverage_percent": 85.0,
+    "by_level": {
+      "MUST": {
+        "total": 20,
+        "covered": 17,
+        "uncovered": 3,
+        "coverage_percent": 85.0
+      }
+    },
+    "by_layer": {
+      "fsm": {
+        "total": 20,
+        "covered": 17,
+        "uncovered": 3,
+        "coverage_percent": 85.0
+      }
+    },
+    "uncovered_ids": [
+      "rfc4271:6.8.1",
+      "rfc4271:6.8.2",
+      "rfc4271:9"
+    ],
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_coverage",
+      "status": "PASS",
+      "reason": null,
+      "detail": "a requirement counts as covered only when a non-trivial assertion witnesses it; triviality is detected lexically, so `require true` is caught and `require x = x` is not",
+      "evidence": {
+        "kind": "requirements",
+        "evaluated": 17,
+        "discharged": 17,
+        "refuted": 0,
+        "skipped": 3,
+        "subjects": [],
+        "unevaluated": [],
+        "witness": {
+          "granularity": "requirements",
+          "covered_raw": 17,
+          "trivial_assertions": [],
+          "vacuous_requirements": []
+        }
+      },
+      "partial": false,
+      "freshness": {
+        "index": "unknown",
+        "model": null
+      },
+      "confidence": {
+        "level": "genuine",
+        "qualifiers": [
+          "lexical_triviality_only"
+        ],
+        "sources": []
+      }
+    }
+  }
+}

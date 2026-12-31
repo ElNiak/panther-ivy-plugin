@@ -1,0 +1,58 @@
+{
+  "description": "A stored enable_prewarm_graph true reaches the ivy-tools MCP server through its ${user_config.*} placeholder and the launcher, and the graph stage runs. Both options are off by default. The option is set to true through --settings pluginConfigs and nothing else -- no IVY_LSP_PREWARM_GRAPH is set -- so the server can start its graph stage only if Claude Code rendered the boolean into the server block's CLAUDE_PLUGIN_OPTION_ENABLE_PREWARM_GRAPH, export_prewarm_stages read it and exported IVY_LSP_PREWARM_GRAPH=1 before the exec, and the engine read that. The pre-warm thread logs the model stage's SKIPPED at its start and the graph stage's start line soon after, so no tool call is needed. WHAT THE CHECKS SAY: the session's MCP log carries the graph stage's [INDEX-PREWARM] start line and [INDEX-MODEL-SKIPPED], and neither [INDEX-GRAPH-SKIPPED] nor [MCP-PREWARM-SKIPPED], so enable_prewarm_model, which this case does not store, left the model stage at its default, off, and the start pre-warmed rather than deferring its stored-index load. The log is the server's, so its path globs the session folder. Without the option the graph stage is skipped and the first check fails. Scratch holds protocol-testing/, so it is a Workspace root; the server's logs, runtime directory and statusline cache are kept in scratch, and the harness passes on no inherited IVY_SESSION_ID. A haiku main thread with every tool denied; one message, no tool call.",
+  "messages": [
+    "Reply with the single word OK and nothing else. Do not call any tool."
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_LOG_DIR": "{scratch}"
+  },
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/.keep": ""
+    }
+  },
+  "settings": {
+    "model": "haiku",
+    "permissions": {
+      "deny": [
+        "Agent",
+        "Task",
+        "Bash",
+        "Read",
+        "Grep",
+        "Glob",
+        "Write",
+        "Edit",
+        "NotebookEdit",
+        "WebFetch",
+        "WebSearch"
+      ]
+    },
+    "pluginConfigs": {
+      "{plugin}": {
+        "options": {
+          "enable_prewarm_graph": true
+        }
+      }
+    }
+  },
+  "expect": {
+    "scored_by": "checks",
+    "files": [
+      {
+        "path": "{obs}/sessions/*/ivy-mcp-*.log",
+        "contains": "[INDEX-PREWARM] Starting graph pre-warm"
+      },
+      {
+        "path": "{obs}/sessions/*/ivy-mcp-*.log",
+        "contains": "[INDEX-MODEL-SKIPPED]"
+      },
+      {
+        "path": "{obs}/sessions/*/ivy-mcp-*.log",
+        "lacks": "[INDEX-GRAPH-SKIPPED]"
+      }
+    ]
+  },
+  "max_turns": 2
+}

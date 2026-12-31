@@ -26,7 +26,7 @@ Use the `counterexample-guide` skill for detailed trace interpretation.
 ### Decision Tree
 
 <decision_tree>
-The calling skill emits each `Question N` block below as an `AskUserQuestion` call; the prose inside code blocks is the template the skill substitutes into AskUserQuestion options, not text for Claude to paste into the conversation.
+The main conversation asks each `Question N` block below with `AskUserQuestion`; a specialist cannot ask, so it returns the question as `ask the user: <question>` in its hint, with the options in `claim`. The prose inside code blocks is the template for those options, not text for Claude to paste into the conversation.
 
 **Question 1** (Gate): "Is the violated assertion correct per the RFC?"
 
@@ -102,11 +102,11 @@ After reaching a decision, execute ONE of:
 | Spec fix | Edit the .ivy file with the agreed fix | `# RESOLVED({date}): {description}` |
 | IUT finding | No spec change; record finding | `# IUT_FINDING({date}): {description}` |
 | Generation guard | Add `require` in `before` block | `# GUARD_ADDED({date}): {description}` |
-| Deferred | No change now; create follow-up | `# DEFERRED({date}): {reason}` |
+| Deferred | No change now. Only the user defers: ask whether to defer; on their answer, open a work ticket already marked deferred, `ivy_workflow_state(action="record", act="open_ticket", protocol="<home>", state={"kind": "work", "text": "<the defect>", "deferred": true, "by": "user", "record_id": "<the id of the question record holding the answer>"})` | `# DEFERRED t-{ticket id}` |
 
 ### Persistence — inline resolution comment conventions
 
-All claim-discussion outcomes are recorded as inline comments in the source file. The date is always in ISO format (`YYYY-MM-DD`); the comment prefix matches the host file's syntax (`#` for `.ivy` and `.yaml`, `<!-- … -->` for `.md`). This parallels the `[GAP: …]` placement rules in `.claude/rules/gap-markers.md` — a resolution comment is the author-written successor to a gate-written GAP marker.
+All claim-discussion outcomes are recorded as inline comments in the source file. A deferral names its work ticket and nothing else, since its reason and date live in the ticket. Every other date is in ISO format (`YYYY-MM-DD`); the comment prefix matches the host file's syntax (`#` for `.ivy` and `.yaml`, `<!-- … -->` for `.md`). This parallels the `[GAP: …]` placement rules in `.claude/rules/gap-markers.md` — a resolution comment is the author-written successor to a gate-written GAP marker.
 
 ```ivy
 require conn_state = open;  # [rfc9000:4.1] RESOLVED(2026-03-18): Confirmed spec-correct per user
@@ -117,7 +117,7 @@ require conn_state = open;  # [rfc9000:4.1] RESOLVED(2026-03-18): Confirmed spec
 | `RESOLVED({date})` | Claim discussed and confirmed correct |
 | `IUT_FINDING({date})` | IUT non-compliance identified |
 | `GUARD_ADDED({date})` | Generation guard added per discussion |
-| `DEFERRED({date})` | Decision postponed with reason |
+| `DEFERRED t-{ticket id}` | Deferred by the user; the work ticket holds the reason |
 | `KNOWN_DEVIATION({date})` | IUT intentionally diverges from spec |
 | `N/A({date})` | Requirement not applicable with reason |
 

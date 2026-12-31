@@ -1,0 +1,29 @@
+{
+  "description": "The control of rfc-offline-option-reaches-server: the same search with enable_rfc_offline unstored, so its default, false, applies, and no IVY_LSP_RFC_OFFLINE is set. The launcher exports nothing and the engine fetches the RFC index, so the search answers with its query and a count. A refusal here would mean the mode is on by some other route, and the other case's refusal would then prove nothing about the option. Scratch holds protocol-testing/, so it is a Workspace root; the server's logs, runtime directory and statusline cache are kept in scratch, and the harness passes on no inherited IVY_SESSION_ID, so the launcher does not take the launching session's id. The network must be up. One tool call. The message opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_rfc tool once with mode set to search and query set to border gateway protocol. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word DONE."
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_LOG_DIR": "{scratch}"
+  },
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/.keep": ""
+    }
+  },
+  "expect": {
+    "scored_by": "checks",
+    "tool_results": [
+      {
+        "tool": "ivy_rfc",
+        "contains": [
+          "\"query\""
+        ],
+        "in": "parent"
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_rfc",
+  "max_turns": 4
+}

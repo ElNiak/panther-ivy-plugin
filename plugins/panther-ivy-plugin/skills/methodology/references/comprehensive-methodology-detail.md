@@ -1,6 +1,6 @@
 # Comprehensive Methodology Detail
 
-Full reference for NCT, NACT, and NSCT methodologies: theory, the 14-layer formal-model template, the 10-step NCT workflow, NACT attack composition, NSCT simulation, APT 6-stage table, directory structure, code examples, and red-flag tables. Ships inside the plugin so auto-loading on `.ivy`/`.spec` edits resolves locally. For overview and decision guidance, see the parent `SKILL.md`.
+Full reference for NCT, NACT, and NSCT methodologies: theory, the layers beyond the 14-layer template, the 10-step NCT workflow, NACT attack composition, NSCT simulation, APT 6-stage table, directory structure, code examples, and red-flag tables. Ships inside the plugin so auto-loading on `.ivy`/`.spec` edits resolves locally. For overview and decision guidance, see the parent `SKILL.md`.
 
 ---
 
@@ -107,10 +107,10 @@ Examine `quic_server_test.ivy` as the canonical test structure example.
 | "I can skip the type layer" | Types are the foundation. Everything depends on them. |
 | "Verification can wait until the end" | Verify after every meaningful change. Errors compound. |
 | "I know this protocol well enough to skip the RFC" | RFC is the source of truth. Your memory is not. |
-| "This monitor doesn't need a bracket tag" | Every assertion needs traceability. No exceptions. |
+| "This assertion checks a requirement, but it can go without its RFC tag" | An assertion that checks a requirement carries its RFC tag; one that only relates to a requirement carries none. |
 | "Role inversion doesn't matter for this test" | It always matters. Testing a server = Ivy acts as client. |
 | "I'll add _finalize later" | Without _finalize, end-state properties are never checked. |
-| "Direct ivy_check is faster" | MCP tools are required. The hook will block you anyway. |
+| "Direct ivy_check is faster" | Use the MCP tools: they give the staging, the include paths and a structured result. The hook warns about the direct call. |
 
 ### NCT Common Mistakes
 
@@ -122,9 +122,9 @@ Examine `quic_server_test.ivy` as the canonical test structure example.
 - **Problem:** File named `quic_client_test_*.ivy` but Ivy plays client role, creating confusion
 - **Fix:** File name indicates WHAT IS TESTED, not what Ivy plays. `quic_server_test_*.ivy` = testing the server.
 
-**Missing bracket tags on assertions**
-- **Problem:** Assertions lack `[rfcNNNN:X.Y]` comments, breaking traceability
-- **Fix:** Tag every `require`/`ensure`/`assert` with its RFC section reference
+**An assertion that checks a requirement but carries no RFC tag**
+- **Problem:** The assertion checks a requirement without its `[rfcNNNN:X.Y]` comment, breaking traceability
+- **Fix:** Tag that assertion with the section it checks; an assertion that only relates to a requirement carries no RFC tag
 
 ---
 
@@ -262,9 +262,7 @@ protocol-testing/apt/
 ### Shadow Network Simulator Integration
 
 Shadow NS provides deterministic network simulation within PANTHER:
-- **Deterministic execution** -- Same seed produces identical results, enabling reproducible debugging
-- **Scale testing** -- Simulate many nodes simultaneously without real hardware
-- **Topology control** -- Define arbitrary network topologies (meshes, hierarchies, partitions)
+- **Deterministic execution** -- The clock is simulated, and a set tester `seed` repeats the tester's random draws, which helps to reproduce a failure
 - **Network condition modeling** -- Simulate latency, packet loss, bandwidth constraints, jitter
 
 ### PANTHER Environment Configuration
@@ -276,30 +274,34 @@ tests:
   - name: "NSCT Protocol Test"
     network_environment:
       type: shadow_ns
-      topology:
-        nodes:
-          - name: client_node
-            ip: "10.0.0.1"
-          - name: server_node
-            ip: "10.0.0.2"
-        links:
-          - source: client_node
-            target: server_node
-            latency: "50ms"
-            bandwidth: "10Mbit"
-            loss: "0.1%"
-      simulation:
-        duration: "60s"
-        seed: 42
+      general:
+        stop_time: "60s"
+      network:
+        latency: 50         # milliseconds
+        jitter: 0           # milliseconds
+        packet_loss: 0.0    # a rate: 0.001 is 0.1 %. The Ivy QUIC tester does not send lost data again, so a test with loss can fail for that reason alone
     services:
       server:
         implementation:
-          name: picoquic
+          name: picoquic_shadow  # PANTHER's build of picoquic for Shadow
           type: iut
         protocol:
           name: quic
           version: rfc9000
           role: server
+      client:
+        implementation:
+          name: panther_ivy
+          type: testers
+          test: quic_server_test_stream
+        protocol:
+          name: quic
+          version: rfc9000
+          role: client
+          target: server
+        version:
+          parameters:
+            seed: 42  # from 1 to 2147483647; the tester's random draws
 ```
 
 ### When to Use NSCT vs NCT
@@ -307,27 +309,25 @@ tests:
 | Criterion | NCT (Real Network) | NSCT (Simulated) |
 |---|---|---|
 | Fidelity | High (real OS stack) | Medium (simulated stack) |
-| Scale | Limited (container resources) | High (many simulated nodes) |
 | Determinism | Non-deterministic | Deterministic |
-| Topology control | Basic (Docker networks) | Full (arbitrary topologies) |
 | Network conditions | Limited manipulation | Full control (latency, loss, bandwidth) |
 | Debugging | Harder (non-deterministic) | Easier (deterministic replay) |
 | Performance testing | Realistic | Simulated |
 
-**Choose NSCT when:** testing under specific network conditions, testing at scale, needing deterministic reproducibility, exploring complex topologies, running regression tests.
+**Choose NSCT when:** testing under specific network conditions, needing deterministic reproducibility, running regression tests.
 
 **Choose NCT when:** needing realistic network stack behavior, testing actual performance, verifying against real-world conditions, final validation before deployment.
 
 ### NSCT Workflow
 
-1. Define network topology -- nodes, links, latencies, bandwidths, loss rates
-2. Configure simulation parameters -- duration, seed, logging level
-3. Set up protocol implementations -- map IUT implementations to simulated nodes
+1. Define the network conditions -- `network.latency`, `network.jitter` and `network.packet_loss`. To limit the bandwidth, declare node 0 and an edge from it to itself in `network.graph`, and write latency, jitter and packet_loss in that edge: the three settings above are then ignored
+2. Configure the simulated time -- `general.stop_time`, in whole seconds
+3. Choose the client and the server, one of them the Ivy tester: PANTHER puts both on one simulated node
 4. Define formal specifications -- reuse the same Ivy specifications from NCT
 5. Write PANTHER experiment config -- YAML with `type: shadow_ns`
 6. Execute simulation -- `panther run --config <config.yaml>`
 7. Analyze results -- examine simulation logs and verification output
-8. Iterate with different conditions -- modify topology, latency, loss rates, bandwidth
+8. Iterate with different conditions -- modify latency, jitter, loss rate, bandwidth
 
 ### Shadow NS Build Mode
 
@@ -342,7 +342,7 @@ NSCT requires a specific Z3 build mode for Shadow NS compatibility:
 |----------------|---------|
 | "I can skip the simulation config" | Without proper topology, your simulation doesn't test what you think it tests. |
 | "The same Docker build works for Shadow" | Shadow requires specific build modes. Use the right `build_mode` setting. |
-| "Deterministic seeds don't matter for this test" | Determinism is Shadow's key advantage. Always set and document seeds. |
+| "Deterministic seeds don't matter for this test" | Determinism is Shadow's key advantage, but the tester draws a new seed for each run of a QUIC test. Set and document its `seed`. |
 | "I don't need network condition modeling" | If you're not using latency/loss/bandwidth, why use Shadow at all? |
 
 ### NSCT Common Mistakes
@@ -352,8 +352,8 @@ NSCT requires a specific Z3 build mode for Shadow NS compatibility:
 - **Fix:** Use empty string `""` build mode for Shadow NS compatibility
 
 **Missing seed configuration**
-- **Problem:** Tests run with random seeds, losing reproducibility
-- **Fix:** Always configure `seed` in the experiment YAML for Shadow runs
+- **Problem:** The tester draws a new seed for each run of a QUIC test, losing reproducibility
+- **Fix:** Set `version.parameters.seed` in the Ivy tester's service; the Shadow environment itself has no seed setting
 
 ---
 
@@ -363,7 +363,7 @@ A complete protocol verification campaign combines all three methodologies:
 
 1. **NCT first** -- Verify basic specification compliance with real network
 2. **NACT second** -- Test resilience against attack scenarios
-3. **NSCT third** -- Verify behavior at scale and under adverse conditions
+3. **NSCT third** -- Verify behavior under adverse network conditions
 
 Each methodology shares the same Ivy formal specifications but applies them in different execution contexts, providing comprehensive coverage of protocol correctness, security, and robustness.
 
@@ -382,11 +382,11 @@ The core 14-layer template is always present. These additional layers sit alongs
 
 ## Genuinely Reusable Components
 
-Only these components are identical across protocols:
+Only these components carry over between protocols:
 
-- `byte_stream.ivy` — byte stream manipulation
-- `file.ivy` — file I/O utilities
-- `random_value.ivy` — random value generation
+- `byte_stream.ivy` — byte stream manipulation (identical in every model that has it)
+- `file.ivy` — file I/O utilities (nearly identical)
+- `random_value.ivy` — random value generation (the same purpose; write or adapt it for each protocol)
 - The shim **pattern** (not implementation)
 - The `_finalize()` **pattern** for end-state verification
 - The `before`/`after` monitor **pattern** for specification
@@ -435,17 +435,17 @@ protocol-testing/{prot}/
 | Type layer complete | All other layers depend on type definitions being in place first. |
 | Verification passes | Verify after every meaningful change — errors compound when deferred. |
 | RFC consulted | RFC is the source of truth for every requirement and assertion. |
-| Bracket tags present | Every assertion has a `# [rfcNNNN:X.Y]` tag for traceability. |
+| RFC tags present | An assertion that checks a requirement carries its `# [rfcNNNN:X.Y]` tag; one that only relates to a requirement carries none. |
 | Role inversion correct | Testing a server = Ivy acts as client; file names reflect what is tested. |
 | `_finalize` exported | End-state properties require `_finalize` to execute. |
 
 ## Common NCT Mistakes (quick-reference)
 
-See the `ivy-error-patterns` skill for the full error-to-fix lookup table. Most frequent NCT-specific mistakes:
+See the `verification-failures` skill for the full error-to-fix lookup table. Most frequent NCT-specific mistakes:
 
 - Missing `after init` (error pattern #12) — relations start with arbitrary values.
 - Ungrounded variables (error pattern #2) — `invariant sent(P,N)` means "for ALL P, N".
-- Missing bracket tags — tag every assertion with `# [rfcNNNN:X.Y]`.
+- A requirement check without its RFC tag — tag that assertion with the section it checks, `# [rfcNNNN:X.Y]`.
 - Missing `export _finalize` — end-state checks never execute.
 - Wrong role assignment — file name indicates WHAT IS TESTED (server test = Ivy plays client).
 
@@ -482,18 +482,16 @@ See the `ivy-error-patterns` skill for the full error-to-fix lookup table. Most 
 
 | Checkpoint | Condition to Meet |
 |------------|-------------------|
-| Topology design complete | Phase 2 must produce a validated node / link topology before any config writing. |
 | Simulation config defined | Proper topology ensures the simulation tests what you intend. |
 | Correct build mode selected | Shadow requires `build_mode: ""` — other modes are for NCT / NACT Docker environments. |
-| Deterministic seed configured | Reproducibility is Shadow's key advantage. Always set and document seeds. |
+| Deterministic seed configured | Reproducibility is Shadow's key advantage. Set and document `version.parameters.seed` of the Ivy tester's service. |
 | Network conditions modeled | Latency / loss / bandwidth modeling is the reason to use Shadow over Docker. |
 | Configuration validated | Run `panther config validate --config <file>` before execution. |
 
 ## Common NSCT Mistakes (quick-reference)
 
 - **Wrong build mode** — use empty string `""` for Shadow NS compatibility; other modes are for NCT / NACT Docker environments.
-- **Missing seed configuration** — tests run with random seeds, losing reproducibility. Always configure `seed` in the experiment YAML for Shadow runs.
-- **Skipping topology design** — complete Phase 2 topology design before writing config.
+- **Missing seed configuration** — the tester draws a new seed for each run of a QUIC test, losing reproducibility. Set `version.parameters.seed` in the Ivy tester's service.
 - **Using NCT Docker environment by accident** — verify `network_environment.type` is `shadow_ns`, not `docker_compose`.
 
 ---
@@ -507,7 +505,7 @@ See the `ivy-error-patterns` skill for the full error-to-fix lookup table. Most 
 | Structural | 25% | `ivy_diagnostics(mode="structural")` | `#lang` header, balanced braces, includes, file structure |
 | Type Safety | 30% | `ivy_verify` | Formal verification, invariants, type correctness |
 | Semantic | 20% | `ivy_model_info` + checklist | Naming, invariant coverage, guards, initialization |
-| Traceability | 25% | `ivy_coverage(mode="matrix")` | Bracket tags, RFC coverage, orphaned / untagged assertions |
+| Traceability | 25% | `ivy_coverage(mode="stats")` and `mode="gaps"`, each with `protocol` and the test file | RFC tags, RFC coverage, orphaned RFC tags |
 
 ### Scoring
 
@@ -523,4 +521,4 @@ See the `ivy-error-patterns` skill for the full error-to-fix lookup table. Most 
 | Structural (25%) | `ivy_diagnostics(mode="structural")` | 0 errors; -20 / error, -5 / warning |
 | Type Safety (30%) | `ivy_verify` | Verification succeeds (binary) |
 | Semantic (20%) | `ivy_model_info` + `ivy_quality(mode="suggestions")` | Naming, guards, init blocks, no anti-patterns |
-| Traceability (25%) | `ivy_coverage(mode="matrix")` + `ivy_coverage(mode="stats")` | All MUST assertions tagged `[rfcNNNN:X.Y]` |
+| Traceability (25%) | `ivy_coverage(mode="gaps")` + `ivy_coverage(mode="stats")`, each with `protocol` and the test file | All MUST assertions tagged `[rfcNNNN:X.Y]` |

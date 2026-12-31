@@ -10,10 +10,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+
+from tests._hook_run import plugin_python, run_hook_script
 
 pytestmark = pytest.mark.unit
 
@@ -22,26 +23,21 @@ SCRIPT = PLUGIN_ROOT / "hooks" / "scripts" / "mcp/activity.py"
 
 
 def _run_hook(tmp_path: Path, tool_name: str, *, session_id: str = "test-mcp-activity-42") -> dict:
-    env = os.environ.copy()
-    env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
-    env["IVY_SESSION_ID"] = session_id
-    env["TMPDIR"] = str(tmp_path)
+    env = {
+        "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT),
+        "IVY_SESSION_ID": session_id,
+        "TMPDIR": str(tmp_path),
+    }
 
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        input=json.dumps({"tool_name": tool_name, "tool_input": {}}),
-        capture_output=True,
-        text=True,
-        timeout=10,
-        env=env,
-        cwd=str(tmp_path),
-    )
-    assert proc.returncode == 0, f"Hook exited {proc.returncode}: {proc.stderr}"
-    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+    # The payload names the session too, as the runtime's always does: an id
+    # from the environment alone is ambient, and the outcome record then writes
+    # no row and says so ahead of the line these cases pin (hook-review ticket 44).
+    payload = {"session_id": session_id, "tool_name": tool_name, "tool_input": {}}
+    return run_hook_script(SCRIPT, payload, env=env, cwd=tmp_path, timeout=10)
 
 
 def _flag_path(tmp_path: Path, session_id: str = "test-mcp-activity-42") -> Path:
-    return tmp_path / "claude-ivy" / f"session-activity-{session_id}.flag"
+    return tmp_path / "observability" / "sessions" / session_id / "session-activity"
 
 
 class TestFlagOnPantherIvyMcpTools:
@@ -86,3 +82,90 @@ class TestNoFlagForNonPantherTools:
         out = _run_hook(tmp_path, "Read")
         msg = out.get("systemMessage", "")
         assert msg.startswith("[ivy-noop]"), f"Non-plugin tool should emit noop, got: {msg!r}"
+
+
+class TestTheLineNamesWhatWasWritten:
+    """Hook-review ticket 31, site 5: a write is reported as a write.
+
+    Until then the action path emitted ``[ivy-noop] session activity marked
+    for …`` -- a hook that had just persisted state calling itself a no-op,
+    invisible to ``test_observability_write_discipline.py`` because the lint
+    matched the called name and not what the import bound. A side-state slot
+    has no caller-visible path, so the T1 line names the slot, exactly as
+    ``mcp/plan-approved-watermark.py`` does.
+    """
+
+    def test_plugin_tool_call_is_a_t1_line_naming_the_slot(self, tmp_path):
+        """A plugin tool call is reported as one recorded signal, to the slot."""
+        tool = "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace"
+        out = _run_hook(tmp_path, tool)
+        msg = out.get("systemMessage", "")
+        assert msg == (
+            f"[ivy-activity] recorded 1 activity signal (mcp:{tool}) "
+            "to side-state slot SESSION_ACTIVITY"
+        ), msg
+        assert _flag_path(tmp_path).exists()
+
+    def test_unknown_session_writes_nothing_and_says_so(self, tmp_path):
+        """No session key means no flag, and the line says so instead of 'recorded'."""
+        tool = "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_status"
+        env = os.environ.copy()
+        env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
+        env["TMPDIR"] = str(tmp_path)
+        env.pop("IVY_SESSION_ID", None)
+        env.pop("CLAUDE_SESSION_ID", None)
+        env.pop("CLAUDE_CODE_SESSION_ID", None)
+        proc = subprocess.run(
+            [plugin_python(), str(SCRIPT)],
+            input=json.dumps({"tool_name": tool, "tool_input": {}}),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=env,
+            cwd=str(tmp_path),
+        )
+        assert proc.returncode == 0, proc.stderr
+        out = json.loads(proc.stdout) if proc.stdout.strip() else {}
+        msg = out.get("systemMessage", "")
+        # The outcome record's own "not written" warning is drained into the
+        # same line ahead of the hook's text, which is the point: both say
+        # nothing was written. Until hook-review ticket 46 the store's
+        # "session unknown; not touched" was the drained warning and the line
+        # said "(session unknown)"; the mark now returns before the store for
+        # a payload naming no session, and the line names that reason.
+        assert (
+            f"[ivy-activity] activity signal mcp:{tool} not recorded "
+            "(the hook input names no session)"
+        ) in msg, msg
+        assert "outcome record not written: the hook input names no session" in msg, msg
+        assert not any(tmp_path.rglob("session-activity"))
+
+    def test_an_ambient_session_is_not_recorded_to(self, tmp_path):
+        """Hook-review ticket 46: the flag is the payload's session's, and the line says so.
+
+        With no session in the input and ``IVY_SESSION_ID`` naming one, the
+        hook touched THAT session's flag and said ``recorded`` -- the key the
+        line tested came through the ambient fallback, so it was always there.
+        """
+        tool = "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_status"
+        env = os.environ.copy()
+        env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
+        env["TMPDIR"] = str(tmp_path)
+        env["IVY_SESSION_ID"] = "peer"
+        proc = subprocess.run(
+            [plugin_python(), str(SCRIPT)],
+            input=json.dumps({"tool_name": tool, "tool_input": {}}),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=env,
+            cwd=str(tmp_path),
+        )
+        assert proc.returncode == 0, proc.stderr
+        msg = json.loads(proc.stdout).get("systemMessage", "")
+        assert not _flag_path(tmp_path, "peer").exists(), msg
+        assert (
+            f"[ivy-activity] activity signal mcp:{tool} not recorded "
+            "(the hook input names no session)"
+        ) in msg, msg
+        assert "recorded 1 activity signal" not in msg, msg

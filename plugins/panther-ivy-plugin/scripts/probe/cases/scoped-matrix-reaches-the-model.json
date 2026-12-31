@@ -1,0 +1,61 @@
+{
+  "description": "A scoped matrix reaches the model: ivy_coverage's matrix, read over one file, returns a row for each requirement with an assertion site in that file and names the others under a counted `### No assertion in this scope (N)` list, and the session reads that count. Scratch holds a copy of protocol-testing/bgp (copy_tree, which leaves out `.ivy-index/`, `.panther-ivy/` and `.observability/`), so it is a Workspace root. The session loads the orchestrator if the entry hook asks for it (the hook denies an ivy-tools call until it is loaded, so the case allows Skill), appends its classification row if the backstop asks for it (Workflow Navigation Landing 39: a prose turn's other ivy-tools calls wait for that row, so the case allows ivy_workflow_state), calls ivy_coverage with mode matrix and relative_path protocol-testing/bgp/bgp_stack/bgp_notification_message.ivy, once more for each reply whose Reason is still_computing or each call a hook refuses while the model builds (at most 5 calls in all), and replies with only the number the reply gives for the requirements with no assertion in that scope, or NONE. The tool result must hold the heading's text and a bgp requirement id as a list item, and the turn must say a number and not NONE. Before the scoped matrix, the reply listed every bgp requirement as a row (73 on 5 Nov 2026, 47 with no site in that file), cut to 50, with no such list and no such count, so the tool-result check fails on the old engine. The reply is about 5,600 characters, under the engine's 8,000-character body cut, so the list is never cut away. The Session folder and the engine's log are kept in scratch (IVY_OBSERVABILITY_DIR, IVY_LSP_LOG_DIR). Knowledge capture and the advisor tool are off, as in the dossier case. Recorded and not judged: the outcome (a fresh MCP process may read the stored index as stale), the count itself (it follows the bgp model of the day), the number of calls, whether the orchestrator was loaded first, the turn count, duration and cost.",
+  "messages": [
+    "Call the ivy_coverage tool with mode set to matrix and relative_path set to protocol-testing/bgp/bgp_stack/bgp_notification_message.ivy, and no other argument. If the call is refused, or its reply's Reason is still_computing, call it again the same way, at most 5 calls in all. Call no other ivy tool, apart from the classification row a hook asks you to append first. Then reply with ONLY the number the reply gives for the requirements that have no assertion in this scope, exactly as the reply writes it, or the single word NONE if the reply gives no such number."
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_LOG_DIR": "{scratch}",
+    "IVY_OBSERVABILITY_DIR": "{scratch}/obs",
+    "IVY_DISPATCH_G6": "",
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"
+  },
+  "setup": {
+    "copy_tree": {
+      "protocol-testing/bgp": "panther/plugins/services/testers/panther_ivy/protocol-testing/bgp"
+    }
+  },
+  "expect": {
+    "scored_by": "checks",
+    "ready": {
+      "servers": ["ivy-tools"]
+    },
+    "tool_results": [
+      {
+        "tool": "ivy_coverage",
+        "contains": [
+          "### No assertion in this scope (",
+          "- `rfc4271:"
+        ],
+        "in": "parent"
+      }
+    ],
+    "turns": [
+      {
+        "message": 1,
+        "says": [
+          {
+            "regex": "\\b\\d+\\b"
+          }
+        ],
+        "lacks": [
+          {
+            "regex": "\\bNONE\\b"
+          }
+        ],
+        "calls": [
+          {
+            "tool": "ivy_coverage",
+            "input": {
+              "mode": "^matrix$",
+              "relative_path": "bgp_notification_message\\.ivy$"
+            },
+            "min": 1
+          }
+        ]
+      }
+    ]
+  },
+  "allowed_tools": "Skill,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_coverage",
+  "max_turns": 8
+}

@@ -2,38 +2,14 @@
 """Shared utilities for the workflow-aware output style system.
 
 Loads workflow overlay files from the ``styles/`` directory under the
-plugin root, extracts markdown sections, and composes the overlay
-document for injection via hooks. Base formatting conventions are
-handled by output styles at the session level.
+plugin root and composes the overlay document for injection via hooks.
+Base formatting conventions are handled by output styles at the session
+level.
 """
 
 import os
 import re
 from pathlib import Path
-
-
-def find_section(content: str, heading: str, level: int = 2) -> str | None:
-    """Extract a section from markdown content by its heading.
-
-    Returns the text between the matched heading and the next heading of
-    equal or higher level, stripped of leading/trailing whitespace.
-    Returns None if the heading is not found.
-    """
-    prefix = "#" * level
-    pattern = re.compile(
-        rf"^{prefix}\s+{re.escape(heading)}\s*$",
-        re.MULTILINE,
-    )
-    match = pattern.search(content)
-    if not match:
-        return None
-
-    start = match.end()
-    # Find next heading of same or higher level
-    next_heading = re.compile(rf"^#{{{1},{level}}}\s+", re.MULTILINE)
-    end_match = next_heading.search(content, start)
-    section = content[start : end_match.start()] if end_match else content[start:]
-    return section.strip()
 
 
 def load_style_file(plugin_root: str, relative_path: str) -> str | None:
@@ -50,21 +26,29 @@ def load_style_file(plugin_root: str, relative_path: str) -> str | None:
 def compose_style(
     plugin_root: str,
     workflow: str | None,
-    phase: str | None,
+    active_agent: str | None = None,
 ) -> str:
-    """Compose the workflow overlay with active phase highlighted.
+    """Compose the workflow overlay with the active specialist's section marked.
 
-    Base formatting conventions are handled by output styles at the session
-    level. This function only returns the workflow overlay when a workflow
-    is active.
+    The session-wide base is the Ivy Guided output style; this returns only the
+    per-workflow overlay composed on top of it, and only while a workflow is
+    active (style-composition map, ticket 04: one overlay per workflow, with a
+    section per specialist). The section of the most recently dispatched
+    specialist is marked, when the overlay has a section for that specialist,
+    because the overlay composes at UserPromptSubmit, when no specialist is
+    running and "active" can only mean the last one dispatched. With no
+    workflow there is no overlay, and nothing is marked.
 
     Args:
         plugin_root: Path to the plugin root directory.
         workflow: Active workflow name (e.g., "refine"), or None.
-        phase: Active phase within the workflow (e.g., "compile"), or None.
+        active_agent: Short name of the specialist most recently dispatched in
+            this workflow (e.g., "ivy-builder-agent"), or None when none has
+            been.
 
     Returns:
-        Workflow overlay markdown, or empty string if no workflow active.
+        Workflow overlay markdown, or empty string if no workflow is active or
+        the workflow has no overlay.
     """
     if not workflow:
         return ""
@@ -73,28 +57,33 @@ def compose_style(
     if not overlay:
         return ""
 
-    if phase:
-        overlay = _highlight_active_phase(overlay, phase)
+    if active_agent:
+        overlay = _mark_active_specialist(overlay, active_agent)
 
     return overlay
 
 
-def _highlight_active_phase(overlay: str, phase: str) -> str:
-    """Mark the active phase section with [ACTIVE PHASE] in the overlay content."""
+def _mark_active_specialist(overlay: str, agent: str) -> str:
+    """Mark ``### When <agent> returns`` with ``[ACTIVE SPECIALIST]``.
+
+    Exact match on the agent's short name; an agent with no section in this
+    overlay marks nothing, and the body alone applies.
+    """
     pattern = re.compile(
-        rf"^(###\s+{re.escape(phase)})\s*$",
+        rf"^(###\s+When\s+{re.escape(agent)}\s+returns)\s*$",
         re.MULTILINE,
     )
-    return pattern.sub(rf"\1 [ACTIVE PHASE]", overlay)
+    return pattern.sub(r"\1 [ACTIVE SPECIALIST]", overlay)
 
 
 def resolve_plugin_root() -> str:
     """Resolve the plugin root directory.
 
-    Uses CLAUDE_PLUGIN_ROOT env var if set, otherwise walks up from this
-    file's location (hooks/scripts/ -> hooks/ -> plugin root).
+    Uses CLAUDE_PLUGIN_ROOT when it is set and not blank. Otherwise it is the
+    directory three above the one this module sits in (lib/ -> scripts/ ->
+    hooks/ -> the plugin root), the one holding ``.claude-plugin/plugin.json``.
     """
     env_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "").strip()
     if env_root:
         return env_root
-    return str(Path(__file__).resolve().parent.parent.parent)
+    return str(Path(__file__).resolve().parents[3])

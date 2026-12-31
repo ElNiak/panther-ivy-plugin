@@ -1,0 +1,15 @@
+2026-10-06 08:34:12,905 ivy_lsp.mcp.tools.rfc_tools WARNING: RFC section fetch failed for not-an-rfc
+Traceback (most recent call last):
+  File "/Users/user/Documents/Documents/Work/Project/Protocol-Testing-Security/PANTHER/master/.claude/worktrees/lsp-to-claude/panther/plugins/services/testers/panther_ivy/submodules/ivy-lsp/ivy_lsp/mcp/tools/rfc_tools.py", line 115, in _rfc_section_impl
+    doc = await ctx.rfc_service.get_rfc(number, format="full")
+  File "/Users/user/Documents/Documents/Work/Project/Protocol-Testing-Security/PANTHER/master/.claude/worktrees/lsp-to-claude/panther/plugins/services/testers/panther_ivy/submodules/ivy-lsp/ivy_lsp/core/rfc/service.py", line 112, in get_rfc
+    doc = await self._get_or_parse(rfc_id, number)
+  File "/Users/user/Documents/Documents/Work/Project/Protocol-Testing-Security/PANTHER/master/.claude/worktrees/lsp-to-claude/panther/plugins/services/testers/panther_ivy/submodules/ivy-lsp/ivy_lsp/core/rfc/service.py", line 210, in _get_or_parse
+    text = await self._fetch_text(rfc_id, original_source)
+  File "/Users/user/Documents/Documents/Work/Project/Protocol-Testing-Security/PANTHER/master/.claude/worktrees/lsp-to-claude/panther/plugins/services/testers/panther_ivy/submodules/ivy-lsp/ivy_lsp/core/rfc/service.py", line 246, in _fetch_text
+    result = await fetch_rfc(original_source, use_cache=False)
+  File "/Users/user/Documents/Documents/Work/Project/Protocol-Testing-Security/PANTHER/master/.claude/worktrees/lsp-to-claude/panther/plugins/services/testers/panther_ivy/submodules/ivy-lsp/ivy_lsp/core/rfc/fetcher.py", line 159, in fetch_rfc
+    kind, identifier = _resolve_source(rfc_source)
+  File "/Users/user/Documents/Documents/Work/Project/Protocol-Testing-Security/PANTHER/master/.claude/worktrees/lsp-to-claude/panther/plugins/services/testers/panther_ivy/submodules/ivy-lsp/ivy_lsp/core/rfc/fetcher.py", line 137, in _resolve_source
+    raise FetchError(f"Cannot resolve RFC source: {rfc_source!r}")
+ivy_lsp.core.rfc.fetcher.FetchError: Cannot resolve RFC source: 'not-an-rfc'

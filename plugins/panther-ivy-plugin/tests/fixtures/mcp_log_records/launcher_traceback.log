@@ -1,0 +1,3 @@
+[ivy-mcp] Workspace root lookup (lib.workspace_root) FAILED; its stand-in is the bash walk for a PANTHER tree from /Users/user/Documents/Documents/Work/Project/Protocol-Testing-Security/PANTHER/master/.claude/worktrees/lsp-to-claude, then the start directory, typed fallback: RuntimeError: live-reading shim refused this python3 call
+[ivy-mcp] Traceback (most recent call last):
+[ivy-mcp] RuntimeError: live-reading shim refused this python3 call

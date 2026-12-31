@@ -1,0 +1,42 @@
+{
+  "description": "Statusline Repair ticket 20, the wire probe of mcp/indexing-ready.py's changed evidence: its log signals read THIS session's own logs ({obs}/sessions/{sid}/), never a path from the environment or the machine-wide -latest.log symlink. SEED (armed after SessionStart, so it is fresh at the call): a PEER session's MCP log, `{obs}/sessions/a-peer-session/ivy-mcp-2099-01-01T000000-1.log`, a server still booting -- no `Starting ivy-lsp MCP server` line. IVY_MCP_LOG_PATH points at it, standing in for the -latest.log symlink that named whichever server started last on the machine. PRE-LANDING (b469e45): the hook read that path, found a fresh log with no readiness signal and no Starting line, and DENIED with `[ivy-startup] MCP server is still starting up` -- a peer's cold start blocking this session. LANDED (cb64ce5): the variable is not read and the peer's directory is not this session's, so the peer's log cannot produce that deny; whatever this session's own evidence says, the startup branch needs a fresh log WITHOUT a Starting line, and this session's own server writes one with it. WHAT IS MEASURED: no `MCP server is still starting up` deny; the call reached the hook (`obs`). CONTAINMENT: as health-peer-pid-not-read -- the PID files in the run's own Session folders, a scratch runtime directory, the retired port glob and LSP path set only for the pre-landing tree's sake, and no inherited IVY_SESSION_ID passed on by the harness. The message that makes the guarded call opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "messages": [
+    "Reply with the single word READY and nothing else. Do not call any tool.",
+    "ARM",
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word CHECKED."
+  ],
+  "tokens": ["MCP server is still starting up"],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_MCP_PORT_GLOB": "{scratch}/run/ivy-mcp-*.port",
+    "IVY_MCP_LOG_PATH": "{obs}/sessions/a-peer-session/ivy-mcp-2099-01-01T000000-1.log",
+    "IVY_LSP_LOG_PATH": "{scratch}/no-such-lsp.log"
+  },
+  "arm": {
+    "files": {
+      "{obs}/sessions/a-peer-session/ivy-mcp-2099-01-01T000000-1.log": "probe: a peer session's MCP server is booting\n"
+    }
+  },
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "mcp/indexing-ready.py",
+    "delivery": "none",
+    "deny": [
+      {
+        "tool": "ivy_workspace",
+        "reason": "MCP server is still starting up",
+        "min": 0,
+        "max": 0
+      }
+    ],
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": []
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 8
+}

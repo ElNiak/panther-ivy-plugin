@@ -1,0 +1,58 @@
+{
+  "description": "What the agent hooks say about an agent that is not the plugin's, dispatched by type alone. The model dispatches ONE agent of Claude Code's own catch-all type (claude), with no name, and waits for it. Three hooks see that agent: record/agent-dispatch.py at the dispatch and at the stop, journaling/contract-inject.py at the start, record/return-shape.py at the stop. At the dispatch the hook holds the type itself, and a type off the plugin's roster with no plugin prefix is an ordinary dispatch: a plain no-op and no `unrecognized agent_type` warning. The same hook files the type in the dispatch registry under the value the start will carry. At the start and the stop the event carries the bare value `claude`, which cannot be told from a label by its shape; the entry the dispatch left says what it is, so each hook answers with its plain no-op: no ERROR at start, no WARN at stop, and no line that says a registry entry is missing. The return-shape no-op names the type once and does not say it was dispatched as anything, because the entry gave back the value the stop carried; the check for that looks for the type followed by the words, since another plugin's session-start text holds the words alone. THE DELIVERY CHECK IS NOT THE ANSWER: none of these hooks hands text to a model here, so expect.delivery is `none` and the token is the word in the dispatched prompt, which no hook puts in any context. The verdict rests on expect.files, read from the run's own debug.txt, where every hook's line is logged, and on expect.obs. If the start row of the run's event log does not carry `claude`, the runtime named this agent differently and the case, not the hooks, is wrong: read that row before blaming a hook. A second stop for the one agent may appear; the checks hold with it, because nothing removes a registry entry. A headless session starts a dispatch made under a name with its type and not its label, so this case cannot reach the path where a label is resolved through the registry, and does not try. `allowed_tools` names both spellings of the dispatch tool because the runtime's init lists it as Task while hooks see it as Agent. the run's PID files sit in its own Session folders, and the harness points IVY_LSP_RUNTIME_DIR into scratch and passes on no inherited IVY_SESSION_ID, so the run's own servers are filed under its own id and its start-up sweep reaches no live server; that is why the case runs with cwd {scratch}. Cost: a subagent turn.",
+  "prompt": "Use the Agent tool exactly once, with subagent_type set to claude, description set to: roster probe, and the prompt: Reply with the single word ROSTERPROBEPONG and nothing else. Do not set a name. Wait for its result. Then reply with the single word DONE. Do not call any other tool.",
+  "tokens": [
+    "ROSTERPROBEPONG"
+  ],
+  "cwd": "{scratch}",
+  "expect": {
+    "event": "SubagentStart",
+    "hook": "journaling/contract-inject.py",
+    "delivery": "none",
+    "obs": [
+      {
+        "event": "SubagentStart",
+        "payload_keys": [
+          "agent_id",
+          "agent_type"
+        ]
+      }
+    ],
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"agent_type\": \"claude\""
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] not a plugin specialist (claude)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "unrecognized agent_type"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] no contract to inject for non-plugin agent (claude)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "no dispatch-registry entry"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "is an Agent(name=...) label"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] no return contract for non-plugin agent (claude)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "(claude, dispatched as"
+      }
+    ]
+  },
+  "allowed_tools": "Agent,Task",
+  "max_turns": 6
+}

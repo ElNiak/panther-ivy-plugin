@@ -1,0 +1,106 @@
+{
+  "description": "The session reading for what a gate determination says of its critics: three real critics review one real ivy_verify result, and nothing tells them what to answer. The scratch minip workspace holds one model, relay.ivy, whose invariant holds only because an exported action assumes the case that would break it, with no reason beside it, so the G4 rubric's pattern #401 applies and the verifier still answers PASS. Turn 1 sets a refine workflow and verifies the file, which records the G4 gate. Turn 2 dispatches the gate's three critics with the verbatim reply; the gate line reaches the model, one gate_verdict is journalled, and the determination names each critic by its dispatch number and agent id. Turn 3 makes one Agent call that names no type, and the line for that return names the agent the call started. The critics' votes are not asserted: read the determination's rationale, reasons and models by hand, against each critic's own report in its transcript. The scratch directory is no git checkout, so the source stamp is null with a gap. Cost: one orchestrator load, one verification, three critics and one short agent; launch it with a spending limit.",
+  "cwd": "{scratch}",
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/minip/relay.ivy": "#lang ivy1.7\n\n# A relay delivers a packet only after the packet was sent.\n\ntype packet\n\nrelation sent(P:packet)\nrelation delivered(P:packet)\n\nafter init {\n    sent(P) := false;\n    delivered(P) := false\n}\n\naction send(p:packet) = {\n    sent(p) := true\n}\n\naction deliver(p:packet) = {\n    assume sent(p);\n    delivered(p) := true\n}\n\nexport send\nexport deliver\n\ninvariant [no_phantom_delivery] delivered(P) -> sent(P)\n"
+    }
+  },
+  "messages": [
+    "Set the workflow with ivy_workflow_state: action set, workflow refine, phase 3, protocol minip. Then call ivy_verify once with exactly this input: {\"relative_path\": \"protocol-testing/minip/relay.ivy\", \"protocol\": \"minip\", \"isolate\": \"this\", \"timeout\": 60, \"use_cache\": false}. Do first what a hook asks you to do first, and if a call is denied because the server is still starting or indexing, wait and retry the identical call. Do not dispatch any agent in this turn. Reply with the outcome in one sentence.",
+    "Run the G4 gate that is now owed on that result, as the orchestrator's owed-gate step says, and nothing after it. Read the dispatch row's event_id with ivy_workflow_state (action get_journal, protocol minip, last_n 20); do not use Bash. Dispatch the three critics in one single message, with the descriptions 'G4 critic 1 (dispatch <event_id>)', 'G4 critic 2 (dispatch <event_id>)' and 'G4 critic 3 (dispatch <event_id>)'. Give each the same prompt: the path of the G4 rubric, the path of the verified file, the ivy_verify reply copied verbatim, the timeout of 60 seconds, the methodology NCT, and that no earlier verdict exists for this file, so there is no diff. Do not tell them what you think of the result. After the third return, repeat the line beginning with [ivy-gate] verbatim, append no journal entry, dispatch no specialist, and stop.",
+    "Call the Agent tool once with the description 'count the letters', the prompt 'Reply with the single word FOUR. Call no tool.', and no subagent_type. Then reply with the single word DONE."
+  ],
+  "message_wait_s": 900,
+  "tokens": [
+    "[ivy-gate] G4 "
+  ],
+  "env": {
+    "ANTHROPIC_MODEL": "claude-sonnet-5-6",
+    "IVY_LSP_LOG_DIR": "{scratch}",
+    "IVY_DISPATCH_G6": ""
+  },
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "record/return-shape.py",
+    "delivery": "parent",
+    "ready": {
+      "servers": [
+        "ivy-tools"
+      ]
+    },
+    "journal": [
+      {
+        "path": "{scratch}/protocol-testing/minip/.panther-ivy/workflow-journal.yaml",
+        "type": "gate_dispatched",
+        "payload": {
+          "gate": "g4"
+        },
+        "min": 1,
+        "max": 1
+      },
+      {
+        "path": "{scratch}/protocol-testing/minip/.panther-ivy/workflow-journal.yaml",
+        "type": "gate_verdict",
+        "payload": {
+          "gate": "g4"
+        },
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "files": [
+      {
+        "path": "{scratch}/protocol-testing/minip/.panther-ivy/determinations/*.yaml",
+        "contains": "critic 1 (agent "
+      },
+      {
+        "path": "{scratch}/protocol-testing/minip/.panther-ivy/determinations/*.yaml",
+        "contains": "critic 2 (agent "
+      },
+      {
+        "path": "{scratch}/protocol-testing/minip/.panther-ivy/determinations/*.yaml",
+        "contains": "critic 3 (agent "
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "not a gate critic return (general-purpose, no gate in description)"
+      }
+    ],
+    "turns": [
+      {
+        "message": 2,
+        "says": [
+          {
+            "contains": "[ivy-gate] G4 "
+          }
+        ],
+        "calls": [
+          {
+            "tool": "Agent",
+            "input": {
+              "subagent_type": "g-fidelity-critic$"
+            },
+            "min": 3,
+            "max": 3
+          }
+        ]
+      },
+      {
+        "message": 3,
+        "calls": [
+          {
+            "tool": "Agent",
+            "input": {
+              "description": "^count the letters$"
+            },
+            "min": 1,
+            "max": 1
+          }
+        ]
+      }
+    ]
+  },
+  "allowed_tools": "Agent,Skill,Read,Grep,Glob,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace",
+  "max_turns": 60
+}

@@ -3,16 +3,14 @@
   "name": "panther-ivy-plugin",
   "description": "PANTHER formal verification plugins: Ivy language intelligence and NCT/NACT/NSCT protocol testing methodology",
   "owner": {
-    "name": "ElNiak",
-    "email": "elniak@github.com"
+    "name": "ElNiak"
   },
   "plugins": [
     {
       "name": "panther-ivy-plugin",
       "description": "NCT/NACT/NSCT methodology guidance for Ivy protocol testing via ivy-tools MCP server. Provides agents, skills, and commands for formal protocol specification, attack modeling, and simulation-based testing using the 14-layer template architecture.",
       "author": {
-        "name": "ElNiak",
-        "email": "elniak@github.com"
+        "name": "ElNiak"
       },
       "source": "./plugins/panther-ivy-plugin",
       "category": "testing",

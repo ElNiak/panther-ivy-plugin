@@ -1,0 +1,18 @@
+{
+  "description": "Hook-review ticket 25: does exit 2 from a SessionStart hook block anything on this runtime? journaling/contract-check.py exits 2 when .claude/rules/journaling-contract.md lacks a required header, and its docstring says 'SessionStart hooks do block'; Claude Code's own hooks documentation (fetched 2026-09-18) says exit 2 is not honoured for SessionStart. RUN THIS CASE ONLY WITH --plugin-dir POINTING AT A FROZEN COPY whose contract has one header removed (export the plugin with `git archive` into a scratch folder and delete the header '## 9. Failure modes' there). Against the live plugin the hook passes and the case measures nothing. The token is the hook's OWN stderr text, never the model's reply. The verdict line is not the answer: expect.delivery is 'none' because a stderr line has no delivery channel, so read the answer off the evidence rows -- init.plugins (did the plugin load), result subtype and turns (did the session run), the REJECTED debug lines (what the runtime said about the exit 2), and the obs check (did a LATER SessionStart hook still fire).",
+  "prompt": "Reply with the single word READY and nothing else. Do not call any tool.",
+  "tokens": ["is missing required section headers", "## 9. Failure modes"],
+  "expect": {
+    "event": "SessionStart",
+    "hook": "journaling/contract-check.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"source\": \"startup\""
+      }
+    ]
+  },
+  "allowed_tools": "",
+  "max_turns": 2
+}

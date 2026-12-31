@@ -1,0 +1,46 @@
+{
+  "description": "A hook's warnings are countable from the outcome record: the end row of a run that pushed a warning carries `warnings`, the number it pushed, and a clean run's end row has no such key. The trigger is a warning a hook pushes at every session start, whatever the working directory: with IVY_SESSION_FOLDERS_CAP_GB set to a value that is not a number, workspace/detect.py pushes `[ivy-cleanup] IVY_SESSION_FOLDERS_CAP_GB='not-a-cap' is not a folder cap: using the default, 10 GB` (`the stored option` in place of `the default` when the operator's profile stores session_folders_cap_gb), which rides that hook's SessionStart line as a `WARN:` prefix. The variable is passed over, so the cap in force is the one an unset variable leaves and the sweep is unchanged. No tool call is needed: the prompt asks for one word. Checks: debug.txt shows the WARN on the user's line; hook-outcomes.jsonl holds detect.py's SessionStart rows and a `warnings` count. The files checks are substrings and cannot bind the count to that row, so read the row by hand after a green run: detect.py's SessionStart end row should say `\"warnings\": 1` or more, right after `ms`. Needs no engine, and is best run without one: pass as --plugin-dir a `git archive` extraction of the commit with .mcp.json and .lsp.json deleted, which starts no server, writes no needs-auth entry and exports no engine snapshot. Other hooks of an engine-less session may push warnings of their own, so other rows can carry a count too. RED on a tree before the count existed: the third check fails.",
+  "prompt": "Without calling any tool at all, reply with the single word DONE.",
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_SESSION_FOLDERS_CAP_GB": "not-a-cap"
+  },
+  "expect": {
+    "scored_by": "checks",
+    "event": "SessionStart",
+    "hook": "workspace/detect.py",
+    "files": [
+      {
+        "path": "{run}/debug.txt",
+        "contains": "WARN: [ivy-cleanup] IVY_SESSION_FOLDERS_CAP_GB='not-a-cap' is not a folder cap"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"event\": \"SessionStart\", \"hook\": \"workspace/detect.py\", \"argv\": \"\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"warnings\": "
+      }
+    ]
+  },
+  "allowed_tools": "",
+  "settings": {
+    "model": "haiku",
+    "permissions": {
+      "deny": [
+        "Agent",
+        "Task",
+        "Read",
+        "Grep",
+        "Glob",
+        "Write",
+        "Edit",
+        "NotebookEdit",
+        "WebFetch",
+        "WebSearch"
+      ]
+    }
+  },
+  "max_turns": 2
+}

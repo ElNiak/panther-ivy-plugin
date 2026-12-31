@@ -1,0 +1,33 @@
+{
+  "description": "The SessionStart card's Index line counts the .ivy files the manifest never saw by the walk rule the card's model count uses: a .ivy file under a dot-directory or under __pycache__ is not one the index missed. ONE PHASE, no tool call. `setup.scratch_files` seeds {scratch}/protocol-testing/minip with one model (a.ivy), a built index over it (.ivy-index/manifest.json, whose recorded sha256 is a.ivy's bytes, so the hash decides that the file is unchanged whatever its mtime), and two files that are no model (.hidden/x.ivy and __pycache__/y.ivy); {scratch}/.ivyworkspace defines the one group minip and IVY_STARTING_WORKSPACE selects it, so the card grades minip's index. The session runs inside scratch with IVY_WORKSPACE_ROOT={scratch} (the harness's default for a scratch cwd), so workspace/detect.py types scratch as a PANTHER root; the observability root (and with it every PID file), the statusline cache and the runtime directory are redirected into scratch and the harness passes on no inherited IVY_SESSION_ID, so no sweep of this session start reaches a live session's state. WHAT IS MEASURED (delivery parent): the card reaches the model carrying `Index: fresh (1 files).` -- RED on a tree whose freshness walk counts with an unbounded rglob, whose card says `Index: stale_major -- 2 of 1 files differ from the manifest (2 not indexed).` WHAT IT DOES NOT PROVE: the walk's wall-clock budget and the `Index: undecided` line a cut-short walk reads, which no seeded tree reaches in a second; tests/test_freshness.py and tests/test_card_index_line.py pin both. The seeded files must still exist afterwards: the card walks the tree and writes nothing to it.",
+  "prompt": "Without calling any tool at all, reply with the single word ACKNOWLEDGED.",
+  "tokens": ["Index: fresh (1 files)."],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_OBSERVABILITY_DIR": "{scratch}/obs",
+    "IVY_LSP_RUNTIME_DIR": "{scratch}/run",
+    "IVY_STARTING_WORKSPACE": "minip"
+  },
+  "setup": {
+    "scratch_files": {
+      ".ivyworkspace": "{\"workspace_groups\": {\"minip\": [\"minip\"]}}\n",
+      "protocol-testing/minip/a.ivy": "#lang ivy1.7\n",
+      "protocol-testing/minip/.ivy-index/manifest.json": "{\"version\": 37, \"protocol\": \"minip\", \"files\": {\"a.ivy\": {\"mtime\": 0.0, \"sha256\": \"b29d65be9ba76e3c78d28e0bb15a5bd867474643f74f66e8f861d7858d42d5ff\"}}}\n",
+      "protocol-testing/minip/.hidden/x.ivy": "#lang ivy1.7\n",
+      "protocol-testing/minip/__pycache__/y.ivy": "#lang ivy1.7\n"
+    }
+  },
+  "expect": {
+    "event": "SessionStart",
+    "hook": "workspace/detect.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{scratch}/protocol-testing/minip/.hidden/x.ivy",
+        "contains": "#lang ivy1.7"
+      }
+    ]
+  },
+  "allowed_tools": "",
+  "max_turns": 6
+}

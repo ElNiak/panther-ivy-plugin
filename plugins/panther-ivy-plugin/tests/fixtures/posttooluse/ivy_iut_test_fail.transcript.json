@@ -1,0 +1,60 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000003",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_iut_test",
+  "tool_input": {
+    "test_name": "bgp_server_test_session",
+    "iut_name": "frr_bgp"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "**Outcome**: FAIL\n**Reason**: check_failed\n**Detail**: bgp_server_test_session failed against frr_bgp\n**Evidence**: checks, 1 evaluated, 0 discharged, 1 refuted, 0 skipped\n**Subjects**: `bgp_server_test_session`\n**Contract**: 1.0.0\n**Duration**: 12.50s\n**Protocol**: bgp\n**Test**: bgp_server_test_session\n**IUT**: frr_bgp\n**Verdict**: fail\n**Output dir**: outputs/ivy-iut-run-001\n**Experiment summary**: `outputs/ivy-iut-run-001/experiment_summary.json`\n\n## IUT Test: fail\n\n### Experiment summary\n**test_passed**: False\n**iut_crashed**: False\n\n### Test output (tail)\n```\nivy_tester: 3 events sent\n\n```\n\n### IUT logs (tail)\n```\nbgpd: NOTIFICATION sent\n\n```"
+    }
+  ],
+  "_provenance": "ivy-lsp _format_result, 2026-10-29",
+  "_provenance_note": "tool_response is the reply the engine renders for _result, a text-block list as Claude Code delivers it to a hook since the engine sends no structuredContent on stdio. _result is a result dict reconstructed field by field from the rendered markdown this fixture held before (ivy-lsp _format_generic, 2026-09-04); an outcome it lacked was computed by the engine's own function for this tool. Regenerate it by rendering _result with ivy-lsp's _format_result; never edit the reply by hand.",
+  "_result": {
+    "verdict": "fail",
+    "test_name": "bgp_server_test_session",
+    "iut_name": "frr_bgp",
+    "protocol": "bgp",
+    "test_stdout": "ivy_tester: 3 events sent\n",
+    "test_stderr": "",
+    "iut_logs": "bgpd: NOTIFICATION sent\n",
+    "duration_seconds": 12.5,
+    "output_dir": "outputs/ivy-iut-run-001",
+    "experiment_summary": {
+      "test_passed": false,
+      "iut_crashed": false
+    },
+    "error": null,
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_iut_test",
+      "status": "FAIL",
+      "reason": "check_failed",
+      "detail": "bgp_server_test_session failed against frr_bgp",
+      "evidence": {
+        "kind": "checks",
+        "evaluated": 1,
+        "discharged": 0,
+        "refuted": 1,
+        "skipped": 0,
+        "subjects": [
+          "bgp_server_test_session"
+        ],
+        "unevaluated": [],
+        "witness": {
+          "granularity": "test_run",
+          "output_dir": "outputs/ivy-iut-run-001",
+          "experiment_summary": {
+            "test_passed": false,
+            "iut_crashed": false
+          }
+        }
+      },
+      "partial": false
+    }
+  }
+}

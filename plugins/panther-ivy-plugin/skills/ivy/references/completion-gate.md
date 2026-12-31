@@ -18,9 +18,9 @@ Run the tool whose output grounds the claim. Each claim type has a canonical too
 
 | Claim type | Canonical tool |
 |---|---|
-| "verification passed" | `ivy_verify(relative_path=<path>)` |
+| "verification passed" | `ivy_verify(relative_path=<path>, protocol=<protocol>)` |
 | "build done" | `ivy_diagnostics(mode="structural", relative_path=<path>)` returning no ERRORs |
-| "coverage SOUND" | `ivy_coverage(test_file=<path>)` |
+| "coverage SOUND" | `ivy_coverage(relative_path=<path>)` |
 | "quality SOUND" | `ivy_quality(mode="suggestions"\|"gate", relative_path=<path>)` |
 | "triage repaired" | `ivy_status(mode="health")` returning all subsystems healthy and no `staging_health` warnings |
 
@@ -44,6 +44,6 @@ If any check fails, the claim is invalid. Halt and either re-run the tool or add
 
 Only after Steps 1–4 have all passed do you emit the claim text to the user. Cite the tool result by tool invocation from the current turn:
 
-> "Verification passed on bgp_connection.ivy (ivy_verify, current turn, status: OK)."
+> "Verification passed on bgp_connection.ivy (ivy_verify, current turn, **Outcome**: PASS)."
 
 A claim without a cited current-turn tool result is unsupported and trips `STALENESS_RULE`.

@@ -16,57 +16,66 @@ RFC 2119 defines key requirement levels:
 
 ### MUST → require in before/after
 
-RFC: "A server MUST NOT send data in excess of either limit."
+RFC: "Senders MUST NOT send data in excess of either limit."
 
 ```ivy
 after frame.stream.handle(f) {
-    require f.offset + f.length <= max_stream_data(f.stream_id);  # [rfc9000:4.1]
-    require total_data_sent <= max_data;                          # [rfc9000:4.1]
+    require f.offset + f.length <= max_stream_data(f.stream_id);  # [rfc9000:4.1:no_send_beyond_limits]
+    require total_data_sent <= max_data;                          # [rfc9000:4.1:no_send_beyond_limits]
 }
 ```
 
 ### MUST NOT → require negation
 
-RFC: "An endpoint MUST NOT send a MAX_STREAMS frame with a value greater than 2^60."
+RFC: "A QUIC endpoint MUST NOT reuse a packet number within the same packet number space in one connection."
+
+From `quic/quic_stack/quic_packet.ivy`:
 
 ```ivy
-before frame.max_streams.handle(f) {
-    require f.max_streams <= 0x1000000000000000;  # [rfc9000:4.6]
+around packet_event(src:ip.endpoint,dst:ip.endpoint,pkt:quic_packet) {
+    ...
+    require ~sent_pkt(scid,pkt.ptype,pkt.seq_num);  # [rfc9000:12.3:no_packet_number_reuse]
+    ...
 }
 ```
 
 ### Connection MUST be closed → error handling
 
-RFC: "If a max_streams transport parameter is received with a value greater than 2^60, the connection MUST be closed immediately with TRANSPORT_PARAMETER_ERROR."
+RFC: "If either is received, the connection MUST be closed immediately with a connection error of type TRANSPORT_PARAMETER_ERROR if the offending value was received in a transport parameter or of type FRAME_ENCODING_ERROR if it was received in a frame; see Section 10.2."
 
 ```ivy
 after transport_parameter_event(src, dst, tp) {
     if tp.max_streams > 0x1000000000000000 {
-        require connection_error(the_cid) = transport_parameter_error;  # [rfc9000:4.6]
+        require connection_error(the_cid) = transport_parameter_error;  # [rfc9000:4.6:oversized_max_streams_error]
     }
 }
 ```
 
 ### State transitions → before guards
 
-RFC: "A client MUST NOT send a Handshake packet before receiving the server's Initial packet."
+RFC: "A CRYPTO frame (type=0x06) is used to transmit cryptographic handshake messages. It can be sent in all packet types except 0-RTT."
+
+From `quic/quic_stack/quic_frame.ivy`, inside `object frame.crypto`:
 
 ```ivy
-before packet_event(src, dst, pkt) {
-    if pkt.hdr.ptype = handshake & is_client(src) {
-        require server_initial_received(the_cid);  # [rfc9000:17.2.2]
-    }
+around handle {
+    ...
+    require e ~= quic_packet_type.zero_rtt;  # [rfc9000:19.6:crypto_not_in_0rtt]
+    ...
 }
 ```
 
 ### Counting / ordering → after state updates
 
-RFC: "ACK frames MUST acknowledge the most recently received packet."
+RFC: "The payload of a packet that contains frames MUST contain at least one frame, and MAY contain multiple frames and multiple frame types."
+
+From `quic/quic_stack/quic_packet.ivy`:
 
 ```ivy
-after frame.ack.handle(f) {
-    require f.largest_acknowledged >= last_received_pkt_num(the_cid);  # [rfc9000:13.2]
-    conn_ack_count(the_cid) := conn_ack_count(the_cid) + 1;
+around packet_event(src:ip.endpoint,dst:ip.endpoint,pkt:quic_packet) {
+    ...
+    require num_queued_frames(scid) > 0; # [rfc9000:12.4:payload_has_frame]
+    ...
 }
 ```
 

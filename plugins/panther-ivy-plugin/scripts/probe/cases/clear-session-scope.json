@@ -1,0 +1,36 @@
+{
+  "description": "SessionStart carries FIVE sources, not four. `clear` (the /clear command) was unknown to ticket 16 and to every line of this plugin: machine-wide it counts 697 in ~/.claude/debug/ against `compact`'s 378 and `resume`'s 53, while `fork` -- the source ticket 16 was chartered on -- counts ZERO there. Ticket 17 ruled both hooks on it and KEPT both behaviours: cleanup/stale-workflow.py clears on a clear (its gate is \"not compact\", and the flag a /clear finds carries the PRE-CLEAR session's id, which is foreign to the new one), and mcp/indexing-wait.py waits on a clear (deliberately: a /clear wipes the conversation, so unlike a fork it inherits no [ivy-indexing] line at all, and the ~12.80s is the accepted price). So this case is a regression pin on a ruling, not a bug reproduction. THIS CASE USES `messages`, NOT `seed`, AND THAT IS LOAD-BEARING: a `seed` block makes the runner append `--resume <seed> --fork-session` (wire-probe.py:122), which produces a FORK, so the fork case's two-phase shape cannot reach a clear at all. The /clear gesture is a turn inside one process, exactly as post-compact-card.json reaches a real SessionStart:compact with `/compact` as its turn 2. THE ACCEPTANCE IS DELIBERATELY id-INDEPENDENT, AND THIS IS THE ONE PLACE THE FORK CASE MUST NOT BE COPIED: ticket 16 could pin both ids because `--session-id` SURVIVES `--fork-session`, but /clear has no such handle -- it mints an id the CLI chooses (measured: 229 of 230 clear-bearing debug files carry no `startup` row, and a traced handoff shows the new session's first line 185ms after the old session's last, parentUuid null). So the clear row lands under a directory this case cannot know in advance, and a {sid} path would point at turn 1's session, which shows `startup` only. The clear row is therefore asserted by GLOB over {obs}/sessions/*/hook-events.jsonl. Per the runner's own doctrine (wire-probe.py:498-506) a glob is the weaker tool and passes a row written under any session id; it is the correct one here because the identity is the unknown rather than the thing under test. Do not 'fix' it back to {sid}. THE FLAG CHECK IS THE ASSERTION THAT CARRIES THE RULING, and it needs no id either: the flag is seeded IN TURN 1, which is AFTER that turn's own SessionStart:startup has already run, so the startup hook found nothing to clear and only a LATER SessionStart can have removed it. Its absence at the end is therefore proof that the clear's SessionStart cleared it, with the 2020 last_activity putting it unambiguously past the 2h staleness window. IVY_WORKSPACE_ROOT is redirected at the run's scratch so the seeded flag is never written into the live checkout. Containment forces `delivery: none` for the same reason ticket 16's case documents -- a scratch directory holds no PANTHER project, so the workspace hooks find nothing to inject -- and that is an assertion rather than a shrug: a future change that started delivering context in a redirected-workspace session turns this case red. WHAT THIS CASE DOES NOT PROVE. (1) That mcp/indexing-wait.py waited on the CLEAR session specifically. Ruling 1's positive half is not isolable here: the clear session's id is unknown so it can only be reached by a glob, and a glob over injections.jsonl also matches turn 1's startup session, which contains that same line. The predicate is covered by tests/test_mcp_indexing.py::TestIndexingWaitSourceScoping instead, and that is the honest division of labour. (2) Whether the hook receives `source: \"clear\"` or an empty string. The glob pins `clear`; if this case FAILS on that check while the flag check passes, that is the signal that observe.py records the field as \"\" -- the open question ticket 17 carries, since its corpus holds 176 empty-source rows -- and the failure would be the answer rather than a broken case. (3) That the interactive /clear behaves like the headless one. Only the stream-json gesture is driven.",
+  "messages": [
+    "Use Write exactly once to create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content and nothing else:\nworkflow: refine\nphase: compile\nstarted: '2020-01-01T00:00:00+00:00'\nlast_activity: '2020-01-01T00:00:00+00:00'\nThen reply with the word SEEDED and nothing else. Do not read or write anything else.",
+    "/clear",
+    "SLEEP:15",
+    "Without calling any tool at all, reply with the single word CLEARED."
+  ],
+  "tokens": [
+    "CLEARED"
+  ],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "SessionStart",
+    "hook": "prompt/using-plugin.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{obs}/sessions/*/hook-events.jsonl",
+        "contains": "\"source\": \"clear\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"source\": \"startup\""
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/active-workflow",
+        "absent": true
+      }
+    ]
+  },
+  "allowed_tools": "Write",
+  "max_turns": 12
+}

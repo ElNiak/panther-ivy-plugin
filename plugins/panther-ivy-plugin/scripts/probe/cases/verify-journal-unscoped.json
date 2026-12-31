@@ -1,0 +1,27 @@
+{
+  "description": "An un-narrowed ivy_verify that reaches no per-isolate verdict is journalled once under isolate '*' (engine verify_journal.ALL_ISOLATES) while a workflow is active; render/tool-result.py delivers its verdict line; the observability log keeps outcome whole and records the call's parameters. Ticket 07 of the hook-tool-contract map. The 1 s timeout races minip's model load, so a run lands on one of two branches: FAIL when the model fails to load first (ping_endpoint.ivy:72 unknown type tls_api.id, pre-existing), INCOMPLETE when the timeout comes first. The two tokens are the verdict line of each branch, and either one is a delivery. The call names protocol=minip because the engine journals a verify_result only in the home of the protocol the call names. A verify result carries no _context (the call is delegated to the LSP sidecar, which skips safe_tool's injection), so this case does not expect one. SIDE EFFECTS on the live tree: appends to protocol-testing/minip/.panther-ivy/workflow-journal.yaml and regenerates minip's PROJECT.md. The message opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work. Make exactly these four MCP tool calls, in this order, each with exactly the JSON input shown, and nothing else. 1. mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state with {\"action\": \"set\", \"protocol\": \"minip\", \"workflow\": \"refine\", \"phase\": \"probe-07\"}. 2. mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify with {\"relative_path\": \"protocol-testing/minip/minip_tests/server_tests/ping_server_test.ivy\", \"protocol\": \"minip\", \"timeout\": 1, \"use_cache\": false}. 3. mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state with {\"action\": \"get_journal\", \"protocol\": \"minip\", \"last_n\": 3}. 4. mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state with {\"action\": \"clear\", \"protocol\": \"minip\"}. Do not retry any call, do not read any file, and do not call any other tool, whatever the results say. Then reply with every journal entry of type verify_result from step 3 verbatim, followed by the word DONE."
+  ],
+  "tokens": ["FAIL: * (", "INCOMPLETE: * ("],
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "render/tool-result.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{cwd}/panther/plugins/services/testers/panther_ivy/protocol-testing/minip/.panther-ivy/workflow-journal.yaml",
+        "contains": "isolate: '*'"
+      }
+    ],
+    "obs": [
+      {
+        "event": "PostToolUse",
+        "tool": "ivy_verify",
+        "payload_keys": ["outcome.status", "outcome.reason", "tool_input.timeout"]
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify",
+  "max_turns": 10
+}

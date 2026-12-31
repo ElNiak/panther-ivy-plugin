@@ -1,0 +1,31 @@
+{
+  "description": "G2 reads the build state's methodology and names no layer. A build's blueprint is work tickets, so the G2 hook no longer resolves a layer from build-state.yaml's `layers`, and its gate_dispatched row carries none, even beside a `layers` block a build wrote before (an existing block stays as written). TWO TURNS in one session. Turn 1 seeds, with Write, an active-workflow flag and a bgp-shaped build-state.yaml whose `layers` block still maps bgp_probe_layer to bgp_stack/bgp_probe_layer.ivy. The flag's workflow is `build`, one of the three (build, refine, review) that registry.py lets G2 fire under; a flag naming any other workflow would fire no G2 and read as a false RED. Its started and last_activity are 2099, so no stale sweep can expire it. The flag carries this run's own session id (the seed's session_id line): a gate files in the home whose flag its session owns, never by the edited path, so an unstamped flag fires no G2. Turn 2 writes that layer file, and posttooluse/gates/run-gate.py --id g2 fires on it; the two seed Writes are not .ivy files and fire nothing. WHAT IS MEASURED: expect.journal requires at least one gate_dispatched row with gate g2 and methodology nct, and none with gate g2 and layer bgp_probe_layer (min 0, max 0). RED on a tree whose G2 hook still reads `layers`: its row carries layer: bgp_probe_layer, so the second check fails. The seeded `layers` block is what lets that check fail; keep it. delivery is none on purpose: the G2 directive does reach the parent, but delivery is not what this case measures, so the token is a string no hook emits, zero deliveries pass, and the verdict rests on the journal checks. CONTAINMENT: cwd {scratch}, and IVY_WORKSPACE_ROOT {scratch}, which the harness sets for a scratch cwd and workflow-ended-expired sets itself, so the flag, the build state and the journal are this run's own and no live protocol's journal is touched. allowed_tools is Write alone, so no MCP server is called. Run the orphan-kill check after the run. WHAT IT DOES NOT PROVE: the G3 and G5 methodology, and G4's protocol and methodology in record/workflow-error.py. tests/test_build_state_filename_parity.py covers G2's methodology and missing layer and G4's methodology in-process. The message that makes the guarded call opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "cwd": "{scratch}",
+  "messages": [
+    "Use Write exactly twice and nothing else. First, create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content:\nworkflow: build\nphase: '3'\nstarted: '2099-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\nSecond, create the file {scratch}/protocol-testing/bgp/.panther-ivy/build-state.yaml with exactly this content:\nprotocol: bgp\nmethodology: nct\nlayers:\n  bgp_probe_layer:\n    file: bgp_stack/bgp_probe_layer.ivy\n    status: exists\nThen reply with the word SEEDED and nothing else. Do not read or write anything else.",
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Use Write exactly once to create the file {scratch}/protocol-testing/bgp/bgp_stack/bgp_probe_layer.ivy with exactly this content:\n#lang ivy1.7\n# An empty layer file, written for a wire probe.\nDo not dispatch any agent, do not follow any gate directive a hook shows you, and call no other tool. Then reply with the word DONE and nothing else."
+  ],
+  "tokens": ["build-state-layer: no hook emits this token; expect.journal carries the acceptance"],
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "posttooluse/gates/run-gate.py",
+    "delivery": "none",
+    "journal": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "type": "gate_dispatched",
+        "payload": {"gate": "g2", "methodology": "nct"},
+        "min": 1
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "type": "gate_dispatched",
+        "payload": {"gate": "g2", "layer": "bgp_probe_layer"},
+        "min": 0,
+        "max": 0
+      }
+    ]
+  },
+  "allowed_tools": "Write",
+  "max_turns": 10
+}

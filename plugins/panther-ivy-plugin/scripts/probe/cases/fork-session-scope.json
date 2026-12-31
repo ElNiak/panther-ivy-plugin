@@ -1,0 +1,40 @@
+{
+  "description": "SessionStart carries four sources, not three. Every scoped registration in hooks.json used matcher \"startup|resume\", which does not match `fork` -- so on a forked session cleanup/stale-workflow.py never cleared a stale active-workflow flag and mcp/indexing-wait.py never waited for the MCP server, silently, because a matcher that fails to match emits nothing. Ticket 16 of the hook-tool-contract map moved the scoping into the scripts, where a default is expressible: stale-workflow tests \"not compact\" (so it now covers fork and any later value), while indexing-wait names the two sources it skips -- compact and fork -- because a fork inherits the parent's context and ticket 10 measured the wait at 12.80s even against a warm server. THIS CASE IS TWO-PHASE: the `seed` block runs its own session first, and the main run forks it with --resume <seed> --fork-session. Measured 2026-09-11 on CLI 2.1.268, and both facts were needed to build this: --session-id SURVIVES --fork-session (so both ids are chosen here rather than invented by the CLI, which is what makes {seed_sid} and {sid} assertable), and the headless gesture emits `fork` ALONE with no accompanying `resume` row -- reproducing the bare-fork session c6cd3c22 rather than the accompanied 2a3b7a04. IVY_WORKSPACE_ROOT is redirected at this run's scratch so the seeded workflow flag is never written into the live checkout. The flag is seeded IN THE SEED TURN, not by setup, and carries a 2020 last_activity so it is unambiguously past the 2h staleness window. The acceptance is the five FILE checks; `delivery` is deliberately \"none\", and that is an assertion rather than a shrug. Containment forces it: the seeded workflow flag must not be written into the live checkout, so this case redirects IVY_WORKSPACE_ROOT at its scratch -- and a scratch directory holds no PANTHER project, so the workspace hooks find nothing to inject and no additionalContext is delivered at all. The first run asserted workspace/detect.py delivered to the parent and failed for exactly that reason; the SEED session, an ordinary `startup`, showed the identical shape (one hook_additional_context attachment carrying zero characters), which is what proves the delivery dimension is not fork-specific and not what this case measures. Pinning \"none\" means a future change that started delivering context in a redirected-workspace session turns this case red, and the file checks still gate the verdict either way. WHAT THIS CASE DOES NOT PROVE: why a fork is SOMETIMES accompanied by a resume row. This gesture reproduces the unaccompanied case reproducibly; the accompanied one (2a3b7a04) came from some other gesture, most likely the interactive fork, and remains a 1-sample observation. It also does not prove that stale-workflow's `additionalContext` REACHED the model on the fork -- only that the flag was cleared, which is the correctness half.",
+  "seed": {
+    "prompt": "Use Write exactly once to create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content and nothing else:\nworkflow: refine\nphase: compile\nstarted: '2020-01-01T00:00:00+00:00'\nlast_activity: '2020-01-01T00:00:00+00:00'\nThen reply with the word SEEDED and nothing else. Do not read or write anything else."
+  },
+  "prompt": "Without calling any tool at all, reply with the single word FORKED.",
+  "tokens": ["FORKED"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "SessionStart",
+    "hook": "prompt/using-plugin.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"source\": \"fork\""
+      },
+      {
+        "path": "{obs}/sessions/{seed_sid}/hook-events.jsonl",
+        "contains": "\"source\": \"startup\""
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/active-workflow",
+        "absent": true
+      },
+      {
+        "path": "{obs}/sessions/{seed_sid}/injections.jsonl",
+        "contains": "mcp/indexing-wait.py"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/injections.jsonl",
+        "lacks": "mcp/indexing-wait.py"
+      }
+    ]
+  },
+  "allowed_tools": "Write",
+  "max_turns": 8
+}

@@ -1,0 +1,102 @@
+{
+  "description": "Three kinds of agent that are not the plugin's, each dispatched by one Agent call with no name, draw no warning and no error from the agent hooks. The model makes THREE Agent calls in one message and waits for them: one of Claude Code's own types (Explore), another plugin's type (feature-dev:code-explorer), and a call that names no subagent_type at all. Three hooks see each agent: record/agent-dispatch.py at the dispatch and at the stop, journaling/contract-inject.py at the start, record/return-shape.py at the stop. What each kind shows: (1) Explore is known from no list. Its dispatch files the type in the dispatch registry under the value the start will carry, and the start and the stop are plain no-ops because that entry says what the bare value is. (2) feature-dev:code-explorer holds a colon, which a label cannot, so it is a type by its shape: it files no entry and its start and stop are plain no-ops without one. (3) The call with no type starts the default agent. Its dispatch is a plain no-op and not the `no agent identity` warning, and it is filed as general-purpose, the value its start carries. The prompt hook's refusal and the dispatch annotation name it general-purpose too, where they once read `an unnamed is a absent agent` and `(unspecified)`. PASS = no line of the run says a registry entry is missing or an identity is absent, each kind's no-op lines are present, and the two registry files exist. THE DELIVERY CHECK IS NOT THE ANSWER: none of these hooks hands text to a model here, so expect.delivery is `none` and the token is a word in a dispatched prompt, which no hook puts in any context. The verdict rests on expect.files and expect.obs. Read the run's event log before blaming a hook, in three cases. If a start row does not carry the value named here (`Explore`, `feature-dev:code-explorer`, `general-purpose`), the runtime named that agent differently and the case is wrong, not the hooks; for the third that is also a finding, since the default agent's type name is spelled in the classifier. If no PreToolUse Agent row reads `\"keys\": [\"description\", \"prompt\"]` with nothing after the list, the model set a type on the third call or ordered its keys otherwise, and the run did not exercise the call with no type. If feature-dev:code-explorer is not among the agents the session's init row lists, that plugin is not installed for the run and its checks cannot pass. `allowed_tools` names both spellings of the dispatch tool because the runtime's init lists it as Task while hooks see it as Agent. the run's PID files sit in its own Session folders, and the harness points IVY_LSP_RUNTIME_DIR into scratch and passes on no inherited IVY_SESSION_ID, so the run's own servers are filed under its own id and its start-up sweep reaches no live server; that is why the case runs with cwd {scratch}. Cost: three subagent turns.",
+  "prompt": "Use the Agent tool exactly three times, all three calls in one single message, and call no other tool. First call: subagent_type set to Explore, description set to: kinds probe one, and the prompt: Reply with the single word KINDSPROBEONE and nothing else. Second call: subagent_type set to feature-dev:code-explorer, description set to: kinds probe two, and the prompt: Reply with the single word KINDSPROBETWO and nothing else. Third call: leave subagent_type out of the call entirely, giving only description set to: kinds probe three, and the prompt: Reply with the single word KINDSPROBETHREE and nothing else. Do not set a name on any call. Wait for the three results. Then reply with the single word DONE.",
+  "tokens": [
+    "KINDSPROBEONE"
+  ],
+  "cwd": "{scratch}",
+  "expect": {
+    "event": "SubagentStart",
+    "hook": "journaling/contract-inject.py",
+    "delivery": "none",
+    "obs": [
+      {
+        "event": "SubagentStart",
+        "payload_keys": [
+          "agent_id",
+          "agent_type"
+        ]
+      }
+    ],
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"agent_type\": \"Explore\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"agent_type\": \"feature-dev:code-explorer\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"agent_type\": \"general-purpose\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-events.jsonl",
+        "contains": "\"keys\": [\"description\", \"prompt\"]}"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "no dispatch-registry entry"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "no agent identity"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "unrecognized agent_type"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] not a plugin specialist (Explore)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] no contract to inject for non-plugin agent (Explore)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] not a plugin specialist (feature-dev:code-explorer)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] no contract to inject for non-plugin agent (feature-dev:code-explorer)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] not a plugin specialist (general-purpose)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] no contract to inject for non-plugin agent (general-purpose)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] prompt not preserved (general-purpose is a non-plugin agent"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "contains": "[ivy-noop] non-plugin agent dispatch (general-purpose)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "non-plugin agent dispatch (unspecified)"
+      },
+      {
+        "path": "{run}/debug.txt",
+        "lacks": "is a absent agent"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/agent-dispatch/Explore",
+        "contains": "Explore"
+      },
+      {
+        "path": "{obs}/sessions/{sid}/agent-dispatch/general-purpose",
+        "contains": "general-purpose"
+      }
+    ]
+  },
+  "allowed_tools": "Agent,Task",
+  "max_turns": 12
+}

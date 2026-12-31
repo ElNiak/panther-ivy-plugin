@@ -2,30 +2,67 @@
 
 ## Overview
 
-This directory contains 7 shortcut commands for direct Ivy tool access within the panther-ivy-plugin for Claude Code. Five of them (`/nct-check`, `/nct-compile`, `/nct-model-info`, `/nct-iut-test`, `/nct-observability`) wrap ivy-tools MCP tools; `/nct-health` runs the 9-step diagnostic via the `triage` skill; `/nct-learn` manually triggers `knowledge-capture`. All commands use the `ivy-tools` MCP surface — they do NOT invoke Ivy CLI tools directly via Bash.
+This directory contains the plugin's six slash commands: **`/nct-health`**, **`/nct-iut-test`**,
+**`/set-workspace`**, **`/clear-workspace`**, **`/injections`** and **`/hook-outcomes`**. The four
+that touch Ivy do so through the `ivy-tools` MCP surface or a dispatched specialist agent — none
+invokes an Ivy CLI tool directly via Bash, which the iron laws forbid.
 
-The plugin also exposes two workspace-scoping commands: `/set-workspace <protocol> [<roles>]` to activate a workspace (edits outside the active protocol are then blocked by the PreToolUse hook), and `/clear-workspace` to remove the restriction. Called without arguments, `/set-workspace` reports the current state and the available groups (`quic`, `apt`, `apt_quic`, `minip`, `bgp`, `coap`, `scaffolds`).
+**`/injections` and `/hook-outcomes` are the exceptions, and deliberately so**: each reads one of
+the plugin's own session records, the injection ledger and the outcome record. Their subject is the
+*plugin*, not a protocol — what the hooks put in front of the model this session, and how each hook
+run ended — so each runs a local script and makes no MCP call. The iron-law prohibition they must
+still honour is the Bash one, which forbids Ivy CLI tools (`ivyc`, `ivy_check`, …), not scripts
+under `scripts/`.
 
-For guided multi-step operations, use the workflow skills (`verify`, `build`, `review`, `triage`, `navigate`) instead.
+For guided multi-step work, invoke the orchestrator (`Skill(skill="panther-ivy-plugin:ivy")`) and let
+it route to the owning workflow skill: `scaffold-ops`, `refine-ops`, `experiment-ops`, `review-ops`,
+`triage-ops`, or `meta-self-mod-ops`. Those six are `user-invocable: false` by design — they preload
+into their specialist agent through the `skills:` frontmatter chain rather than being invoked
+directly.
+
+`/set-workspace` and `/clear-workspace` wrap `ivy_workspace`, which sets the protocol layers
+this session works on. Note the kwarg is `group=` for a
+protocol-wide scope or `relative_path=` for the group that holds one test, never `protocol=` or `target=`. While a
+workspace is active, edits outside it draw a warning from the `workspace/scope.py`
+PreToolUse hook, which never blocks (this said "are blocked" until 2026-09-22). These two are distinct from `ivy_workflow_state`, which owns
+`.panther-ivy/active-workflow` and the journal — clearing the workspace does not end a workflow.
 
 ## Command Reference
 
 | Command | Description | Required Args | Optional Args |
 |---------|-------------|---------------|---------------|
-| `/nct-check` | Run formal verification on an Ivy specification file via `ivy_verify` | `file` -- path to `.ivy` file | `isolate` -- isolate name to check |
-| `/nct-compile` | Compile an Ivy model to a test binary via `ivy_compile` | `file` -- path to `.ivy` file | `target` -- compilation target (default `"test"`); `isolate` -- isolate name |
-| `/nct-model-info` | Display the structure of an Ivy model via `ivy_model_info` | `file` -- path to `.ivy` file | `isolate` -- isolate name to inspect |
-| `/nct-health` | Run the full 9-step diagnostic sequence for LSP + MCP integration | (none) | (none) |
-| `/nct-observability` | Query and analyze Ivy observability session logs (JSONL) | (none) | `mode` -- `"summary"` (default), `"events"`, `"errors"`, `"timeline"` |
+| `/nct-health` | Dispatch `ivy-triage-agent` to run the full 9-step LSP + MCP diagnostic runbook (content validation), then a second one to review the run | (none) | (none) |
+| `/nct-iut-test` | Run a compiled Ivy test against a real Implementation Under Test via PANTHER's experiment pipeline (`ivy_iut_test`) | `protocol` — e.g. `bgp`, `quic`; `test_name` — Ivy test file name without the `.ivy` extension; `iut_name` — registered IUT plugin name, e.g. `frr_bgp` | `version` — protocol version (defaults to the protocol's own default); `timeout` — total seconds (default 120) |
+| `/set-workspace` | Set the protocol this session's Ivy tools work on. With no arguments it reports the current scope and available groups instead of changing anything | (none) | `target` — a group name that `ivy_workspace(action="list")` gives, or a `.ivy` file path; `roles` — comma-separated filter, e.g. `client,server` |
+| `/clear-workspace` | Clear the workspace, so that the scope is every layer again | (none) | (none) |
+| `/injections` | Render this session's injection ledger — what the hooks put in front of the model, how large each injection was, and anything the model never received | (none) | `session-id` — defaults to the current session |
+| `/hook-outcomes` | Render this session's outcome record — which hook runs crashed, exited, went silent or never finished, and how long each hook takes | (none) | `session-id` — defaults to the current session |
 
 ## Mode Classification
 
-4 commands are **FAST** -- they execute immediately with no workflow activation required. `/nct-health` is **SLOW** -- it runs a 9-step, 3-phase diagnostic sequence with agent reviews.
+Five are **FAST** — they execute immediately with no workflow activation:
+`/nct-iut-test`, `/set-workspace`, `/clear-workspace`, `/injections`, `/hook-outcomes`. `/nct-health` is **SLOW**: a 9-step, 3-phase
+diagnostic sequence, then one independent review.
 
-| Command | MCP Tool |
-|---------|----------|
-| `/nct-check` | `ivy_verify` |
-| `/nct-compile` | `ivy_compile` |
-| `/nct-model-info` | `ivy_model_info` |
-| `/nct-health` | Multi-tool (9-step diagnostic) |
-| `/nct-observability` | (reads JSONL logs directly) |
+| Command | Underlying surface |
+|---------|--------------------|
+| `/nct-health` | `ivy-triage-agent` + the `triage-ops` runbook (multi-tool) |
+| `/nct-iut-test` | `ivy_iut_test` |
+| `/set-workspace` | `ivy_workspace` (`list` / `get` / `set`) |
+| `/clear-workspace` | `ivy_workspace` (`clear`) |
+| `/injections` | `scripts/render-injections.py` over `.observability/sessions/<sid>/injections.jsonl` (no MCP call) |
+| `/hook-outcomes` | `scripts/render-hook-outcomes.py` over `.observability/sessions/<sid>/hook-outcomes.jsonl`, with the registration timeouts read from `hooks/hooks.json` (no MCP call) |
+
+## Journalling
+
+`/set-workspace` and `/clear-workspace` write no journal event at all: `ivy_workspace` manages
+the protocol scope, while the journal belongs to `ivy_workflow_state`. They do flip the per-session
+activity flag through the `mcp/activity.py` hook (contract §11.2), which only gates Stop-hook output
+and is not a journal event.
+
+`/nct-health` and `/nct-iut-test` write the journal indirectly, through the ops-skill on their
+execution path (`triage-ops` and `experiment-ops` respectively) rather than by writing it themselves — see
+`.claude/rules/journaling-contract.md` §1. `/nct-iut-test` additionally triggers the
+`posttooluse/gates/run-gate.py --id g5` PostToolUse hook, which appends `gate_dispatched` for G5
+trace analysis (contract §3). The terminal-state HARD-GATE in contract §5 binds the dispatched agent,
+not the command.

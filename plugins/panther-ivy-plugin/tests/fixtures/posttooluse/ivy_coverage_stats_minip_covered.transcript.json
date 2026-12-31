@@ -1,0 +1,106 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000381",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_coverage",
+  "tool_input": {
+    "mode": "stats",
+    "protocol": "minip",
+    "relative_path": "protocol-testing/minip/"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "**Outcome**: PASS\n**Detail**: a requirement counts as covered only when a non-trivial assertion witnesses it; triviality is detected lexically, so `require true` is caught and `require x = x` is not\n**Evidence**: requirements, 1 evaluated, 1 discharged, 0 refuted, 0 skipped\n**Contract**: 1.0.0\n> **Workspace**: (not set) | **Scope**: protocol-testing/minip/ (directory, 19 files)\n**Preserved**: `/private/tmp/claude-501/-Users-user-Documents-Documents-Work-Project-Protocol-Testing-Security-PANTHER-master/00000000-0000-0000-0000-000000000000/scratchpad/wnl38/ws-tagged/protocol-testing/minip/.panther-ivy/preserved/tool_output/9d0c5ceac77712e9d770d3eced04c884fe11383d3f1343e879d68b2dd9df9607` (digest 9d0c5ceac77712e9d770d3eced04c884fe11383d3f1343e879d68b2dd9df9607, 1649 bytes, tool_output, protocol minip)\n\n## RFC Coverage Statistics\n[####################] 100.0%\n1/1 requirements covered\n\n| Level | Covered | Total | % |\n| --- | --- | --- | --- |\n| `MUST` | 1 | 1 | 100.0% |\n\n### By Layer\n| Layer | Covered | Total | % |\n| --- | --- | --- | --- |\n| unspecified | 1 | 1 | 100.0% |\n\n### Manifests\n- `protocol-testing/minip/minip1_requirements.yaml`"
+    }
+  ],
+  "_provenance": "ivy-lsp 2d2934a ivy_coverage, recorded 2026-11-05 (workflow-navigation-landing 38)",
+  "_provenance_note": "Recorded, not reconstructed: the engine's own ivy_coverage tool, called in-process (start_mcp(..., _return_app=True), then app.call_tool) with the reviewer's arguments (skills/review-ops/SKILL.md, Coverage Path step 2), on a box copy of minip laid out as scripts/probe/cases/first-run.json's scratch tree, with `# [minip1:2.1]` on the pong handler's `require enough_wait;` in `minip_stack/ping_frame.ivy`, its index built in the box. tool_response is the text block the call returned, which is what a Claude Code transcript keeps since Engine Landing 154. _result is the exact dict the engine handed _format_result for that reply, captured at entry; it re-renders to the same text. The Preserved line names the recording box's file, which no longer exists. Regenerate by recording again, never by editing the reply by hand; tests/test_rendered_result_roundtrip.py re-renders _result with today's engine.",
+  "_result": {
+    "total": 1,
+    "covered": 1,
+    "uncovered": 0,
+    "coverage_percent": 100.0,
+    "by_level": {
+      "MUST": {
+        "total": 1,
+        "covered": 1,
+        "uncovered": 0,
+        "coverage_percent": 100.0
+      }
+    },
+    "by_layer": {
+      "unspecified": {
+        "total": 1,
+        "covered": 1,
+        "uncovered": 0,
+        "coverage_percent": 100.0
+      }
+    },
+    "uncovered_ids": [],
+    "judged": 0,
+    "unjudged": 1,
+    "counting_method": "manifest_annotations",
+    "scope_reading": {
+      "path": "protocol-testing/minip/",
+      "read_as": "directory",
+      "files": 19
+    },
+    "analysed": {
+      "files": 19,
+      "of": 19
+    },
+    "extraction_tiers": [
+      "ast"
+    ],
+    "covered_raw": 1,
+    "trivial_assertions": [],
+    "vacuous_requirements": [],
+    "index_freshness": "fresh",
+    "model_state": "ready",
+    "coarse_matches": 0,
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_coverage",
+      "status": "PASS",
+      "reason": null,
+      "detail": "a requirement counts as covered only when a non-trivial assertion witnesses it; triviality is detected lexically, so `require true` is caught and `require x = x` is not",
+      "evidence": {
+        "kind": "requirements",
+        "evaluated": 1,
+        "discharged": 1,
+        "refuted": 0,
+        "skipped": 0,
+        "subjects": [],
+        "unevaluated": [],
+        "witness": {
+          "granularity": "requirements",
+          "covered_raw": 1,
+          "trivial_assertions": [],
+          "vacuous_requirements": []
+        }
+      },
+      "partial": false,
+      "freshness": {
+        "index": "fresh",
+        "model": "ready"
+      },
+      "confidence": {
+        "level": "genuine",
+        "qualifiers": [
+          "lexical_triviality_only"
+        ],
+        "sources": []
+      }
+    },
+    "manifests": [
+      "protocol-testing/minip/minip1_requirements.yaml"
+    ],
+    "preserved_output": {
+      "digest": "9d0c5ceac77712e9d770d3eced04c884fe11383d3f1343e879d68b2dd9df9607",
+      "size": 1649,
+      "sub_kind": "tool_output",
+      "protocol": "minip",
+      "path": "/private/tmp/claude-501/-Users-user-Documents-Documents-Work-Project-Protocol-Testing-Security-PANTHER-master/00000000-0000-0000-0000-000000000000/scratchpad/wnl38/ws-tagged/protocol-testing/minip/.panther-ivy/preserved/tool_output/9d0c5ceac77712e9d770d3eced04c884fe11383d3f1343e879d68b2dd9df9607"
+    }
+  }
+}

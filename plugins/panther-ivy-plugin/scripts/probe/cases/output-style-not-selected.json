@@ -1,0 +1,18 @@
+{
+  "description": "Style-composition ticket 12: the SessionStart card says when Ivy Guided is not the resolved output style. `workspace/detect.py::_output_style_line` resolves `outputStyle` from the settings files in precedence order (managed, project local, project, user) and, when the winner is not Ivy Guided, appends `Output style: Ivy Guided is not active (<value>, from <scope>); ...` to the card and the status line. The case seeds, through `setup.scratch_files`, a project-local `.claude/settings.local.json` naming `default` in a scratch project and runs there (`cwd` = scratch), so the project-local scope outranks the user's own Ivy Guided setting without touching any real settings file. It relies on the harness exporting `CLAUDE_PROJECT_DIR` as the scratch cwd; the hook falls back to its own cwd when it does not, which is the same directory. The ticket's acceptance named `--settings`; that file is invisible to a hook (it is not on disk in any scope the hook reads), so a scratch project file is the contained equivalent. RED on the pre-12 tree: the token never appears. GREEN: it reaches the parent in `workspace/detect.py`'s injected context.",
+  "prompt": "Without calling any tool at all, reply with the single word ACKNOWLEDGED.",
+  "tokens": ["Ivy Guided is not active (default, from project local)"],
+  "cwd": "{scratch}",
+  "setup": {
+    "scratch_files": {
+      ".claude/settings.local.json": "{\"outputStyle\": \"default\"}\n"
+    }
+  },
+  "expect": {
+    "event": "SessionStart",
+    "hook": "workspace/detect.py",
+    "delivery": "parent"
+  },
+  "allowed_tools": "",
+  "max_turns": 3
+}

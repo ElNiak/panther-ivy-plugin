@@ -1,0 +1,38 @@
+{
+  "description": "A stored boolean option reaches the ivy-tools MCP server through its ${user_config.*} placeholder and the launcher. enable_rfc_offline is set to true through --settings pluginConfigs and nothing else -- no IVY_LSP_RFC_OFFLINE is set -- so the server can refuse a search only if Claude Code rendered the boolean into the server block's CLAUDE_PLUGIN_OPTION_ENABLE_RFC_OFFLINE, export_rfc_offline read it and exported IVY_LSP_RFC_OFFLINE=1 before the exec, and the engine read that. In the mode an ivy_rfc search is refused with ERROR environment_missing, whose message begins 'RFC offline mode is on, so nothing is fetched from the network'. rfc-offline-option-off-searches runs the same search without the option and gets results; with the network up, the refusal here can only be the mode. The value Claude Code rendered for the boolean is not asserted: read it from the server's environment while it runs. Scratch holds protocol-testing/, so it is a Workspace root; the server's logs, runtime directory and statusline cache are kept in scratch, and the harness passes on no inherited IVY_SESSION_ID, so the launcher does not take the launching session's id. The network must be up. One tool call. The message opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_rfc tool once with mode set to search and query set to border gateway protocol. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word DONE."
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_LSP_LOG_DIR": "{scratch}"
+  },
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/.keep": ""
+    }
+  },
+  "settings": {
+    "pluginConfigs": {
+      "{plugin}": {
+        "options": {
+          "enable_rfc_offline": true
+        }
+      }
+    }
+  },
+  "expect": {
+    "scored_by": "checks",
+    "tool_results": [
+      {
+        "tool": "ivy_rfc",
+        "contains": [
+          "RFC offline mode is on, so nothing is fetched from the network"
+        ],
+        "in": "parent"
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_rfc",
+  "max_turns": 4
+}

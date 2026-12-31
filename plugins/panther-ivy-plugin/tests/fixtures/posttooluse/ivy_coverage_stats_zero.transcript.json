@@ -1,0 +1,198 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_coverage",
+  "tool_input": {
+    "mode": "stats",
+    "relative_path": null,
+    "test_file": null,
+    "protocol": "bgp",
+    "compact": true,
+    "max_items": 50
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "**Outcome**: INCOMPLETE\n**Reason**: index_unknown\n**Detail**: the index is unknown, not confirmed current; a zero here cannot be told apart from a model that never loaded -- check ivy_status before reindexing\n**Evidence**: requirements, 0 evaluated, 0 discharged, 0 refuted, 64 skipped\n**Contract**: 1.0.0\n\n## RFC Coverage Statistics\n[....................] 0.0%\n0/64 requirements covered\n\n| Level | Covered | Total | % |\n| --- | --- | --- | --- |\n| `MAY` | 0 | 5 | 0.0% |\n| `MUST` | 0 | 50 | 0.0% |\n| `MUST NOT` | 0 | 3 | 0.0% |\n| `SHOULD` | 0 | 5 | 0.0% |\n| `SHOULD NOT` | 0 | 1 | 0.0% |\n\n### By Layer\n| Layer | Covered | Total | % |\n| --- | --- | --- | --- |\n| error | 0 | 19 | 0.0% |\n| fsm | 0 | 14 | 0.0% |\n| handshake | 0 | 4 | 0.0% |\n| keepalive | 0 | 2 | 0.0% |\n| packet-format | 0 | 3 | 0.0% |\n| timer | 0 | 3 | 0.0% |\n| transport | 0 | 1 | 0.0% |\n| update | 0 | 18 | 0.0% |\n\n### Uncovered (50)\n- `rfc4271:4.2`\n- `rfc4271:4.2.2`\n- `rfc4271:4.3`\n- `rfc4271:4.4`\n- `rfc4271:6.6`\n- `rfc4271:8.2.1`\n- `rfc4271:8.2.2:opensent`\n- `rfc4271:8.2.2:openconfirm`\n- `rfc4271:8.2.2:holdtimer`\n- `rfc4271:9`\n- `rfc4271:10`\n- `rfc4271:3.2`\n- `rfc4271:6.1`\n- `rfc4271:6.2`\n- `rfc4271:6.2:version`\n- `rfc4271:6.3`\n- `rfc4271:6.5`\n- `rfc4271:6.8.1`\n- `rfc4271:6.8.2`\n- `rfc4271:6.8.3`\n- `rfc4271:6.8.4`\n- `rfc4271:6.8.5`\n- `rfc4271:8.1`\n- `rfc4271:9.1`\n- `rfc4271:9.1.2`\n- `rfc4271:4.1:marker`\n- `rfc4271:4.1:length`\n- `rfc4271:4.1:length_min`\n- `rfc4271:5.1.1`\n- `rfc4271:5.1.2`\n- ... and 20 more\n\n### Manifests\n- `protocol-testing/bgp/rfc4271_requirements.yaml`\n\n> **Warning**: Semantic model contains no RFC annotations. Run ivy_index to build the workspace index and populate the model, then retry."
+    }
+  ],
+  "_provenance": "ivy-lsp _format_result, 2026-10-29",
+  "_provenance_note": "tool_response is the reply the engine renders for _result, a text-block list as Claude Code delivers it to a hook since the engine sends no structuredContent on stdio. _result is the wire dict this fixture captured (ivy-lsp MCP server, a live session, 2026-09-07); an outcome it lacked was computed by the engine's own function for this tool. Regenerate it by rendering _result with ivy-lsp's _format_result; never edit the reply by hand.",
+  "_result": {
+    "total": 64,
+    "covered": 0,
+    "uncovered": 64,
+    "coverage_percent": 0.0,
+    "by_level": {
+      "MUST": {
+        "total": 50,
+        "covered": 0,
+        "uncovered": 50,
+        "coverage_percent": 0.0
+      },
+      "MUST NOT": {
+        "total": 3,
+        "covered": 0,
+        "uncovered": 3,
+        "coverage_percent": 0.0
+      },
+      "SHOULD NOT": {
+        "total": 1,
+        "covered": 0,
+        "uncovered": 1,
+        "coverage_percent": 0.0
+      },
+      "SHOULD": {
+        "total": 5,
+        "covered": 0,
+        "uncovered": 5,
+        "coverage_percent": 0.0
+      },
+      "MAY": {
+        "total": 5,
+        "covered": 0,
+        "uncovered": 5,
+        "coverage_percent": 0.0
+      }
+    },
+    "by_layer": {
+      "handshake": {
+        "total": 4,
+        "covered": 0,
+        "uncovered": 4,
+        "coverage_percent": 0.0
+      },
+      "update": {
+        "total": 18,
+        "covered": 0,
+        "uncovered": 18,
+        "coverage_percent": 0.0
+      },
+      "keepalive": {
+        "total": 2,
+        "covered": 0,
+        "uncovered": 2,
+        "coverage_percent": 0.0
+      },
+      "error": {
+        "total": 19,
+        "covered": 0,
+        "uncovered": 19,
+        "coverage_percent": 0.0
+      },
+      "fsm": {
+        "total": 14,
+        "covered": 0,
+        "uncovered": 14,
+        "coverage_percent": 0.0
+      },
+      "timer": {
+        "total": 3,
+        "covered": 0,
+        "uncovered": 3,
+        "coverage_percent": 0.0
+      },
+      "transport": {
+        "total": 1,
+        "covered": 0,
+        "uncovered": 1,
+        "coverage_percent": 0.0
+      },
+      "packet-format": {
+        "total": 3,
+        "covered": 0,
+        "uncovered": 3,
+        "coverage_percent": 0.0
+      }
+    },
+    "uncovered_ids": [
+      "rfc4271:4.2",
+      "rfc4271:4.2.2",
+      "rfc4271:4.3",
+      "rfc4271:4.4",
+      "rfc4271:6.6",
+      "rfc4271:8.2.1",
+      "rfc4271:8.2.2:opensent",
+      "rfc4271:8.2.2:openconfirm",
+      "rfc4271:8.2.2:holdtimer",
+      "rfc4271:9",
+      "rfc4271:10",
+      "rfc4271:3.2",
+      "rfc4271:6.1",
+      "rfc4271:6.2",
+      "rfc4271:6.2:version",
+      "rfc4271:6.3",
+      "rfc4271:6.5",
+      "rfc4271:6.8.1",
+      "rfc4271:6.8.2",
+      "rfc4271:6.8.3",
+      "rfc4271:6.8.4",
+      "rfc4271:6.8.5",
+      "rfc4271:8.1",
+      "rfc4271:9.1",
+      "rfc4271:9.1.2",
+      "rfc4271:4.1:marker",
+      "rfc4271:4.1:length",
+      "rfc4271:4.1:length_min",
+      "rfc4271:5.1.1",
+      "rfc4271:5.1.2",
+      "rfc4271:5.1.2:internal",
+      "rfc4271:5.1.2:external",
+      "rfc4271:5.1.3",
+      "rfc4271:5.1.4",
+      "rfc4271:5:transitive",
+      "rfc4271:5:partial",
+      "rfc4271:6.4",
+      "rfc4271:9.3",
+      "rfc4271:4.2:min_length",
+      "rfc4271:4.3:min_length",
+      "rfc4271:4.4:length",
+      "rfc4271:5.1.6",
+      "rfc4271:5.1.7",
+      "rfc4271:6.7",
+      "rfc4271:6.3:malformed_attribute_list",
+      "rfc4271:6.3:unrecognized_well_known_attribute",
+      "rfc4271:6.3:attribute_flags_error",
+      "rfc4271:6.3:attribute_length_error",
+      "rfc4271:6.3:invalid_origin_attribute",
+      "rfc4271:6.3:invalid_next_hop_attribute_syntactic"
+    ],
+    "counting_method": "manifest_annotations",
+    "extraction_tiers": [
+      "lexer"
+    ],
+    "warnings": [
+      "Semantic model contains no RFC annotations. Run ivy_index to build the workspace index and populate the model, then retry."
+    ],
+    "manifests": [
+      "protocol-testing/bgp/rfc4271_requirements.yaml"
+    ],
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_coverage",
+      "status": "INCOMPLETE",
+      "reason": "index_unknown",
+      "detail": "the index is unknown, not confirmed current; a zero here cannot be told apart from a model that never loaded -- check ivy_status before reindexing",
+      "evidence": {
+        "kind": "requirements",
+        "evaluated": 0,
+        "discharged": 0,
+        "refuted": 0,
+        "skipped": 64,
+        "subjects": [],
+        "unevaluated": [],
+        "witness": {
+          "granularity": "requirements",
+          "covered_raw": 0,
+          "trivial_assertions": [],
+          "vacuous_requirements": []
+        }
+      },
+      "partial": false,
+      "freshness": {
+        "index": "unknown",
+        "model": null
+      }
+    }
+  }
+}

@@ -3,8 +3,10 @@
 ## Language Convention
 
 Every hook is Python 3. `hooks.json` invokes each script as
-`python3 ${CLAUDE_PLUGIN_ROOT}/hooks/scripts/<path>.py`, so the scripts are
-kept non-executable (`chmod 644`); any shebang line is documentary only.
+`bash -p "${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh" "${CLAUDE_PLUGIN_ROOT}/hooks/scripts/<path>.py"`.
+That script names the Python version and the packages, so the user's own
+`python3` does not matter. The hook scripts are kept non-executable
+(`chmod 644`); any shebang line is documentary only.
 This makes `hooks.json` the single source of truth for invocation — one
 interpreter, one entry-point convention, no stale `+x` bits on edited
 files.
@@ -66,17 +68,17 @@ follow-up the duplication is removed and this table is the canonical map.
 | [`mcp/`](mcp/README.md) | PreToolUse health/indexing gates, PostToolUseFailure auto-retry, Notification disconnect handling, MCP-tool activity flag. |
 | [`observability/`](observability/README.md) | JSONL observability subsystem fired on every event. |
 | [`posttooluse/`](posttooluse/README.md) | PostToolUse linters (`lint/`) and adversarial gate dispatchers (`gates/`). |
-| [`pretooluse/`](pretooluse/README.md) | Residual PreToolUse hooks not in another family (currently the direct-CLI advisor). |
+| [`pretooluse/`](pretooluse/README.md) | Residual PreToolUse hooks not in another family. |
 | [`prompt/`](prompt/README.md) | UserPromptSubmit hooks (style composition, plugin overview injection). |
 | [`record/`](record/README.md) | Hooks that record events to the workflow journal and JSONL side-channels. |
 | [`render/`](render/README.md) | Hooks that render tool results, project state, and session summaries. |
 | [`session/`](session/README.md) | SessionStart hooks not in another family (`start/check-hook-paths.py`). |
-| [`statusline/`](statusline/README.md) | Statusline cache sync + per-session overlay writes. |
+| [`statusline/`](statusline/README.md) | Mirrors the active workflow into the statusline cache's `workflow` section, and at every prompt and turn end refreshes this session's `model` and heals its `mcp` (`sync.py`). |
 | [`workspace/`](workspace/README.md) | SessionStart workspace detection + write-scope guarding + workspace-change notification. |
 
 `hooks.json` remains the canonical source for event firing order; refer
 to it (and the in-file ordering comments) when ordering matters. The
-Stop sequence in particular runs `record/session-end.py` before
+Stop sequence in particular runs `record/turn-end.py` before
 `render/summary/main.py` before `observability/observe.py`.
 
 ## See also

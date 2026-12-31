@@ -1,0 +1,62 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000003",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify",
+  "tool_input": {
+    "file": "protocol-testing/scaffolds/scaffold_model.ivy"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "**Outcome**: PASS\n**Evidence**: checks, 3 evaluated, 3 discharged, 0 refuted, 0 skipped\n**Subjects**: `this`, `scaffold_model`\n**Contract**: 1.0.0\n**Success**: true\n**Duration**: 0.38s\n\n## Verification: PASS\n**Duration**: 0.38s\n\n### Error Summary\nOK"
+    }
+  ],
+  "_provenance": "ivy-lsp _format_result, 2026-10-29",
+  "_provenance_note": "tool_response is the reply the engine renders for _result, a text-block list as Claude Code delivers it to a hook since the engine sends no structuredContent on stdio. _result is a result dict reconstructed field by field from the rendered markdown this fixture held before (a recorded transcript, 2026-03-20); an outcome it lacked was computed by the engine's own function for this tool. Regenerate it by rendering _result with ivy-lsp's _format_result; never edit the reply by hand.",
+  "_result": {
+    "success": true,
+    "diagnostics": [],
+    "diagnostic_count": 0,
+    "error_summary": "OK",
+    "check_results": {
+      "total": 3,
+      "passed": 3,
+      "failed": 0,
+      "isolate_summary": [
+        {
+          "name": "this",
+          "passed": 2,
+          "failed": 0
+        },
+        {
+          "name": "scaffold_model",
+          "passed": 1,
+          "failed": 0
+        }
+      ],
+      "failed_checks": []
+    },
+    "duration_seconds": 0.38,
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_verify",
+      "status": "PASS",
+      "reason": null,
+      "detail": "",
+      "evidence": {
+        "kind": "checks",
+        "evaluated": 3,
+        "discharged": 3,
+        "refuted": 0,
+        "skipped": 0,
+        "subjects": [
+          "this",
+          "scaffold_model"
+        ],
+        "unevaluated": [],
+        "witness": {}
+      },
+      "partial": false
+    }
+  }
+}

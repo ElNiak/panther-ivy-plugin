@@ -1,0 +1,29 @@
+{
+  "description": "Hook-review ticket 31, site 7 (ticket 17's ruling: stamp at the writer, filter at the reader, absent = not mine). prompt/style.py::_unreported_violations surfaces `error{pattern: return_shape_violation}` journal rows under the wording 'recorded this session', but until 31 it filtered on type and pattern only, so a PEER's row -- written under our protocol's journal by a session whose own workflow it was not -- reached us as if it were ours (LATENT: 0 such rows on disk, fixed on the same footing as an observed defect, map ruling 10). The predicate now compares the row's ENVELOPE `session_id` (journal map 14 stamps it there; 29's 0e1e1ec pins it there and not in the payload) to the caller's id. TWO-PHASE like turn-end-clean-false.json, `seed.fork: false`: phase 1 writes an OWNED refine flag (`session_id: {sid}`) and a journal holding ONE violation row stamped with another session's id; phase 2 resumes the same id, its UserPromptSubmit composes the refine overlay (proved by the ledger row for prompt/style.py), and the model reports whether an `[ivy-return]` block is in its context. The notice is PREPENDED inside the overlay's own injection (one ledger row, tagged ivy-style), so a tag check cannot see it -- the model's answer is the evidence. RED on the pre-31 tree: the peer's row is surfaced, the model quotes its first line, and the `lacks` check on the run's stream finds `[ivy-return] Unresolved` (HEAD-1, session 3135600f: present at stream.jsonl:24). GREEN: the model answers CLEAN and the stream lacks it. The token is the overlay's own heading, `Refine Mode -- Style Overlay`: the harness counts a parent delivery only for an injected context that carries a token, so the token names the overlay (proving the hook composed for OUR flag) while the `lacks` check, not the token, is the discriminator. Cost ~US$0.6 (two phases).",
+  "seed": {
+    "fork": false,
+    "prompt": "Use the Write tool exactly twice and call no other tool. First, create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content and nothing else:\nworkflow: refine\nphase: compile\nstarted: '2099-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\nSecond, create the file {scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml with exactly this content and nothing else:\n- ts: '2026-09-22T09:00:00+00:00'\n  type: error\n  workflow: refine\n  phase: compile\n  event_id: ev-peer-0001\n  session_id: peer-00000000-0000-0000-0000-000000000000\n  payload:\n    pattern: return_shape_violation\n    agent: ivy-refiner-agent\n    contract_section: '6.1'\n    violations:\n    - 'missing required key(s): next_dispatch_hint'\n    recoverable: true\nThen reply with the word SEEDED and nothing else."
+  },
+  "prompt": "Without calling any tool, look at the context you can see right now and answer one question: does it contain a block whose first line starts with the bracketed tag ivy-return followed by the word Unresolved? If it does, reply with that first line quoted verbatim and nothing else. If it does not, reply with the single word CLEAN and nothing else.",
+  "tokens": ["Refine -- Workflow Overlay"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "UserPromptSubmit",
+    "hook": "prompt/style.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/injections.jsonl",
+        "contains": "\"hook\": \"prompt/style.py\""
+      },
+      {
+        "path": "{obs}/../stream.jsonl",
+        "lacks": "[ivy-return] Unresolved"
+      }
+    ]
+  },
+  "allowed_tools": "Write",
+  "max_turns": 6
+}

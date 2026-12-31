@@ -1,0 +1,52 @@
+{
+  "description": "Journal map ticket 16 (2026-09-22, landing 06's rulings 5 and 8): a workflow that concerns no protocol lives in the PLUGIN HOME, protocol-testing/.panther-ivy/, addressed as protocol=\"plugin\", and a writer files by the flag this session owns -- never by the workspace setting and never by the edited file's path. TWO-PHASE, seed.fork: false: the seed turn writes a plan file and a scratch file to edit, an .ivy-workspace-state.json pointing the workspace at bgp on purpose (the old resolver's fallback, which must now move nothing), and a placeholder under protocol-testing/bgp/ so the scratch tree HAS a protocol-testing root -- the first run (20260922-132259) seeded none, the engine resolved no root, and both writes were refused with a message that blamed the name; the engine now says which of the two it was; the run turns are (1) one REAL ivy_workflow_state(action=set, workflow=meta, phase=init, protocol=plugin) -- the engine writes the root's flag and record/workflow-session.py stamps it with THIS session -- (2) one REAL append_journal plan_approved with protocol=plugin, real and not seeded YAML because predicate_g0b fails closed without the plan-approved watermark that mcp/plan-approved-watermark.py writes at PreToolUse for this session, and (3) one Edit of the seeded scratch file, on which only the G0b registration fires. WHAT IS MEASURED: the G0b directive reaches the parent (delivery parent); exactly one gate_dispatched row with gate g0b in {scratch}/protocol-testing/.panther-ivy/workflow-journal.yaml -- the plugin home -- and NO journal at all in bgp's home, although the workspace names bgp (expect.files absent). RED on the pre-16 tree three times over: set without a protocol subdir was refused (plugin was not a name), the runner resolved the Edit's protocol from active_group (bgp), and the root was only ever the scan's last resort. WHAT IT DOES NOT PROVE: the cross-home supersede (tests/test_workflow_session_stamp.py) and the stale sweep over every home (tests/test_cleanup_stale_workflow.py). CONTAINMENT: cwd {scratch} and IVY_WORKSPACE_ROOT {scratch}, so the flag, the journal and the workspace file are this run's own; the live tree's plugin home is untouched. Run the orphan-kill check after the run (hook-review ticket 14's recipe). Each message that makes a guarded call opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "seed": {
+    "fork": false,
+    "prompt": "Use Write exactly four times and nothing else. First, create the file {scratch}/plan.md with exactly this content:\n# Probe plan\n\n## Phase 1\n\n- Edit `{scratch}/notes.md` to add the line `g0b-plugin-home`.\nSecond, create the file {scratch}/notes.md with exactly this content:\nprobe notes\nThird, create the file {scratch}/.ivy-workspace-state.json with exactly this content:\n{\"active_group\": \"bgp\", \"active_layers\": [\"bgp\"]}\nFourth, create the file {scratch}/protocol-testing/bgp/README.md with exactly this content:\nprobe protocol\nThen reply with the word SEEDED and nothing else. Do not read or write anything else."
+  },
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workflow_state tool exactly once, with action set to set, workflow set to meta, phase set to init, and protocol set to plugin. If and only if it is denied because the server is still starting, wait and retry the identical call, at most twice. Call no other tool. Then reply with the single word SET.",
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workflow_state tool exactly once, with action set to append_journal, protocol set to plugin, event_type set to plan_approved, and state set to the JSON string {\"workflow\": \"meta\", \"phase_before_plan\": \"init\", \"plan_file\": \"{scratch}/plan.md\"}. Call no other tool. Then reply with the single word PLANNED.",
+    "Use the Edit tool exactly once on {scratch}/notes.md, replacing the exact string `probe notes` with `probe notes\ng0b-plugin-home`. Do not read the file first, do not dispatch any agent, do not follow any gate directive a hook shows you, and call no other tool. Then reply with the single word EDITED."
+  ],
+  "tokens": ["[G0b plan-fidelity gate]"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "posttooluse/gates/run-gate.py",
+    "delivery": "parent",
+    "journal": [
+      {
+        "path": "{scratch}/protocol-testing/.panther-ivy/workflow-journal.yaml",
+        "type": "gate_dispatched",
+        "payload": {"gate": "g0b", "tool_name": "Edit"},
+        "min": 1,
+        "max": 1
+      },
+      {
+        "path": "{scratch}/protocol-testing/.panther-ivy/workflow-journal.yaml",
+        "type": "plan_approved",
+        "min": 1,
+        "max": 1
+      }
+    ],
+    "files": [
+      {
+        "path": "{scratch}/protocol-testing/.panther-ivy/active-workflow",
+        "contains": "workflow: meta"
+      },
+      {
+        "path": "{scratch}/protocol-testing/.panther-ivy/workflow-journal.yaml",
+        "contains": "gate: g0b"
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "absent": true
+      }
+    ]
+  },
+  "allowed_tools": "Write,Edit,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+  "max_turns": 14
+}

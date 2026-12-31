@@ -3,4 +3,6 @@ __pycache__/
 pytest-of-*/
 **/.panther-ivy/
 **/.backup/
-docs/
+# The user guide ships with the plugin; anything else put in docs/ stays untracked.
+docs/*
+!docs/user-guide.md

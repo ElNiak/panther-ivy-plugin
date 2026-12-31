@@ -1,89 +1,44 @@
-"""Public API for the statusline cache package.
+"""The statusline cache: what the plugin's hooks file for the status bar.
 
-Re-exports the complete surface of the statusline_cache module split
-across paths, shared, overlay, and migration sub-modules. Callers that
-previously did ``import statusline_cache as sc`` will do
-``from lib.statusline_cache import ...`` after T5 rewrites their imports.
+A hook builds a :class:`Statusline` from its payload's session id and the group the session has
+selected, and names a section: ``write``, ``clear`` or ``read``. Where the section lives belongs
+to its entry in the catalogue (``catalogue.py``). The three files behind it, with their paths,
+are the package's own; the bash renderer (``scripts/statusline/``) reads them.
 
-Public surface (confirmed against test_statusline_cache_*.py imports):
-  - CACHE_VERSION
-  - cache_path_for, overlay_path_for
-  - update_section, update_sections
-  - clear_section, clear_cache
-  - update_from_hook, update_sections_from_hook, read_section_from_hook
-  - update_overlay, read_overlay, clear_overlay
-  - update_overlay_from_hook, read_overlay_from_hook
-  - statusline_overlay_load
-  - migrate_legacy_cache
-  - _cache_root, _workspace_digest, _normalize_active_group, _resolve_active_group
-  - _VALID_PATH_COMPONENT_RE, _DEFAULT_GROUP
+Beside the handle, the package gives what a hook needs to compose its line and to check it:
+
+- :class:`WriteOutcome`, which every write and clear returns, and two of its reasons a hook acts
+  on: ``UNCHANGED`` and ``NOTHING_TO_CLEAR``.
+- ``PROVISIONAL``, the key that marks a value the final verdict replaces.
+- :func:`workspace_root_for`, the one rule for whether a session has a file to write.
+- The must-use check the emit layer runs: ``UNREAD_WRITE_MARK``, :class:`UnreadWrite`,
+  :func:`take_unread_writes`, :func:`forget_write_results`.
+
+The transforms of the ``specialist`` section are the submodule of that name.
 """
 
-from lib.statusline_cache.migration import migrate_legacy_cache
-from lib.statusline_cache.overlay import (
-    clear_overlay,
-    read_overlay,
-    read_overlay_from_hook,
-    statusline_overlay_load,
-    update_overlay,
-    update_overlay_from_hook,
-)
-from lib.statusline_cache.paths import (
-    CACHE_VERSION,
-    _DEFAULT_GROUP,
-    _VALID_PATH_COMPONENT_RE,
-    _cache_root,
-    _normalize_active_group,
-    _resolve_active_group,
-    _workspace_digest,
-    cache_path_for,
-    overlay_path_for,
-)
+from lib.statusline_cache.handle import Statusline
+from lib.statusline_cache.paths import workspace_root_for
+from lib.statusline_cache.session import PROVISIONAL
 from lib.statusline_cache.shared import (
-    _SECTIONS_WITH_TIMESTAMP,
-    _atomic_write,
-    _now_iso,
-    _read_cache,
-    _resolve_workspace_root,
-    _with_cache_lock,
-    clear_cache,
-    clear_section,
-    read_section_from_hook,
-    update_from_hook,
-    update_section,
-    update_sections,
-    update_sections_from_hook,
+    NOTHING_TO_CLEAR,
+    UNCHANGED,
+    UNREAD_WRITE_MARK,
+    UnreadWrite,
+    WriteOutcome,
+    forget_write_results,
+    take_unread_writes,
 )
 
 __all__ = [
-    "CACHE_VERSION",
-    "cache_path_for",
-    "overlay_path_for",
-    "update_section",
-    "update_sections",
-    "clear_section",
-    "clear_cache",
-    "update_from_hook",
-    "update_sections_from_hook",
-    "read_section_from_hook",
-    "update_overlay",
-    "read_overlay",
-    "clear_overlay",
-    "update_overlay_from_hook",
-    "read_overlay_from_hook",
-    "statusline_overlay_load",
-    "migrate_legacy_cache",
-    # Private symbols accessed directly by tests in the partitioning/migration suites
-    "_cache_root",
-    "_workspace_digest",
-    "_normalize_active_group",
-    "_resolve_active_group",
-    "_VALID_PATH_COMPONENT_RE",
-    "_DEFAULT_GROUP",
-    "_SECTIONS_WITH_TIMESTAMP",
-    "_read_cache",
-    "_atomic_write",
-    "_with_cache_lock",
-    "_now_iso",
-    "_resolve_workspace_root",
+    "Statusline",
+    "WriteOutcome",
+    "UNCHANGED",
+    "NOTHING_TO_CLEAR",
+    "PROVISIONAL",
+    "workspace_root_for",
+    "UNREAD_WRITE_MARK",
+    "UnreadWrite",
+    "take_unread_writes",
+    "forget_write_results",
 ]

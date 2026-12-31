@@ -13,7 +13,9 @@
 #
 # Outside an Ivy workspace this script invokes the user's global statusline
 # unchanged. Rendering is cache-driven; hooks maintain the cache at
-# ~/.claude/panther-ivy-plugin/cache/<hash>/statusline.json .
+# ~/.claude/panther-ivy-plugin/cache/<hash>/<group>/statusline.json and, for
+# this session's own state, statusline-session.json and
+# statusline-current-test.json in the session's Session folder.
 #
 # Exit code is always 0: a non-zero exit would make Claude Code suppress all
 # statusline output, hiding healthy segments along with the failed ones.
@@ -37,20 +39,45 @@ source "$SCRIPT_DIR/workspace.sh"
 source "$SCRIPT_DIR/cache.sh"
 
 # Load segment renderers. Each exports a `render_<name>` function that prints
-# its segment or nothing (empty output = hide).
-for seg in protocol workflow session project_md lsp mcp testfile; do
+# its segment or nothing (empty output = hide). A PROJECT.md Mode/Phase segment
+# sat between `session` and `lsp` until statusline-renderer map ticket 23: it
+# showed the active-workflow flag `wf:` already shows, at the price of the one
+# python a render ran, so the user dropped it (23's plan-time ruling P1).
+# `model` (statusline-renderer map, ticket 52) follows `mcp`: it is that
+# server's semantic model. `claim` follows `session`, so a window's badge and
+# the ticket it holds read together. `specialist` follows `workflow`, so the
+# workflow and the specialist working on it read together.
+#
+# This list is the bar's order, and both loops read it: the one below sources
+# each segment's file, and the render loop calls each `render_<segment>`.
+STATUSLINE_SEGMENTS=(protocol workflow specialist session claim lsp mcp model testfile)
+for seg in "${STATUSLINE_SEGMENTS[@]}"; do
     # shellcheck source=segments/protocol.sh
     # shellcheck source=segments/workflow.sh
+    # shellcheck source=segments/specialist.sh
     # shellcheck source=segments/session.sh
-    # shellcheck source=segments/project_md.sh
+    # shellcheck source=segments/claim.sh
     # shellcheck source=segments/lsp.sh
     # shellcheck source=segments/mcp.sh
+    # shellcheck source=segments/model.sh
     # shellcheck source=segments/testfile.sh
     source "$SCRIPT_DIR/segments/$seg.sh"
 done
 
+# The debug log. Once the render has found this session's Session folder and
+# the folder exists, the log is `statusline.log` in it, unrotated: the folder
+# cap bounds it, as it bounds the servers' logs. Until then -- and in a render
+# with no root, no session id or no folder yet, which the renderer never
+# creates -- it is the global file below, rotated at 1 MiB with two kept.
+_STATUSLINE_FOLDER_LOG=""
 _log() {
     [ "${PANTHER_IVY_STATUSLINE_DEBUG:-0}" = "1" ] || return 0
+    if [ -n "$_STATUSLINE_FOLDER_LOG" ]; then
+        # Only its owner reads a session's file; the subshell keeps the mask here.
+        (umask 077 && printf '%s %s\n' "$(date -u +%FT%TZ 2>/dev/null || echo ???)" "$*" \
+            >> "$_STATUSLINE_FOLDER_LOG") 2>/dev/null || true
+        return 0
+    fi
     local log_dir="$HOME/.claude/panther-ivy-plugin/logs"
     mkdir -p "$log_dir" 2>/dev/null || return 0
     local log_file="$log_dir/statusline.log"
@@ -78,23 +105,26 @@ fi
 
 # Extract cwd + session_id from the stdin JSON in ONE jq pass.
 #
-# Each subprocess (jq, python, timeout-wrapped global) costs ~30-50 ms in
-# steady-state. Coalescing the two extractions into a single jq invocation
-# saves one full subprocess on every render, directly affecting the
-# render-budget test (cap defaults to 200 ms but clamps the user's
-# perceived statusline freshness).
+# Each subprocess costs real time (ticket 03 measured jq 11 ms, shasum 32 ms,
+# python 41 ms). Coalescing the two extractions into a single jq invocation
+# saves one on every render; the spawn ratchet in tests/statusline/run-tests.sh
+# pins how many a render runs (statusline-renderer map, ticket 23).
 #
 # Output: two newline-separated fields, in this fixed order:
 #   <cwd-or-pwd>
 #   <session_id-or-empty>
+#
+# Each jq alternative ends in `// ""`, never `// empty`: `empty` prints no
+# line at all, so a payload without cwd fields shifted the session id into
+# the cwd slot.
 _extract_inputs_from_stdin() {
     local cwd="$PWD"
     local sid=""
     if [ -n "$INPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
         local out
         out="$(printf '%s' "$INPUT_JSON" | jq -r \
-            '.workspace.current_dir // .cwd // empty,
-             .session_id // empty' 2>/dev/null)" || out=""
+            '.workspace.current_dir // .cwd // "",
+             .session_id // ""' 2>/dev/null)" || out=""
         if [ -n "$out" ]; then
             local _cwd _sid
             { IFS= read -r _cwd; IFS= read -r _sid; } <<< "$out"
@@ -103,8 +133,8 @@ _extract_inputs_from_stdin() {
         fi
     fi
     # session_id sanitization: must be filesystem-safe (matches the Python
-    # validator regex). An unsafe value silently drops the per-session
-    # overlay path so a malformed payload cannot escape the cache directory.
+    # validator regex). An unsafe value silently drops the per-session file
+    # paths so a malformed payload cannot escape the Session folder.
     [[ "$sid" =~ ^[A-Za-z0-9_-]+$ ]] || sid=""
     printf '%s\n%s\n' "$cwd" "$sid"
 }
@@ -165,36 +195,74 @@ _global_elements_for_mode() {
 # PANTHER_IVY_STATUSLINE_GLOBAL_TIMEOUT=<seconds>.
 _GLOBAL_TIMEOUT="${PANTHER_IVY_STATUSLINE_GLOBAL_TIMEOUT:-1}"
 
-_invoke_global() {
+# The global runs beside the Ivy half (statusline-renderer map, ticket 23 site
+# 3, from ticket 11 Q3): _start_global starts it before the Ivy segments are
+# built and _collect_global waits for it after them, so a render costs the
+# slower of the two rather than their sum. Until 23 it ran to completion first.
+#
+# Its exit code and output come back on descriptor 9, from a process
+# substitution, the code on the first line. That needs no temp file, no `rm`
+# and no `$!` -- bash 3.2 (macOS's /bin/bash) sets none for a process
+# substitution -- and `coproc` would need bash 4.
+_GLOBAL_STARTED=0
+_start_global() {
     local elements="$1"
     [ -n "$elements" ] || return 0
     [ -x "$GLOBAL_STATUSLINE" ] || return 0
+    exec 9< <(
+        out="$(CLAUDE_STATUSLINE_ELEMENTS="$elements" \
+            "$TIMEOUT_BIN" "$_GLOBAL_TIMEOUT" "$GLOBAL_STATUSLINE" \
+            <<< "$INPUT_JSON" 2>/dev/null)"
+        printf '%s\n%s' "$?" "$out"
+    )
+    _GLOBAL_STARTED=1
+}
 
-    local output rc
-    output="$(CLAUDE_STATUSLINE_ELEMENTS="$elements" \
-        "$TIMEOUT_BIN" "$_GLOBAL_TIMEOUT" "$GLOBAL_STATUSLINE" \
-        <<< "$INPUT_JSON" 2>/dev/null)"
-    rc=$?
-    if [ "$rc" -ne 0 ]; then
-        _log "global statusline failed (rc=$rc); falling back to ivy-only"
-        STATUSLINE_STALE_MARKER="!"
+# Sets BASE_OUTPUT (and, on failure, GLOBAL_FAILED) in the calling shell. It
+# must be called directly, never inside `$(...)`: a command substitution runs
+# in a subshell, which silently discarded the failure mark for as long as the
+# global's function printed its result instead (statusline-renderer map,
+# ticket 04). A missing code -- the descriptor closed early -- is a failure.
+_collect_global() {
+    BASE_OUTPUT=""
+    [ "$_GLOBAL_STARTED" = "1" ] || return 0
+    local rc="" output=""
+    IFS= read -r rc <&9
+    IFS= read -r -d '' output <&9
+    exec 9<&-
+    _GLOBAL_STARTED=0
+    if [ "$rc" != "0" ]; then
+        _log "global statusline failed (rc=${rc:-none}); falling back to ivy-only"
+        GLOBAL_FAILED=1
         return 0
     fi
-    printf '%s' "$output"
+    BASE_OUTPUT="$output"
 }
 
 BASE_OUTPUT=""
+GLOBAL_FAILED=0
 if [ "$MODE" != "ivy-only" ]; then
-    BASE_OUTPUT="$(_invoke_global "$(_global_elements_for_mode "$MODE")")"
+    _start_global "$(_global_elements_for_mode "$MODE")"
 fi
 
 # --- Render Ivy segments ----------------------------------------------------
-STATUSLINE_ACTIVE_GROUP="$(resolve_active_group "$STATUSLINE_WORKSPACE_ROOT")"
+# This session's own file comes first: the group the session has selected is
+# its `selection` section, and the group decides which partition is read.
+SESSION_FILE=""
+CURRENT_TEST_FILE=""
+if [ -n "$STATUSLINE_SESSION_ID" ] \
+    && statusline_session_folder "$CWD" "$STATUSLINE_SESSION_ID"; then
+    SESSION_FILE="$STATUSLINE_SESSION_FOLDER/$STATUSLINE_SESSION_FILE_NAME"
+    CURRENT_TEST_FILE="$STATUSLINE_SESSION_FOLDER/$STATUSLINE_CURRENT_TEST_FILE_NAME"
+    [ -d "$STATUSLINE_SESSION_FOLDER" ] \
+        && _STATUSLINE_FOLDER_LOG="$STATUSLINE_SESSION_FOLDER/statusline.log"
+fi
+STATUSLINE_ACTIVE_GROUP="$(resolve_active_group "$SESSION_FILE")"
 export STATUSLINE_ACTIVE_GROUP
 # STC_PROTOCOL is the renderer-side authoritative protocol display value:
-# the explicit `ivy_workspace` selection from .ivy-workspace-state.json,
-# not the cwd-walked protocol_dir. Falls back to "" so segments/protocol.sh
-# can hide the segment when no selection exists (default partition).
+# this session's selected group, from its `selection` section, not the
+# cwd-walked protocol_dir. Falls back to "" so segments/protocol.sh can hide
+# the segment when no group is selected (default partition).
 if [ "$STATUSLINE_ACTIVE_GROUP" = "default" ]; then
     STC_PROTOCOL=""
 else
@@ -202,32 +270,72 @@ else
 fi
 export STC_PROTOCOL
 
-CACHE_FILE="$(statusline_cache_path "$STATUSLINE_WORKSPACE_ROOT" "$STATUSLINE_ACTIVE_GROUP")"
-OVERLAY_FILE=""
-if [ -n "$STATUSLINE_SESSION_ID" ]; then
-    OVERLAY_FILE="$(statusline_overlay_path \
-        "$STATUSLINE_WORKSPACE_ROOT" "$STATUSLINE_SESSION_ID" "$STATUSLINE_ACTIVE_GROUP")"
+# Two files, one bar. CACHE_FILE is the selected group's partition and
+# carries `workflow`; SESSION_FILE is
+# this session's own file and carries its Session sections, `mcp` / `lsp`
+# (statusline-renderer map, ticket 19, from ticket 10 Q1, Q5 and Q9). It sits
+# in the session's Session folder, which workspace.sh finds by the launcher's
+# root rule, the rule the hooks file under; CURRENT_TEST_FILE, beside it, keeps
+# the session's Current test file per group. With no session id on stdin, or no
+# folder found, there is no session file, and both server segments render `?`.
+#
+# The group file's path takes the one digest of the Workspace root, computed
+# here, in this shell, once per render (statusline-renderer map, ticket 23 site
+# 2, from ticket 11 Q2): the path function runs inside `$(...)`, so it reads
+# the digest set here and could not keep one it computed itself. A path given
+# by its test override hashes nothing.
+STATUSLINE_DIGEST_ROOT=""
+STATUSLINE_WORKSPACE_DIGEST=""
+if [ -z "${PANTHER_IVY_STATUSLINE_CACHE_PATH:-}" ]; then
+    STATUSLINE_DIGEST_ROOT="$STATUSLINE_WORKSPACE_ROOT"
+    STATUSLINE_WORKSPACE_DIGEST="$(statusline_workspace_digest "$STATUSLINE_WORKSPACE_ROOT")"
 fi
+CACHE_FILE="$(statusline_cache_path "$STATUSLINE_WORKSPACE_ROOT" "$STATUSLINE_ACTIVE_GROUP")"
 IVY_SEGMENTS=""
 if ! command -v jq >/dev/null 2>&1; then
     IVY_SEGMENTS="${EMO_PROTOCOL}${C_DIM}[ivy: jq missing]${C_RESET}"
-elif [ ! -f "$CACHE_FILE" ]; then
+elif [ ! -f "$CACHE_FILE" ] && { [ -z "$SESSION_FILE" ] || [ ! -f "$SESSION_FILE" ]; }; then
+    # The cold-start visual, and only here: one file present is enough to
+    # render its own half of the bar.
     IVY_SEGMENTS="${EMO_PROTOCOL}${C_DIM}[ivy: initializing]${C_RESET}"
-elif ! jq -e . "$CACHE_FILE" >/dev/null 2>&1; then
-    IVY_SEGMENTS="${EMO_PROTOCOL}${C_DIM}[ivy: cache error]${C_RESET}"
-    _log "cache JSON invalid at $CACHE_FILE"
 else
-    # One jq pass + one python age call populates STC_* variables; each
-    # segment renderer then runs subprocess-free.
-    statusline_cache_load "$CACHE_FILE" || _log "cache_load returned non-zero"
-    # Per-session overlay load is best-effort: missing overlay leaves
-    # STC_SESSION_* empty so segments fall through to the shared cache.
-    if [ -n "$OVERLAY_FILE" ]; then
-        statusline_overlay_load "$OVERLAY_FILE" || \
-            _log "overlay_load returned non-zero"
+    # The load doubles as the validity check (one jq pass per existing file,
+    # see cache.sh's header) and flags each unreadable file on its own.
+    statusline_cache_load "$SESSION_FILE" "$CACHE_FILE"
+    CACHE_ERROR_TOKEN="${C_DIM}[ivy: cache error]${C_RESET}"
+    if [ "$STC_SESSION_ERROR" = "1" ] || [ "$STC_GROUP_ERROR" = "1" ]; then
+        _log "cache unreadable: session=$STC_SESSION_ERROR ($SESSION_FILE) group=$STC_GROUP_ERROR ($CACHE_FILE)"
     fi
+fi
+if [ -z "$IVY_SEGMENTS" ] && [ "${STC_SESSION_ERROR:-0}" = "1" ] && [ "${STC_GROUP_ERROR:-0}" = "1" ]; then
+    # Nothing readable at all: the single token, as before.
+    IVY_SEGMENTS="${EMO_PROTOCOL}${CACHE_ERROR_TOKEN}"
+elif [ -z "$IVY_SEGMENTS" ]; then
+    # The current-test load is best-effort: no entry for this group leaves
+    # STC_SESSION_* empty, so the test-file segment is hidden.
+    if [ -n "$CURRENT_TEST_FILE" ]; then
+        statusline_current_test_load "$CURRENT_TEST_FILE" "$STATUSLINE_ACTIVE_GROUP" || \
+            _log "current_test_load returned non-zero"
+    fi
+    # One unreadable file blanks only its own half (statusline-renderer map,
+    # ticket 06 Q1/Q4, and 10 Q11 for the session file): the token stands where
+    # that file's first segment would be — `wf` for the group file, `lsp` for
+    # this session's — and the session file's other segments (`mcp`, `model`) are
+    # left out. `test` needs no arm below: its value is in a third file, the
+    # session's current-test file. Nor do `tk` and `sp`, which are this session's
+    # too: the loader leaves their values empty when the session file is
+    # unreadable, so they print nothing.
     parts=()
-    for render_fn in render_protocol render_workflow render_session render_project_md render_lsp render_mcp render_testfile; do
+    for seg in "${STATUSLINE_SEGMENTS[@]}"; do
+        render_fn="render_$seg"
+        case "$render_fn" in
+            render_workflow)
+                [ "$STC_GROUP_ERROR" = "1" ] && { parts+=("$CACHE_ERROR_TOKEN"); continue; } ;;
+            render_lsp)
+                [ "$STC_SESSION_ERROR" = "1" ] && { parts+=("$CACHE_ERROR_TOKEN"); continue; } ;;
+            render_mcp|render_model)
+                [ "$STC_SESSION_ERROR" = "1" ] && continue ;;
+        esac
         out="$("$render_fn" 2>/dev/null || true)"
         [ -n "$out" ] && parts+=("$out")
     done
@@ -239,7 +347,18 @@ else
     fi
 fi
 
+# The global has had the whole Ivy half to finish; wait for whatever is left.
+_collect_global
+
 # --- Final assembly ---------------------------------------------------------
+# A failed global (non-zero exit, or killed at its timeout) leaves a dim `!`
+# where its text would be -- `! │ 🐍 bgp · …` -- whatever the segments show
+# (statusline-renderer map, ticket 22, from ticket 05 Q4). Until 22 the `!`
+# replaced the stale `?` on the server segments, so it showed only on a stale
+# one.
+if [ "$GLOBAL_FAILED" = "1" ]; then
+    BASE_OUTPUT="${C_DIM}!${C_RESET}"
+fi
 if [ -n "$BASE_OUTPUT" ] && [ -n "$IVY_SEGMENTS" ]; then
     printf '%s │ %s\n' "$BASE_OUTPUT" "$IVY_SEGMENTS"
 elif [ -n "$BASE_OUTPUT" ]; then

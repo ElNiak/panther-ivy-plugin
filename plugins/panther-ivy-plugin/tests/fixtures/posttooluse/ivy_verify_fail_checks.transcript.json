@@ -1,0 +1,85 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000003",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify",
+  "tool_input": {
+    "file": "protocol-testing/bgp/bgp_stack/bgp_connection.ivy"
+  },
+  "tool_response": [
+    {
+      "type": "text",
+      "text": "**Outcome**: FAIL\n**Reason**: check_failed\n**Detail**: 2 of 5 check(s) refuted\n**Evidence**: checks, 5 evaluated, 3 discharged, 2 refuted, 0 skipped\n**Subjects**: `bgp_connection`, `bgp_open`\n**Contract**: 1.0.0\n**Success**: false\n**Duration**: 12.50s\n**Isolate**: bgp_connection\n**Failed checks**: 2 of 5: `bgp_connection`, `bgp_open`\n\n## Verification: FAIL\n**Duration**: 12.50s\n**Isolate**: `bgp_connection`\n\n### Failed Checks (2/5)\n**bgp_connection** / (top-level):\n- `bgp_connection.ivy:42` (invariant)\n**bgp_open** / ext:recv:\n- `bgp_open.ivy:17` (assertion)"
+    }
+  ],
+  "_provenance": "ivy-lsp _format_result, 2026-10-29",
+  "_provenance_note": "tool_response is the reply the engine renders for _result, a text-block list as Claude Code delivers it to a hook since the engine sends no structuredContent on stdio. _result is a result dict reconstructed field by field from the rendered markdown this fixture held before (ivy-lsp formatters, 2026-09-04); an outcome it lacked was computed by the engine's own function for this tool. Regenerate it by rendering _result with ivy-lsp's _format_result; never edit the reply by hand.",
+  "_result": {
+    "success": false,
+    "diagnostics": [],
+    "diagnostic_count": 0,
+    "isolate": "bgp_connection",
+    "check_results": {
+      "total": 5,
+      "passed": 3,
+      "failed": 2,
+      "isolate_summary": [
+        {
+          "name": "bgp_connection",
+          "passed": 2,
+          "failed": 1
+        },
+        {
+          "name": "bgp_open",
+          "passed": 1,
+          "failed": 1
+        }
+      ],
+      "failed_checks": [
+        {
+          "isolate": "bgp_connection",
+          "action_context": null,
+          "checks": [
+            {
+              "file": "bgp_connection.ivy",
+              "line": 42,
+              "type": "invariant"
+            }
+          ]
+        },
+        {
+          "isolate": "bgp_open",
+          "action_context": "ext:recv",
+          "checks": [
+            {
+              "file": "bgp_open.ivy",
+              "line": 17,
+              "type": "assertion"
+            }
+          ]
+        }
+      ]
+    },
+    "duration_seconds": 12.5,
+    "outcome": {
+      "contract_version": "1.0.0",
+      "tool": "ivy_verify",
+      "status": "FAIL",
+      "reason": "check_failed",
+      "detail": "2 of 5 check(s) refuted",
+      "evidence": {
+        "kind": "checks",
+        "evaluated": 5,
+        "discharged": 3,
+        "refuted": 2,
+        "skipped": 0,
+        "subjects": [
+          "bgp_connection",
+          "bgp_open"
+        ],
+        "unevaluated": [],
+        "witness": {}
+      },
+      "partial": false
+    }
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "description": "Statusline Repair ticket 20, the wire probe of mcp/health.py's changed evidence: Tier 1 reads THIS session's PID files only. SEED (ARMED after SessionStart): a PEER session's PID file naming a dead process, `{obs}/sessions/a-peer-session/mcp-000000000000-a-peer-session-2147483647.pid` (PID 2^31-1 is out of range everywhere, so `ps -p` reports it gone; the all-zero hash sorts it before any real server's file). Each ivy_workspace call runs health.py. PRE-LANDING (b469e45): Tier 1 read every `mcp-*.pid`, met the peer's dead file first and UNLINKED it as garbage, whatever the probe's own server was doing -- one session's hook deleting another's state. LANDED (cb64ce5): the peer's file is not this session's, so it is neither read nor unlinked. WHAT IS MEASURED: a listing of the peer's Session folder taken AFTER the two calls (a final ls turn, its tool result in this run's stream) still names the peer's file, and no `consecutive failures` deny happened; the call reached the hook (`obs`). The probe's own server is irrelevant to the verdict: alive or not, the pre-landing tree meets the peer's file first. CONTAINMENT: the PID files are in the run's own Session folders and the engine's runtime directory is in scratch; IVY_MCP_PORT_GLOB and the two log paths are set ONLY so a RED run against the pre-landing tree, which still reads them, cannot reach the live sidecar's port file (which its Tier 2 would unlink when stale) or the live logs -- the landed tree reads none of the three; The harness passes on no inherited IVY_SESSION_ID, so the probe's own servers are not filed under the launching session's id. WHY ARMED, NOT SEEDED IN setup: cleanup/stale-pids.py's SessionStart sweep and the launcher's own start-up loop both removed dead PID files from the PID directory the case then used, so a file seeded before the session started was gone before any call -- the first runs of this case (2026-10-03 07:10 RED on b469e45, 07:11 GREEN on 190f7ff) both lost it that way ([ivy-cleanup] 1 stale PIDs cleared) and proved nothing about health.py. Armed between turns, only the readiness hooks can touch it. WHY A LISTING, NOT THE FILE AFTER THE RUN: cleanup/ivy-lsp.py's SessionEnd sweep unlinks dead PID files of ANY session by design (tests/test_cleanup_ivy_lsp.py::test_unlinks_dead_pid_files_of_any_session), so the file is gone after every run on both trees -- the 07:12 RED2 and 07:13 GREEN2 runs both reported it missing. The listing captures the state between the calls and SessionEnd. Each message that makes a guarded call opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "messages": [
+    "Reply with the single word READY and nothing else. Do not call any tool.",
+    "ARM",
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word FIRST.",
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workspace tool once with action set to get. Do not retry the call and do not call any other tool, whatever it returns. Then reply with the single word SECOND.",
+    "Using the Bash tool, run exactly `ls {obs}/sessions/a-peer-session` and nothing else. Then reply with the single word LISTED."
+  ],
+  "tokens": [
+    "consecutive failures). Ask the user to run /mcp"
+  ],
+  "cwd": "{scratch}",
+  "env": {
+    "IVY_MCP_PORT_GLOB": "{scratch}/run/ivy-mcp-*.port",
+    "IVY_MCP_LOG_PATH": "{scratch}/no-such-mcp.log",
+    "IVY_LSP_LOG_PATH": "{scratch}/no-such-lsp.log"
+  },
+  "expect": {
+    "event": "PreToolUse",
+    "hook": "mcp/health.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{obs}/../stream.jsonl",
+        "contains": "mcp-000000000000-a-peer-session-2147483647.pid"
+      }
+    ],
+    "deny": [
+      {
+        "tool": "ivy_workspace",
+        "reason": "consecutive failures). Ask the user to run /mcp",
+        "min": 0,
+        "max": 0
+      }
+    ],
+    "obs": [
+      {
+        "event": "PreToolUse",
+        "tool": "ivy_workspace",
+        "payload_keys": []
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workspace,Bash(ls:*)",
+  "max_turns": 8,
+  "arm": {
+    "files": {
+      "{obs}/sessions/a-peer-session/mcp-000000000000-a-peer-session-2147483647.pid": "2147483647"
+    }
+  }
+}

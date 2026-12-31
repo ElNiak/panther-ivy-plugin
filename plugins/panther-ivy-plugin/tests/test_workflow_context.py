@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from tests._active_workflow import seed_active_workflow
+from tests._module_table import drop_modules
+
 pytestmark = pytest.mark.unit
 
 _HOOK_SCRIPTS_DIR = str(Path(__file__).resolve().parent.parent / "hooks" / "scripts")
@@ -18,13 +21,10 @@ def _patch_sys_path():
     sys.path.remove(_HOOK_SCRIPTS_DIR)
     # Drop the package AND every loaded submodule so the next test gets a
     # fresh module-level state for things like _WARNED_UNKNOWN_FIELDS.
-    # Without this, any test (including collection-time imports from peer
-    # test files) that loads lib.workflow_state.context leaves a populated
-    # warned-fields set behind, and the subsequent unknown-keys assertion
-    # finds zero new warnings.
-    for mod_name in list(sys.modules):
-        if mod_name == "lib.workflow_state" or mod_name.startswith("lib.workflow_state."):
-            del sys.modules[mod_name]
+    # Without this, a test that reads a flag with unknown fields leaves
+    # them in that set, and a later test that does not empty it gets no
+    # warning for the same fields.
+    drop_modules("lib.workflow_state")
 
 
 def _import_module():
@@ -50,19 +50,33 @@ class TestWorkflowContextCurrent:
         assert mod.WorkflowContext.current() is None
 
     def test_returns_populated_context(self, monkeypatch, tmp_path):
+        from lib.hook_utils import drain_warnings
+
         protocol_dir = tmp_path / "protocol-testing" / "bgp"
         protocol_dir.mkdir(parents=True)
         monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         mod = _import_module()
-        mod.set_active_workflow(str(protocol_dir), "scaffold", "modeling")
+        seed_active_workflow(str(protocol_dir), "build", "modeling")
         ctx = mod.WorkflowContext.current(protocol="bgp")
         assert ctx is not None
         assert ctx.protocol_dir == str(protocol_dir)
-        assert ctx.workflow == "scaffold"
+        assert ctx.workflow == "build"
         assert ctx.phase == "modeling"
-        assert ctx.started is not None  # Set by set_active_workflow
-        # post-refactor: WorkflowContext exposes only 3 state fields + protocol_dir
+        assert ctx.started is not None  # Written by the engine's set, seeded here
+        # Regression guard: last_activity is written by the engine's set (seeded
+        # here in its shape) and must survive WorkflowContext's field filter. If
+        # _WORKFLOW_CONTEXT_FIELDS and the dataclass field ever drift apart
+        # again, this either goes back to None (frozenset missing the key,
+        # so it's filtered out before construction) or the whole call raises
+        # TypeError (dataclass missing the key, so **filtered passes an
+        # argument the constructor doesn't accept).
+        assert ctx.last_activity is not None
+        assert drain_warnings() == [], (
+            "a real active-workflow file must not trip the 'dropped unknown "
+            "fields' warning for a field the schema itself writes"
+        )
+        # post-refactor: WorkflowContext exposes only 4 state fields + protocol_dir
         assert not hasattr(ctx, "invocation_depth")
         assert not hasattr(ctx, "caller")
 
@@ -82,7 +96,7 @@ class TestWorkflowContextCurrent:
                     "workflow": "refine",
                     "phase": "exec",
                     "invocation_depth": 2,
-                    "caller": "scaffold",
+                    "caller": "build",
                     "rogue_field": "should-be-dropped",
                     "another_new_key": 42,
                 },
@@ -91,10 +105,8 @@ class TestWorkflowContextCurrent:
         monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         mod = _import_module()
-        # Reset cross-test residue: the autouse fixture deletes the package
-        # entry from sys.modules but the loaded submodule keeps its module-
-        # level state, so the once-per-key warning suppression set bleeds
-        # between tests.
+        # A test file that ran earlier may have left this module loaded with
+        # its warned fields, so empty the set.
         from lib.workflow_state.context import _WARNED_UNKNOWN_FIELDS
         _WARNED_UNKNOWN_FIELDS.clear()
         from lib.hook_utils import drain_warnings

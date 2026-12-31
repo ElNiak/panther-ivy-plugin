@@ -36,7 +36,7 @@ Per-gate slices (canonical):
 - **G4**: `#200-249` + `#250-299` + `#400-499`.
 - **G5**: `#100-107` + `#500-559` + (`#560-589` if NSCT).
 
-Gates load only their range slice plus the active methodology overlay. The active methodology comes from `scaffold-state.yaml`'s `methodology` field. NCT-tagged entries always load; NACT entries load when `methodology: nact`; NSCT entries load when `methodology: nsct`.
+Gates load only their range slice plus the active methodology overlay. The active methodology comes from `build-state.yaml`'s `methodology` field. NCT-tagged entries always load; NACT entries load when `methodology: nact`; NSCT entries load when `methodology: nsct`.
 
 ---
 
@@ -470,7 +470,7 @@ Gates load only their range slice plus the active methodology overlay. The activ
 <catalog_entry>
 ### #304: Exports cover happy path only
 - **Trigger:** Exported actions exercise the protocol's nominal flow but not error or boundary cases.
-- **What to check:** Coverage matrix from `ivy_coverage(mode="matrix")`: every MUST requirement is tied to at least one exported action; error-handling MUSTs in particular are not orphaned.
+- **What to check:** The coverage result (`ivy_coverage(mode="stats")` with the protocol and the test file): no MUST requirement is among the uncovered ids, and Grep for each error-handling MUST's tag finds it on an exported action; error-handling MUSTs in particular are not orphaned.
 - **Source:** `ivy-syntax` + coverage-gap memory.
 - **Methodology tag:** `Plugin-Memory`
 
@@ -509,7 +509,7 @@ Gates load only their range slice plus the active methodology overlay. The activ
 
 <catalog_entry>
 ### #402: `ivy_verify` passes but trusted sub-isolate leaked actions
-- **Trigger:** `ivy_verify` returns `status: OK`, but the verified isolate depends on a trusted sub-isolate whose `NativeAction`s are propagated unverified.
+- **Trigger:** `ivy_verify` replies `**Outcome**: PASS`, but the verified isolate depends on a trusted sub-isolate whose `NativeAction`s are propagated unverified.
 - **What to check:** Inspect the isolate graph; any `trusted=true` ancestor whose `NativeAction`s appear in the verified isolate's `mod.actions` implies the OK verdict is conditional on unverified code.
 - **Source:** `feedback_ivy_check_trusted_isolate`; `ivy_isolate.py:1880`.
 - **Methodology tag:** `Plugin-Memory`
@@ -519,7 +519,7 @@ Gates load only their range slice plus the active methodology overlay. The activ
 <catalog_entry>
 ### #403: Error whitelisted via comment-out
 - **Trigger:** A `require` or `invariant` has been commented out, weakened, or replaced with `true` to get the verifier green.
-- **What to check:** Git diff of the verified file since the last SOUND verdict; any removed or weakened `require`/`invariant` without a `// RESOLVED` or `// DEFERRED` comment at that site is a whitelisting fix.
+- **What to check:** Git diff of the verified file since the last SOUND verdict; any removed or weakened `require`/`invariant` without a `# RESOLVED` comment or a `# DEFERRED t-<ticket id>` line (naming the work ticket the user deferred it to) at that site is a whitelisting fix.
 - **Source:** `feedback_no_error_whitelisting`.
 - **Methodology tag:** `Plugin-Memory`
 
@@ -528,7 +528,7 @@ Gates load only their range slice plus the active methodology overlay. The activ
 <catalog_entry>
 ### #404: Solver wall claimed sound
 - **Trigger:** `ivy_verify` hits a solver wall (Z3 timeout, unsat core not found, or a known-blocker pattern) and the orchestrator claimed `SOUND` anyway.
-- **What to check:** `ivy_verify` return schema — `status: OK` with `duration_s` near the `timeout` parameter, or `counterexample_trace` indicating Z3 gave up, is never `SOUND`. Correct verdict is `ABSTAIN` with `abstain_reason: solver wall`.
+- **What to check:** the `ivy_verify` reply — `**Outcome**: PASS` with a `**Duration**` near the `timeout` parameter, or a `### Counterexample` indicating Z3 gave up, is never `SOUND`. Correct verdict is `ABSTAIN` with `abstain_reason: solver wall`.
 - **Source:** Memory: `bgp-as-path-solver-blocker`.
 - **Methodology tag:** `Plugin-Memory`
 
@@ -548,6 +548,16 @@ Gates load only their range slice plus the active methodology overlay. The activ
 - **Trigger:** A failure was diagnosed by reading only the `ivy_verify` output without consulting `ivy-lint`, `ivy-lsp`, `ivy-lsp-semantic`, or `ivy-lsp-coverage` layers.
 - **What to check:** The diagnostic record names the layer that produced each finding; omitted layers suggest the root cause is in a layer the critic did not read.
 - **Source:** `skills/verification-failures/SKILL.md` §Debugging methodology.
+- **Methodology tag:** `Plugin-Memory`
+
+</catalog_entry>
+
+<catalog_entry>
+### #407: Totality axiom over an uninterpreted sort
+- **Trigger:** `ivy_verify` returns `PASS` on a model whose axioms include a totality (trichotomy) axiom — `forall X, Y. R(X,Y) | R(Y,X) | X = Y` — over a sort declared `type T` with no `interpret`. Verification passes and the generated tester never reaches `__init`.
+- **What to check:** Run `ivy_assumptions(relative_path=<verified file>, mode="audit")`. A `trusted: false` verdict means the `PASS` cannot be acted on, and each entry in `errors` names the offending axiom and the uninterpreted sorts it ranges over. Do NOT infer the verdict by reading the file: the check needs the compiled signature, because it depends on whether the sort is uninterpreted, which the source text alone does not tell you.
+- **Why a PASS is not enough:** `ivy_check` reasons over a finite abstraction, where the axioms are satisfiable. The generated C++ tester registers the sort with `mk_int`, making it an infinite Z3 `Int`, and totality then forces MBQI into unbounded instantiation. `ivy_compile`, `ivy_check` and the requirement manifest all report healthy. Irreflexivity and transitivity over the same relation are harmless — Z3 satisfies them with the empty relation — so only totality is ERROR-severity, and the same shape over an interpreted sort is not a finding.
+- **Source:** Memory `feedback_ivy_totality_axiom_over_uninterpreted_sort`; measured 25 s with no answer versus `sat` in 0.01 s with the single totality line removed. No BGP tester reached `__init` between 2026-04-28 and 2026-08-28 (`bgp_type.ivy:19-22`).
 - **Methodology tag:** `Plugin-Memory`
 
 </catalog_entry>
@@ -594,8 +604,8 @@ Gates load only their range slice plus the active methodology overlay. The activ
 
 <catalog_entry>
 ### #500: Verdict taken from summary without reading trace
-- **Trigger:** A G5 conclusion cites `analysis/ivy_tester_results.json` alone without opening `logs/ivy_tester/ivy_tester.log`.
-- **What to check:** The critic's output references specific trace events by timestamp or line number; a verdict that does not is premature.
+- **Trigger:** A G5 conclusion cites `analysis/ivy_tester_results.json` alone without opening `logs/ivy_tester/ivy_tester.log`, or the reported verdict does not fit the trace: the trace never exercises the behaviour under test, or it shows a violation or a crash that the verdict misses.
+- **What to check:** The critic's output references specific trace events by timestamp or line number; a verdict that does not is premature. The trace holds the events the test is about; a run without them did not test the IUT.
 - **Source:** Plugin convention (G5 read-order).
 - **Methodology tag:** `Plugin-Memory`
 
@@ -622,7 +632,7 @@ Gates load only their range slice plus the active methodology overlay. The activ
 <catalog_entry>
 ### #503: RFC quoted partially in finding
 - **Trigger:** Finding cites `[rfcNNNN:X.Y]` but truncates the normative quote, dropping MUST / SHOULD / MAY text.
-- **What to check:** Each `[rfcNNNN:X.Y]` citation is followed by the complete sentence from the RFC including every normative keyword, matching the `.claude/rules/ivy-formatting.md` convention.
+- **What to check:** Each `[rfcNNNN:X.Y]` citation is followed by the complete sentence from the RFC including every normative keyword, matching the `output-styles/ivy-guided.md` § "Citation and formatting" convention.
 - **Source:** `feedback_rfc_quotes_complete`; `feedback_always_quote_rfc`.
 - **Methodology tag:** `Plugin-Memory`
 

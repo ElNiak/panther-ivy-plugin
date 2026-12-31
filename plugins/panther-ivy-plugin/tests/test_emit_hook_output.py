@@ -3,7 +3,7 @@
 `emit_hook_output` is the single point through which every blocking PreToolUse
 hook emits its deny decision and every informational hook emits context to the
 model. The function's contract (Claude Code advanced-protocol hook JSON, exit 0
-required) is load-bearing for workspace edit isolation (workspace/scope.py)
+required) is load-bearing for the workspace edit warning (workspace/scope.py)
 and the MCP-CLI block hook (block-direct-ivy.sh). These tests pin the JSON
 envelope shape so accidental changes surface immediately.
 """
@@ -52,7 +52,7 @@ def test_deny_reason_sets_permission_decision(
     mod.emit_hook_output(
         "PreToolUse",
         system_message="",
-        deny_reason="BLOCKED: file outside active workspace",
+        deny_reason="BLOCKED: a reason",
     )
     payload = _parse(capsys.readouterr().out)
     hook = payload["hookSpecificOutput"]
@@ -60,7 +60,7 @@ def test_deny_reason_sets_permission_decision(
     assert hook["permissionDecision"] == "deny"
     assert (
         hook["permissionDecisionReason"]
-        == "BLOCKED: file outside active workspace"
+        == "BLOCKED: a reason"
     )
 
 
@@ -81,19 +81,18 @@ def test_additional_context_appears_in_hook_specific_output(
     assert "permissionDecision" not in payload["hookSpecificOutput"]
 
 
-def test_session_end_emits_hook_specific_output(
+def test_session_end_envelope_is_top_level_only(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """SessionEnd is in the allow-list, so the nested envelope is emitted
-    and ``systemMessage`` lives top-level alongside it.
+    """The Claude Code runtime rejects ``hookSpecificOutput`` for SessionEnd
+    (validation failure observed 2026-09-05 on both SessionEnd hooks), so
+    the helper must emit only top-level fields, same contract as ``Stop``.
     """
     mod = _load_module()
     mod.emit_hook_output("SessionEnd", system_message="MCP reconnecting")
     payload = _parse(capsys.readouterr().out)
-    assert payload == {
-        "hookSpecificOutput": {"hookEventName": "SessionEnd"},
-        "systemMessage": "MCP reconnecting",
-    }
+    assert payload == {"systemMessage": "MCP reconnecting"}
+    assert "hookSpecificOutput" not in payload
 
 
 def test_stop_envelope_is_top_level_only(
@@ -123,12 +122,20 @@ def test_notification_envelope_is_top_level_only(
     assert "hookSpecificOutput" not in payload
 
 
-def test_stop_drops_additional_context(
+def test_stop_drops_additional_context_and_says_so(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """``additional_context`` has no top-level home in the Stop envelope, so
     the helper drops it. Callers are expected to pass ``system_message``
     instead.
+
+    **The drop is no longer silent** (hook-to-tool-contract ticket 08,
+    2026-09-10). This case used to assert an empty ``{}`` envelope, which is
+    precisely the invisibility that ticket exists to remove: a hook could pass
+    context that reached nobody and leave no trace anywhere. The context is
+    still dropped -- that half of the old contract is unchanged and still
+    asserted below -- but a ``WARN`` now names the cause, and the ledger records
+    the attempt. See ``tests/test_injection_ledger.py`` for the full contract.
     """
     mod = _load_module()
     mod.emit_hook_output(
@@ -137,7 +144,9 @@ def test_stop_drops_additional_context(
         additional_context="ignored for Stop",
     )
     payload = _parse(capsys.readouterr().out)
-    assert payload == {}
+    assert "hookSpecificOutput" not in payload
+    assert "WARN: additionalContext dropped" in payload["systemMessage"]
+    assert "continuation-main" in payload["systemMessage"]
 
 
 def test_deny_and_additional_context_combine(
@@ -148,7 +157,7 @@ def test_deny_and_additional_context_combine(
         "PreToolUse",
         system_message="",
         deny_reason="BLOCKED",
-        additional_context="Use /clear-workspace to remove restrictions",
+        additional_context="What to do instead",
     )
     payload = _parse(capsys.readouterr().out)
     hook = payload["hookSpecificOutput"]
@@ -156,7 +165,7 @@ def test_deny_and_additional_context_combine(
     assert hook["permissionDecisionReason"] == "BLOCKED"
     assert (
         hook["additionalContext"]
-        == "Use /clear-workspace to remove restrictions"
+        == "What to do instead"
     )
 
 

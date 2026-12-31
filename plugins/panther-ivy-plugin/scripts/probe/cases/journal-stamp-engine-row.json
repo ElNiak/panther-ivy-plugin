@@ -1,0 +1,43 @@
+{
+  "description": "Journal map ticket 14 (2026-09-21): every journal row carries session_id in its envelope. The engine has no session identity, so its rows are written with session_id: null and the tool response names the event_id(s) it wrote; the PostToolUse hook record/journal-stamp.py then rewrites exactly those rows with the calling session's bare id, under journal_lock. TWO-PHASE, seed.fork: false: the seed turn writes an OWNED flag (session_id: {sid}, far-future last_activity) and a journal holding ONE old row that has NO session_id key at all (a pre-key row, the 1,171 on disk); phase 2 is a plain --resume that makes one ivy_workflow_state(action=\"append_journal\") call. WHAT IS MEASURED: the stamp hook's systemMessage reports the rewrite (delivery none -- a PostToolUse systemMessage is user-facing only), and the run's journal holds the new progress row stamped with {sid} and NO 'session_id: null' anywhere -- the engine wrote null and the hook replaced it; the seeded row has no key, so no null survives. WHAT IT DOES NOT PROVE: the never-overwrite rule and the no-payload-id noop (tests/test_journal_stamp.py), the ivy_verify shape (tests/test_verify_journal.py in ivy-lsp), or that set's superseded row stays null (ivy-lsp test_tool_workflow_state.py). EXTENDED BY JOURNAL TICKET 18 (2026-09-22, 10's rulings 1 and 2) with two file checks that ride this case because it spawns the real MCP server with IVY_WORKSPACE_ROOT at {scratch} and the harness's IVY_OBSERVABILITY_DIR at {obs}: the launcher's own log `ivy-mcp-<ts>-<pid>.log` lands under {obs}/sessions/*{sid}/ (glob, because the launcher's id may be the date-stamped one until 19) and says `python resolver`, and {scratch}/.observability is ABSENT -- RED before 18, when start-ivy-server.sh computed its own ${IVY_WORKSPACE_ROOT}/.observability/sessions/<id> and put its half of the session there while the engine put its events under IVY_OBSERVABILITY_DIR (one session, two roots; the four probe sessions of 09-18/21 holding only a launcher log). Every file of an isolated run now stays under its own root. The message opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "seed": {
+    "fork": false,
+    "prompt": "Use Write exactly twice and nothing else. First, create the file {scratch}/protocol-testing/bgp/.panther-ivy/active-workflow with exactly this content:\nworkflow: refine\nphase: compile\nstarted: '2099-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\nSecond, create the file {scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml with exactly this content:\n- ts: '2026-09-01T00:00:00+00:00'\n  type: progress\n  workflow: refine\n  phase: compile\n  payload:\n    detail: seeded\n  event_id: aaaaaaaaaaaa\nThen reply with the word SEEDED and nothing else. Do not read or write anything else."
+  },
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the ivy_workflow_state tool exactly once, with action set to append_journal, protocol set to bgp, event_type set to progress, and state set to the JSON string {\"detail\": \"probe\"}. Do not call any other tool. Then reply with the single word RECORDED."
+  ],
+  "tokens": ["[ivy-stamp] session_id:"],
+  "env": {
+    "IVY_WORKSPACE_ROOT": "{scratch}"
+  },
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "record/journal-stamp.py",
+    "delivery": "none",
+    "files": [
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "contains": "detail: probe"
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "contains": "session_id: {sid}"
+      },
+      {
+        "path": "{scratch}/protocol-testing/bgp/.panther-ivy/workflow-journal.yaml",
+        "lacks": "session_id: null"
+      },
+      {
+        "path": "{obs}/sessions/*{sid}/ivy-mcp-*.log",
+        "contains": "python resolver"
+      },
+      {
+        "path": "{scratch}/.observability",
+        "absent": true
+      }
+    ]
+  },
+  "allowed_tools": "Write,mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state",
+  "max_turns": 8
+}

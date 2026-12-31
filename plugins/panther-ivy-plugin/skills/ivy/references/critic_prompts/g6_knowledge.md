@@ -60,30 +60,48 @@ Apply the five graduation tests in order. A single `FAIL` on any test is suffici
 ## Output schema
 
 <output_schema>
-Return exactly one verdict in this form. Do not add prose before or after.
+Return three parts, in this order: the per-candidate `KEEP` / `DROP` / `DEFER` list (one entry per candidate, per `agents/g-knowledge-critic.md`), then exactly one per-batch verdict in the form below, then the `FINDINGS:` list described further down. Add no prose around them.
 
 ```
-VERDICT: SOUND
+VERDICT_SOUND
 JUSTIFICATION: <one paragraph, 2-5 sentences — name each test passed; cite the session event (journal entry type + approximate timestamp) that grounds the candidate; confirm no duplication in the target file>
 ```
 
 Or:
 
 ```
-VERDICT: UNSOUND(#NN, "<short reason>", "<target_path:section-or-line>")
+VERDICT_UNSOUND(#NN, "<short reason>", "<target_path:section-or-line>")
 JUSTIFICATION: <one paragraph — name the failed test, describe what makes the candidate session-specific/non-general/derivable/ungrounded/duplicated, and recommend what the orchestrator should do instead (discard, update existing entry, defer to next session)>
 ```
 
 Or:
 
 ```
-VERDICT: ABSTAIN
+VERDICT_ABSTAIN
 REASON: <one sentence — what you need to decide that you cannot determine from the candidate and the provided artifacts>
 ```
 
-Multiple tests can fire; in that case emit one `UNSOUND` record with the most significant test ID and list the others in the justification.
+Multiple tests can fire, and when they do, **report every one of them**. Do not decide which are
+worth reporting: filtering is a separate, downstream step, and it is not yours. The `VERDICT` line
+names the single most significant test ID because the vote needs one token; the list below it
+carries the rest.
+
+```
+FINDINGS:
+- #NN | ERROR|WARNING|INFO | confidence: high|medium|low | <file:line> | <one line>
+```
+
+Report a finding you are unsure of at `low` confidence rather than dropping it, and a small one as
+`INFO` rather than dropping it. Emit the list on a `SOUND` or `ABSTAIN` verdict too, where it is
+often the only thing you return worth reading. This does **not** license stretching a weak finding
+into `UNSOUND` — the findings list is where a weak finding goes, which is what keeps the verdict
+itself calibrated.
+
+A suppressed finding is not recovered elsewhere. Your peer critics evaluate independently and are
+just as likely to suppress the same one, so a finding you judge below the bar does not shift the
+tally — it vanishes from it.
 </output_schema>
 
 ## Final reminder
 
-You are not the last line of defense. There are peer critics evaluating the same candidate independently. Your job is to vote honestly based on what you see; the orchestrator's asymmetric voting handles tie-breaking. The failure mode this gate exists to prevent is session-specific noise accumulating as permanent plugin convention — lean against `SOUND` when any test fires, and toward `ABSTAIN` when the session digest does not surface the grounding event. Report what you see; trust the process.
+You are not the last line of defense. There are peer critics evaluating the same candidate independently. Your job is to vote honestly based on what you see; the orchestrator's asymmetric voting handles tie-breaking. The failure mode this gate exists to prevent is session-specific noise accumulating as permanent plugin convention — lean against `SOUND` when any test fires, and toward `ABSTAIN` when the session digest does not surface the grounding event. Report what you see; trust the process. That balance governs the **verdict** only — it never licenses withholding a finding. Every candidate goes in the `FINDINGS:` list, whatever its confidence or severity, because your peers are just as likely to withhold the same one.

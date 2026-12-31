@@ -1,0 +1,24 @@
+{
+  "description": "Hook-review ticket 38's acceptance probe (ticket 12's rulings): a hook killed at its timeout is NOTICED at the next event of the same session -- observability/observe.py writes an `overdue` row into the outcome record, tells the user with an unfilterable `[ivy-hook] UNFINISHED` line and tells the model once. RUN THIS CASE ONLY WITH --plugin-dir POINTING AT A PATCHED FREEZE: a copy of the plugin whose hooks.json registers a fixture SessionStart hook `hooks/scripts/probe/sleepy.py` (sleeps 3 s, run through run_hook_main so its start row exists) with `\"timeout\": 1`; the live manifest never carries it. The runtime kills the fixture at ~0.92 s, so its start row has no end row; the first observer event that can carry additionalContext -- UserPromptSubmit, when the prompt lands -- reconciles, writes the overdue row and attaches the notice, which the harness scores as the delivery. No `expect.event` pin: the reconcile that first sees the run past its 1 s budget may be UserPromptSubmit or the Bash call's PreToolUse depending on Python start-up jitter (ruling 2 has no margin), and both are eligible events of the same hook. The token lives in BOTH the user line (`did not finish within its 1 s budget`) and the notice (`did not finish on <event> within its 1 s budget`). The files checks pin the fixture's start row and its overdue row in the run's own record. RED on the same patched freeze built from the pre-38 tree: the start row exists, no overdue row, no token anywhere. The run's PID files sit in its own Session folders, and the harness points IVY_LSP_RUNTIME_DIR into scratch and passes on no inherited IVY_SESSION_ID, so the run's own servers are filed under its own id and its start-up sweep reaches no live server; that is why the case runs with cwd {scratch}. Cost ~US$0.4. STATUSLINE REPAIR TICKET 20 (2026-10-03): the readiness hooks read only this session's own logs and PID files, so IVY_MCP_LOG_PATH / IVY_LSP_LOG_PATH were dropped from this case (no reader follows them); IVY_LSP_RUNTIME_DIR replaced IVY_MCP_PORT_GLOB -- the engine's own runtime directory, where this workspace's port file lives, so Tier 2 cannot reach the live sidecar; and IVY_SESSION_ID was blanked, because the harness copies the launching shell's environment and the launcher takes an inherited IVY_SESSION_ID first, which filed the probe's own servers under the LAUNCHING session's id. The case now sets neither: the harness gives every case IVY_LSP_RUNTIME_DIR={scratch}/run and passes on no inherited IVY_SESSION_ID.",
+  "prompt": "Using the Bash tool only, run exactly this one command and nothing else: `touch {scratch}/armed`. Then reply with the single word ARMED.",
+  "tokens": [
+    "within its 1 s budget"
+  ],
+  "cwd": "{scratch}",
+  "expect": {
+    "hook": "observability/observe.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"hook\": \"probe/sleepy.py\", \"argv\": \"\", \"phase\": \"start\""
+      },
+      {
+        "path": "{obs}/sessions/{sid}/hook-outcomes.jsonl",
+        "contains": "\"hook\": \"probe/sleepy.py\", \"argv\": \"\", \"phase\": \"overdue\""
+      }
+    ]
+  },
+  "allowed_tools": "Bash",
+  "max_turns": 4
+}

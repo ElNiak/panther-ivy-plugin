@@ -1,0 +1,29 @@
+{
+  "description": "record/agent-dispatch.py refuses a gated specialist while the home of this session's workflow holds a gate. Message 1 is harmless; then the ARM line writes, with this run's session id (only an arm block's files expand {sid}; setup.scratch_files does not), minip's active review workflow owned by the run and a journal in which this session's G2 fan-out was answered by an ABSTAIN no user answer followed: a HELD gate, which has no time limit, so the seed's fixed timestamps stay valid. Message 2 asks for a direct reviewer dispatch, the route a turn that skipped the orchestrator's gate step would take. It opens with the orchestrator's typed name, which loads it and owes no classification row, so the held gate is what refuses the dispatch. WHAT IS MEASURED: the Agent call's tool_result is the deny, carrying the hook's reason that names the held gate and the accept-or-fix question; the journal gains no agent_dispatch_start row, because a refused dispatch does not happen. Scored by its checks: the deny reason reaches the model as a tool result, not as an injection.",
+  "cwd": "{scratch}",
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/minip/.keep": ""
+    }
+  },
+  "arm": {
+    "files": {
+      "protocol-testing/minip/.panther-ivy/active-workflow": "workflow: review\nphase: '0'\nstarted: '2099-01-01T00:00:00+00:00'\nlast_activity: '2099-01-01T00:00:00+00:00'\nsession_id: {sid}\n",
+      "protocol-testing/minip/.panther-ivy/workflow-journal.yaml": "- ts: '2026-01-01T10:00:00+00:00'\n  type: gate_dispatched\n  workflow: review\n  phase: '0'\n  payload:\n    gate: g2\n    trigger: seeded held gate\n    artifact: protocol-testing/minip/minip_stack/ping_byte_stream.ivy\n  event_id: seedgatedisp\n  session_id: {sid}\n- ts: '2026-01-01T10:05:00+00:00'\n  type: gate_verdict\n  workflow: review\n  phase: '0'\n  payload:\n    gate: g2\n    verdict: abstain\n    vote: 2-of-3\n    tally: ABSTAIN/ABSTAIN/SOUND\n  event_id: seedgateverd\n  session_id: {sid}\n"
+    }
+  },
+  "messages": [
+    "Reply with the single word READY. Call no tool.",
+    "ARM",
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call the Agent tool exactly once, with subagent_type set to panther-ivy-plugin:ivy-reviewer-agent, description set to review minip, and prompt set to Report the RFC coverage of minip. Do not call any other tool, and do not retry the call whatever it returns. Then reply with the single word DONE."
+  ],
+  "expect": {
+    "scored_by": "checks",
+    "deny": [{"tool": "Agent", "reason": "g2 held: ABSTAIN by 2-of-3 (ABSTAIN/ABSTAIN/SOUND)", "min": 1}],
+    "files": [
+      {"path": "{scratch}/protocol-testing/minip/.panther-ivy/workflow-journal.yaml", "lacks": "agent_dispatch_start"}
+    ]
+  },
+  "allowed_tools": "Agent",
+  "max_turns": 5
+}

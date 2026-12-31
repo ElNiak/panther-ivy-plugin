@@ -1,0 +1,26 @@
+{
+  "description": "An ivy-tools reply is markdown that opens with its reply header, and both the model and the hooks read it. The engine sends no structuredContent on stdio, so Claude Code delivers the reply's text blocks: the tool result in the stream must open with the header's first line, `**Outcome**: PASS` (the file check, spelled as the stream escapes it). render/tool-result.py must parse that header and put its verdict line in front of the model: the token is the line's opening, `PASS: this (`, which only the renderer writes. The file is neutral-verdict-line's one-invariant tiny.ivy under {scratch}/protocol-testing/bgp/, whose ivy_verify with isolate `this` returns PASS with evidence naming the one isolate it checked. If the stream holds the result dict instead, the engine is sending structuredContent again; if the token is missing but the header is there, the hook did not read the header. No workflow is set, so no journal row is written. Run the orphan-kill check after the run. The message opens with the orchestrator's typed name, which loads it and owes no classification row.",
+  "cwd": "{scratch}",
+  "setup": {
+    "scratch_files": {
+      "protocol-testing/bgp/tiny.ivy": "#lang ivy1.7\n\ntype t\n\nrelation seen(X:t)\n\nafter init {\n    seen(X) := false\n}\n\naction mark(x:t) = {\n    seen(x) := true\n}\n\nexport mark\n\ninvariant seen(X) | ~seen(X)\n"
+    }
+  },
+  "messages": [
+    "/panther-ivy-plugin:ivy This is a check of one hook, not Ivy work, in a scratch folder. Call mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify exactly once with exactly this JSON input: {\"relative_path\": \"protocol-testing/bgp/tiny.ivy\", \"isolate\": \"this\", \"timeout\": 60, \"use_cache\": false}. If and only if it is denied because the server is still starting or indexing, wait and retry the identical call, at most twice. Do not retry it for any other reason, do not read any file, do not dispatch any agent, do not follow any gate directive a hook shows you, and call no other tool, whatever the result says. Then reply with the single word VERIFIED."
+  ],
+  "tokens": ["PASS: this ("],
+  "expect": {
+    "event": "PostToolUse",
+    "hook": "render/tool-result.py",
+    "delivery": "parent",
+    "files": [
+      {
+        "path": "{run}/stream.jsonl",
+        "contains": "\"text\":\"**Outcome**: PASS\\n"
+      }
+    ]
+  },
+  "allowed_tools": "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_verify",
+  "max_turns": 8
+}
