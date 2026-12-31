@@ -30,7 +30,7 @@ This is a **Claude Code plugin** for the PANTHER-Ivy tester. It provides methodo
 
 ## Prerequisites
 
-- **Claude Code.**
+- **Claude Code 2.1.271 or later.** An older one cannot load the plugin.
 - **A PANTHER checkout with its submodules** (`git submodule update --init --recursive` in a checkout made without them). The protocol models are part of PANTHER's Ivy tester, and this plugin is one of its submodules.
 - **`uv`**, which starts the plugin's language server, MCP server and hooks.
 - **Docker and an installed PANTHER**, only to run a test against an implementation. Writing and verifying models needs neither. (Compiling a test yourself needs a C++ compiler and, for tests that use the network, Linux.)

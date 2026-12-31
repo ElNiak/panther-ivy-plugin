@@ -14,7 +14,6 @@ directory it is kept in; the store has no reaper.
 from __future__ import annotations
 
 import json
-import os
 import re
 import tempfile
 import time
@@ -24,7 +23,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
-from lib.private_files import make_private_folder, private_opener, touch_private
+from lib.private_files import (
+    make_private_folder,
+    no_link_opener,
+    private_opener,
+    replace_file,
+    touch_private,
+)
 
 
 class Kind(Enum):
@@ -210,36 +215,11 @@ def _locked(path: Path):
     package init pulls in ``lib.hook_utils``, which imports this module lazily
     in turn. A ``.lock`` sidecar must never be unlinked while a holder has it
     open, and nothing in this module unlinks one: a session's side-state is
-    never removed piece by piece.
+    never removed piece by piece. A sidecar that is a link is not followed.
     """
     from lib.workflow_state.locking import journal_lock
 
-    return journal_lock(path, opener=private_opener)
-
-
-def _replace_atomic(path: Path, payload: str) -> None:
-    """Write ``payload`` to ``path`` via a temp file in the same directory.
-
-    The cleanup catches ``BaseException``, not ``OSError``: a ``TypeError``, a
-    ``KeyboardInterrupt`` or a caller's alarm after the temp file is made would
-    each leave a ``.slot-name.XXXX`` stray in the session directory that nothing
-    ever collects. The name is chosen before the file is made, and not by
-    ``mkstemp``: an alarm that fires as that returns takes the name with it.
-    """
-    tmp = path.with_name(f".{path.name}.{os.urandom(8).hex()}")
-    try:
-        # As ``mkstemp`` does: a new file, which its owner alone may read.
-        with open(tmp, "x", encoding="utf-8", opener=private_opener) as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    return journal_lock(path, opener=no_link_opener)
 
 
 def _maybe_rotate(path: Path, max_bytes: int, backups: int) -> None:
@@ -561,7 +541,7 @@ class SideState:
                 # type gate admits any dict, and a dict holding a datetime or
                 # a Path would otherwise raise TypeError out of the hook.
                 payload = json.dumps(new, default=str)
-            _replace_atomic(path, payload)
+            replace_file(path, payload)
         except OSError as exc:
             self._warn_once(slot, f"{path}: {exc}")
             return Change(False, previous, previous)

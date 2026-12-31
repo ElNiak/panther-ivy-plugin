@@ -143,8 +143,9 @@ def test_another_root_is_named_to_the_model_and_the_user(
     assert "To return to" not in card
     assert _user_clause([other]) in user
     # The read comes before this launch's own line is appended.
-    assert env_file.read_text("utf-8").rstrip().splitlines()[-2:] == [
+    assert env_file.read_text("utf-8").rstrip().splitlines()[-3:] == [
         f'IVY_WORKSPACE_ROOT="{root}"',
+        'export IVY_WORKSPACE_ROOT_DETECTED=""',
         f'IVY_SESSION_ID="{SID}"',
     ]
 

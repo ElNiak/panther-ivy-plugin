@@ -84,6 +84,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -104,6 +105,7 @@ from lib.hook_utils import (  # noqa: E402
     resolve_session_id,
     run_hook_main,
     session_selection,
+    workspace_sessions_root,
 )
 from lib.hook_utils.session import (  # noqa: E402
     payload_session_id,
@@ -112,9 +114,14 @@ from lib.hook_utils.session import (  # noqa: E402
 )
 from lib.plugin_option import option_env, parse_number  # noqa: E402
 from lib.plugin_snapshot import snapshot_identity  # noqa: E402
-from lib.private_files import close_to_owner, make_private_folder  # noqa: E402
+from lib.private_files import (  # noqa: E402
+    close_to_owner,
+    make_private_folder,
+    no_link_opener,
+    replace_file,
+)
 from lib.side_state import newest_mtime, rotate_log, sessions_root  # noqa: E402
-from lib.workspace_root import load_ivyworkspace  # noqa: E402
+from lib.workspace_root import ENV_DETECTED, load_ivyworkspace, root_named_by_user  # noqa: E402
 from lib.freshness import (  # noqa: E402
     ABSENT,
     FRESH,
@@ -208,7 +215,8 @@ def _bare_session_id(hook_input: dict[str, Any]) -> str:
 
 #: The chronological index ticket 19 adds beside the session directories
 #: (``sessions/by-start/<stamp>-<id>`` -> ``../<id>``). Never a session
-#: directory itself; its links to a swept directory are removed with it.
+#: directory itself; its links to a swept directory are removed with it. The plugin makes
+#: it as a folder, so one that is a link, as a repository can bring it, is no index.
 _BY_START = "by-start"
 
 
@@ -237,13 +245,14 @@ def _observability_sessions_root(workspace_root: Path) -> Path:
     """Where the session directories live: the same precedence as ``resolve_log_dir``.
 
     ``$IVY_OBSERVABILITY_DIR/sessions`` when set, else the detected root's
-    ``.observability/sessions``. The tempdir tail is deliberately absent: it
-    is the sandbox's, and the sandbox reaps it.
+    ``.observability/sessions``. The tempdir is the answer only when a link that
+    the repository holds leads that folder out of the workspace; for a session
+    with no workspace it is the sandbox's, and the sandbox reaps it.
     """
     explicit = os.environ.get("IVY_OBSERVABILITY_DIR", "").strip()
     if explicit:
         return Path(explicit) / "sessions"
-    return workspace_root / ".observability" / "sessions"
+    return workspace_sessions_root(workspace_root)
 
 
 #: A Session folder written this recently is never removed, whatever the total.
@@ -403,6 +412,8 @@ def _measure_folder(folder: Path) -> tuple[int, float]:
 def _indexed_folders(index: Path) -> set[str]:
     """The folder names the ``by-start/`` index lists, read from its links' targets."""
     names: set[str] = set()
+    if index.is_symlink():
+        return names
     try:
         links = list(index.iterdir())
     except OSError:
@@ -417,6 +428,8 @@ def _indexed_folders(index: Path) -> set[str]:
 
 def _unlink_dangling_links(index: Path) -> None:
     """Unlink every link of the index whose folder is gone."""
+    if index.is_symlink():
+        return
     try:
         links = list(index.iterdir())
     except OSError:
@@ -442,7 +455,7 @@ def _question_rows(folder: Path) -> int:
 
 
 def _record_removal(record: Path, row: dict[str, Any]) -> str | None:
-    """Append one row to the removal record.
+    """Append one row to the removal record, which is not written through a link.
 
     Returns:
         ``None`` when the row was written, else the error's text. The caller
@@ -451,7 +464,7 @@ def _record_removal(record: Path, row: dict[str, Any]) -> str | None:
     """
     try:
         rotate_log(record, max_bytes=_REMOVALS_MAX_BYTES, backups=_REMOVALS_BACKUPS)
-        with open(record, "a", encoding="utf-8") as handle:
+        with open(record, "a", encoding="utf-8", opener=no_link_opener) as handle:
             handle.write(json.dumps(row, sort_keys=True) + "\n")
     except OSError as exc:
         return str(exc)
@@ -777,7 +790,7 @@ def _sweep_statusline_dirs(
             if stamp in here:
                 folders = landing
             elif stamp:
-                folders = Path(stamp) / ".observability" / "sessions"
+                folders = workspace_sessions_root(Path(stamp))
             else:
                 folders = None
             if folders is not None and (folders / child.name).is_dir():
@@ -867,6 +880,18 @@ def _sweep_session_residue(
 
 
 def _append_env_file(updates: dict[str, str]) -> None:
+    """Append ``KEY="value"`` lines to the file Claude Code runs before each Bash command.
+
+    A line without ``export`` reaches a program that the command starts only when the name was
+    exported before. So the mark of a root that was worked out is exported: it reaches each
+    program that the root reaches.
+
+    A character that the shell reads inside double quotes gets a backslash, so a
+    folder whose name holds one stays a name and runs nothing.
+
+    Args:
+        updates: The variables and their values.
+    """
     target = os.environ.get("CLAUDE_ENV_FILE", "").strip()
     if not target:
         sys.stderr.write(
@@ -877,7 +902,9 @@ def _append_env_file(updates: dict[str, str]) -> None:
     try:
         with open(target, "a") as f:
             for key, value in updates.items():
-                f.write(f'{key}="{value}"\n')
+                quoted = re.sub(r'([\\"$`])', r"\\\1", value)
+                export = "export " if key == ENV_DETECTED else ""
+                f.write(f'{export}{key}="{quoted}"\n')
     except OSError:
         pass
 
@@ -911,7 +938,7 @@ def _earlier_workspace_roots(target: str) -> tuple[list[str], str | None]:
     roots: list[str] = []
     for line in text.splitlines():
         if line.startswith(_ROOT_LINE_PREFIX) and line.endswith('"'):
-            root = line[len(_ROOT_LINE_PREFIX) : -1]
+            root = re.sub(r'\\([\\"$`])', r"\1", line[len(_ROOT_LINE_PREFIX) : -1])
             if root and root not in roots:
                 roots.append(root)
     return roots, None
@@ -1016,15 +1043,15 @@ def _write_session_id_file(detected_root: str, session_id: str) -> None:
     last fallback only, documented as "the most recently started session in
     this workspace". The directory is the engine's runtime directory
     (``IVY_LSP_RUNTIME_DIR``, ``/tmp`` by default), where every reader looks.
+    Any user can write there, so the file is replaced and a link in its place is
+    not followed.
     """
     if not session_id:
         return
     resolved = launcher_workspace_root()
     key = str(resolved) if resolved is not None else detected_root
     try:
-        (runtime_dir() / f"ivy-session-{workspace_hash(key)}.id").write_text(
-            f"{session_id}\n"
-        )
+        replace_file(runtime_dir() / f"ivy-session-{workspace_hash(key)}.id", f"{session_id}\n")
     except OSError:
         pass
     if key != detected_root:
@@ -1068,6 +1095,8 @@ def _index_session_dir(session_id: str, workspace_root: Path) -> None:
     index = sessions / _BY_START
     try:
         make_private_folder(session_dir)
+        if index.is_symlink():
+            return
         index.mkdir(parents=True, exist_ok=True)
         if any(index.glob(f"*-{session_id}")):
             return
@@ -1759,6 +1788,9 @@ def main() -> None:
     # IVY_PID_FILE, set by the launcher (scripts/start-ivy-server.sh).
     env_updates: dict[str, str] = {
         "IVY_WORKSPACE_ROOT": detected_root,
+        # A launcher that inherits the root sees that the user did not name it. Empty when
+        # the user did; it is written then too, because this file keeps earlier launches' lines.
+        ENV_DETECTED: "" if root_named_by_user() else detected_root,
     }
     if session_id:
         env_updates["IVY_SESSION_ID"] = session_id

@@ -81,6 +81,7 @@ def test_the_text_that_named_the_error_alone_is_gone() -> None:
 WORKFLOW_STATE = "ivy_lsp/mcp/tools/workflow_state.py"
 RECORD = "ivy_lsp/mcp/tools/record.py"
 RECORD_READER = "ivy_lsp/mcp/tools/record_reader.py"
+CLOSED_PATH = "ivy_lsp/infra/utils/closed_path.py"
 
 
 @pytest.mark.parametrize(
@@ -114,7 +115,7 @@ def test_the_catalog_quotes_the_engines_own_text(quoted: str, writer: str) -> No
         ("is not a folder", WORKFLOW_STATE),
         ("cannot be written to", WORKFLOW_STATE),
         ("cannot be entered", WORKFLOW_STATE),
-        ("cannot be read or entered", RECORD_READER),
+        ("cannot be read or entered", CLOSED_PATH),
     ],
 )
 def test_the_catalog_names_each_cause_in_the_engines_words(cause: str, writer: str) -> None:
@@ -125,4 +126,4 @@ def test_the_catalog_names_each_cause_in_the_engines_words(cause: str, writer: s
 def test_the_remedy_for_a_closed_record_is_the_engines() -> None:
     entry = _entry("<act> refused: <folder> <what>, so <kind> <id> cannot be read.")
     assert "`Change its permissions.`" in entry
-    assert "Change its permissions." in engine_messages(RECORD_READER)
+    assert "Change its permissions." in engine_messages(CLOSED_PATH)

@@ -43,6 +43,7 @@
     "tests/test_experimenter_and_triage_record_their_last_phases.py::test_the_tool_is_the_one_path_for_a_run",
     "tests/test_formatting_card_parity.py",
     "tests/test_g5_vocabulary.py::test_no_text_sends_a_reader_to_a_result_file_no_run_writes",
+    "tests/test_git_reads_take_no_lock.py::test_every_git_call_of_a_hook_gets_that_environment",
     "tests/test_health_check_commands_run.py::test_no_shipped_text_makes_a_temporary_file_by_prefix",
     "tests/test_helpers_fail_aloud.py",
     "tests/test_hook_bootstrap_discipline.py",
@@ -78,6 +79,7 @@
     "tests/test_session_file_parity.py",
     "tests/test_session_id_order_parity.py",
     "tests/test_session_selection.py",
+    "tests/test_shared_folders.py::test_no_code_names_tmp_beside_the_variable",
     "tests/test_shared_helper_discipline.py",
     "tests/test_side_state_seam.py",
     "tests/test_skip_discipline.py",
@@ -86,6 +88,7 @@
     "tests/test_test_name_discipline.py",
     "tests/test_tree_check.py::test_the_live_tree_is_clean",
     "tests/test_turn_block.py",
+    "tests/test_users_are_told.py",
     "tests/test_workspace_file_parity.py",
     "tests/test_workspace_root_discipline.py"
   ],

@@ -23,15 +23,19 @@ Run the renderer and show the user its output verbatim:
 "${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/render-hook-outcomes.py"
 ```
 
-With `$1` given, pass it through as the session id:
+The arguments, as the user typed them: `$ARGUMENTS`
+
+With none, run the command as it stands. Otherwise add to it what they hold:
+
+- a first word other than `--agent` is the session id: add `--session "<id>"`;
+- after `--agent` stands a value of one word or more: add `--agent "<value>"`,
+  in quotes, because a group's label holds spaces (`main thread`).
+
+With both, it reads:
 
 ```bash
-"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/render-hook-outcomes.py" --session "$1"
+"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/render-hook-outcomes.py" --session "<id>" --agent "<value>"
 ```
-
-With `--agent <value>` among the arguments, add `--agent "<value>"` to either
-command, quoted, because a group's label holds spaces (`main thread`). A first
-argument other than `--agent` is the session id.
 
 Do not summarise or re-format the two tables — the names, codes and durations are
 the content.

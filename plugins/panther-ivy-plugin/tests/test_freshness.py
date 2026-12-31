@@ -409,6 +409,109 @@ _MARKERS = {
 }
 
 
+_ROOT, _OTHER = 0, os.getuid() + 1
+_MARK = "workspace/.ivyworkspace"
+_APT = "workspace/protocol-testing/apt"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("named", [False, True], ids=["found", "named"])
+@pytest.mark.parametrize(
+    ("opened", "owner", "left_out", "left_out_when_named"),
+    [
+        ([], None, "", ""),
+        (["workspace"], None, "own", ""),
+        (["workspace"], (_MARK, _OTHER), "own", "own"),
+        (["workspace"], (_MARK, _ROOT), "own", "own"),
+        ([_MARK], None, "", ""),
+        (["."], None, "above", ""),
+        (["."], ("workspace", _OTHER), "above own apt", "own apt"),
+        (["."], ("workspace", _ROOT), "above", ""),
+        (["workspace", "."], None, "above own", ""),
+        (["workspace/protocol-testing"], (_APT, _OTHER), "apt", "apt"),
+        (["workspace/protocol-testing"], (_APT, _ROOT), "", ""),
+        ([_APT], None, "", ""),
+        ([_APT], (f"{_APT}/.ivyworkspace", _OTHER), "apt", "apt"),
+    ],
+)
+def test_a_marker_that_another_user_may_have_put_there_is_passed_over_as_in_the_engine(
+    tmp_path, monkeypatch, opened, owner, left_out, left_out_when_named, named
+):
+    """The root's marker, the one above that gives the root, and a protocol's own."""
+    if os.getuid() == 0:
+        pytest.skip("root owns every folder this test makes")
+    detection = _parity.import_engine("ivy_lsp.core.workspace.detection")
+    top = tmp_path.resolve() / "top"
+    root = top / "workspace"
+    _exclude(top, "above", workspace_root_offset="workspace")
+    _exclude(root, "own")
+    _exclude(root / "protocol-testing" / "apt", "apt", workspace_root_offset="../..")
+    for place in opened:
+        (top / place).chmod(0o666 if place.endswith(".ivyworkspace") else 0o1777)
+    lstat = os.lstat
+
+    def _of_its_owner(path, **options):
+        found = lstat(path, **options)
+        if owner and Path(os.fsdecode(path)) == top / owner[0]:
+            return os.stat_result([*found[:4], owner[1], *found[5:]])
+        return found
+
+    monkeypatch.setattr(os, "lstat", _of_its_owner)
+    monkeypatch.setattr(detection, "_named_roots", set())
+    monkeypatch.delenv("IVY_WORKSPACE_ROOT_DETECTED", raising=False)
+    monkeypatch.delenv("IVY_WORKSPACE_ROOT", raising=False)
+    if named:
+        monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(root))
+        detection.detect_ivy_workspace(str(root), str(root))
+
+    folders = workspace_exclude_paths(str(root))
+
+    assert folders == detection.workspace_exclude_paths(str(root))
+    passed_over = (left_out_when_named if named else left_out).split()
+    assert folders == tuple(name for name in ("own", "above", "apt") if name not in passed_over)
+
+
+@pytest.mark.unit
+def test_a_root_reached_through_another_users_link_keeps_its_exclusions(tmp_path, monkeypatch):
+    """The engine works at the real path, so a fresh index would be called stale for good."""
+    detection = _parity.import_engine("ivy_lsp.core.workspace.detection")
+    root = tmp_path / "mine" / "workspace"
+    _exclude(root, "own")
+    _exclude(root / "protocol-testing" / "apt", "apt", workspace_root_offset="../..")
+    (tmp_path / "open").mkdir()
+    (tmp_path / "open").chmod(0o1777)
+    link = tmp_path / "open" / "theirs"
+    link.symlink_to(tmp_path / "mine")
+    lstat = os.lstat
+
+    def _of_its_owner(path, **options):
+        found = lstat(path, **options)
+        if Path(os.fsdecode(path)) == link:
+            return os.stat_result([*found[:4], _OTHER, *found[5:]])
+        return found
+
+    monkeypatch.setattr(os, "lstat", _of_its_owner)
+    written = str(link / "workspace")
+
+    assert workspace_exclude_paths(written) == ("own", "apt")
+    real = detection.detect_ivy_workspace(written, written).workspace_root
+    assert detection.workspace_exclude_paths(real) == ("own", "apt")
+
+
+@pytest.mark.unit
+def test_an_offset_that_climbs_above_the_root_leads_there_from_the_real_folder(tmp_path):
+    """Read from below a link to the root, it would lead beside the link, to no root at all."""
+    root = tmp_path / "workspace"
+    protocol_dir = root / "protocol-testing" / "apt"
+    _exclude(protocol_dir, "protocol-testing/apt/old", workspace_root_offset="../../../workspace")
+    (tmp_path / "links").mkdir()
+    (tmp_path / "links" / "other-name").symlink_to(root)
+    written = tmp_path / "links" / "other-name"
+
+    assert workspace_exclude_paths(str(written)) == ("protocol-testing/apt/old",)
+    assert workspace_exclude_paths(str(written)) == workspace_exclude_paths(str(root))
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "place", ["", "..", "protocol-testing/quic", "protocol-testing/build"]

@@ -206,7 +206,8 @@ def _session_folder(workspace_root: str, session_id: str) -> Path:
     The handed root is the launcher's root (``launcher_workspace_root()``),
     which is the root the session's records are under, a protocol directory
     included where the launcher keeps one; it is not normalised to its
-    Workspace root. The resolver's temp level is never reached: a handed root
+    Workspace root. The resolver's temp level is reached only when a link that
+    the repository holds leads that folder out of the workspace: a handed root
     with no Workspace root raises first, so a session without one writes
     nothing anywhere.
 
@@ -218,16 +219,11 @@ def _session_folder(workspace_root: str, session_id: str) -> Path:
         raise NoWorkspaceRoot(workspace_root)
     # Imported here, not at the top: hook_utils imports this package inside
     # its functions too, so neither package imports the other at load time.
-    from lib.hook_utils.workspace import (
-        LOG_DIR_FROM_TEMPDIR,
-        resolve_log_dir_with_source,
-    )
+    from lib.hook_utils.workspace import resolve_log_dir_with_source
 
     environ = dict(os.environ)
     environ["IVY_WORKSPACE_ROOT"] = str(workspace_root)
-    folder, source = resolve_log_dir_with_source(session_id, environ)
-    if source == LOG_DIR_FROM_TEMPDIR:
-        raise NoWorkspaceRoot(workspace_root)
+    folder, _source = resolve_log_dir_with_source(session_id, environ)
     return Path(folder)
 
 

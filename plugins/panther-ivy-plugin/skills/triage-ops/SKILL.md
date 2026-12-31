@@ -87,6 +87,13 @@ done
 The listing covers this workspace root's Session folders only. A server another root's session
 launched is not on it; run the check from that root to list those.
 
+A link that the repository holds, or of which git gave no answer, is not followed when it leads out of the
+workspace. So when the listing is empty and `.observability` or `.observability/sessions` is a link, set
+`sessions` to `${TMPDIR:-/tmp}/ivy-observability-$(id -u)/sessions`. Do that outside the Bash sandbox: inside it
+`TMPDIR` is not the one of the servers and hooks. If another user holds that name, the folders are in
+`${CLAUDE_CONFIG_DIR:-$HOME/.claude}/panther-ivy-plugin/observability/sessions`. A server's log there names the
+folder it is in.
+
 The launcher names each file `<mode>-<wshash>-<session id>-<pid>.pid`: `mcp-` is the plugin's MCP
 server, one per session; `lsp-` is a language server Claude Code started and stops itself. The
 folders of this root's other sessions are listed too, so a `DEAD` file may be a peer's leftover.
@@ -104,14 +111,15 @@ Look for recent diagnostics in `<new-diagnostics>` blocks from the current sessi
 this session's LSP log for activity within the last 60 seconds. The servers' logs are
 `ivy-<mode>-<timestamp>-<pid>.log` in the session's log directory, which
 `lib.hook_utils.resolve_log_dir` names: `$IVY_OBSERVABILITY_DIR/sessions/<session id>`, else
-`<workspace root>/.observability/sessions/<session id>`. The session id comes from the plugin's one
+`<workspace root>/.observability/sessions/<session id>`, else, as in Check 1, below the temporary
+folder or Claude Code's own. The session id comes from the plugin's one
 resolver, and is used only when this process's own environment supplied it
 (`lib.hook_utils.session.session_id_from_own_environment`): the resolver's last sources can name
 another session, and another session's log says nothing about this one. The Bash shell expands
 the workspace root (a child process would not see `IVY_*`):
 
 ```bash
-own=$("${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh" -c "import sys; sys.path.insert(0, sys.argv[1]); from lib.hook_utils.session import session_id_from_own_environment as own; sid, source = own(); print('id ' + sid if sid else 'refused source: ' + source)" "${CLAUDE_PLUGIN_ROOT}/hooks/scripts" 2>/dev/null)
+own=$("${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh" -P -c "import sys; sys.path.insert(0, sys.argv[1]); from lib.hook_utils.session import session_id_from_own_environment as own; sid, source = own(); print('id ' + sid if sid else 'refused source: ' + source)" "${CLAUDE_PLUGIN_ROOT}/hooks/scripts" 2>/dev/null)
 case "$own" in
   "id "*)
     log_dir="${IVY_OBSERVABILITY_DIR:-$IVY_WORKSPACE_ROOT/.observability}/sessions/${own#id }"

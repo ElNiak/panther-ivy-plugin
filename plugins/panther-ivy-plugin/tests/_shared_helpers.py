@@ -476,6 +476,30 @@ def commit(repo: Path, message: str = "c") -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
+def bring_as_bare_folder(folder: Path, ran: Path) -> None:
+    """Turn a repository into a folder that a clone can hold, with a command in its configuration.
+
+    Git keeps no ``.git`` in a commit, but a folder that holds what is in one, so it comes along
+    with a clone. Git takes it for the repository around everything below it, and runs the filter
+    that its configuration names as soon as it compares a file. Every ``.ivy`` file gets another
+    date, so that git does compare it.
+
+    Args:
+        folder: The top of a repository's working tree.
+        ran: The file that the filter writes.
+    """
+    for entry in (folder / ".git").iterdir():
+        entry.rename(folder / entry.name)
+    (folder / ".git").rmdir()
+    (folder / "config").write_text(
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n"
+        f'[filter "x"]\n\tclean = "echo ran >> \'{ran}\'; cat"\n'
+    )
+    (folder / ".gitattributes").write_text("*.ivy filter=x\n")
+    for path in folder.rglob("*.ivy"):
+        os.utime(path, (5, 5))
+
+
 def engine_repo(tmp_path: Path, init: str = "COMMITTED = True\n") -> Path:
     """Make a git repo laid out like the engine tree, one commit.
 

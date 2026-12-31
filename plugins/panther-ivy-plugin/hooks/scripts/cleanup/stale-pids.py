@@ -54,7 +54,8 @@ Phase 2: kill ivy_lsp processes that were told to serve this workspace
 
          **The tracked set reads two sessions directories**: the one this
          session's records go to, and the root's own
-         ``<root>/.observability/sessions``. They differ when
+         ``<root>/.observability/sessions`` (or its stand-in, see
+         ``lib.hook_utils.workspace_sessions_root``). They differ when
          ``IVY_OBSERVABILITY_DIR`` points elsewhere, as it does for every
          wire-probe case; a server whose PID file sits under the root it
          serves is then still tracked. A wider tracked set only spares more.
@@ -92,7 +93,6 @@ from __future__ import annotations
 import os
 import re
 import shlex
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -108,9 +108,10 @@ from lib.hook_utils import (  # noqa: E402
     read_pid_file,
     read_stdin,
     run_hook_main,
+    workspace_sessions_root,
 )
 from lib import server_evidence  # noqa: E402
-from lib.hook_utils.session import claude_record_start  # noqa: E402
+from lib.hook_utils.session import claude_record_start, process_table  # noqa: E402
 from lib.side_state import sessions_root  # noqa: E402
 
 # Word-boundary match: a plain substring check would also match
@@ -305,7 +306,7 @@ def _current_tracked_pids(workspace_root: str | None = None) -> set[str]:
     tracked: set[str] = set()
     directories = {sessions_root()}
     if workspace_root is not None:
-        directories.add(Path(workspace_root) / ".observability" / "sessions")
+        directories.add(workspace_sessions_root(Path(workspace_root)))
     pidfiles = [f for d in directories for f in server_evidence.pid_files_under(d)]
     for pidfile in pidfiles:
         pid = read_pid_file(pidfile)
@@ -376,10 +377,7 @@ def _ps_snapshot(
     without a real ``ps`` — the sandbox refuses ``/bin/ps``, and the
     ownership rule is about the table's *shape*, not about the machine.
 
-    ``LC_ALL=C`` pins the column layout: a localised ``ps`` could render a
-    header or separator this parser drops every row for, silently emptying
-    the table. The timeout keeps a hung ``ps`` from eating the SessionStart
-    budget.
+    The sample itself is ``lib.hook_utils.session.process_table``'s.
 
     Args:
         timeout: The guard on the sample: ``_SNAPSHOT_GUARD_S``, or less when
@@ -393,30 +391,12 @@ def _ps_snapshot(
         the single place that warns about it — a caller that warned again
         would put two lines in the scrollback for one failure.
     """
-    try:
-        ps = subprocess.run(
-            ["ps", "-axo", "pid,ppid,command"],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env={**os.environ, "LC_ALL": "C"},
-        )
-    except (OSError, subprocess.TimeoutExpired):
+    rows = process_table(timeout)
+    if rows is None:
         # Indistinguishable from "nothing to kill" otherwise -- both
         # return 0. A missing/broken/hung `ps` means Phase 2 silently
         # never ran, not that no orphans exist.
         push_warning("[ivy-cleanup] ps unavailable; orphan sweep skipped")
-        return None
-
-    rows: dict[str, tuple[str, str]] = {}
-    for line in ps.stdout.splitlines():
-        parts = line.strip().split(None, 2)
-        if len(parts) != 3:
-            continue
-        pid_str, ppid_str, command = parts
-        if not pid_str.isdigit():
-            continue  # the header row, or an unparsable line
-        rows[pid_str] = (ppid_str, command)
     return rows
 
 

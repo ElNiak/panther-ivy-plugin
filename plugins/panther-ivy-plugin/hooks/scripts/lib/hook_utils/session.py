@@ -9,10 +9,12 @@ import os
 import re
 import subprocess
 import time
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+from lib.private_files import read_own_text
 from lib.workspace_root import launcher_workspace_root
 
 
@@ -41,25 +43,35 @@ def runtime_dir() -> Path:
     return Path(os.environ.get("IVY_LSP_RUNTIME_DIR", "/tmp"))
 
 
+#: The characters of a session id in the session file: it becomes a folder's name.
+_FILED_SESSION_ID = re.compile(r"[A-Za-z0-9._-]+")
+
+
 def read_workspace_session_file(
     workspace_root: str, session_dir: str | None = None
 ) -> str | None:
     """Read the session id the SessionStart boot wrote for ``workspace_root``.
+
+    Any user can put a file of that name into :func:`runtime_dir`'s default, so only the
+    user's own file is read, and only a plain name in it is an id.
 
     Args:
         workspace_root: String hashed into the file name.
         session_dir: Directory holding ``ivy-session-<hash>.id``; :func:`runtime_dir` when None.
 
     Returns:
-        The stripped id, or None when the file is missing, empty or unreadable.
+        The stripped id, or None when the file is missing, empty or unreadable, is a link or
+        another user's, or holds anything but letters, digits, ``.``, ``_`` and ``-``.
     """
     directory = runtime_dir() if session_dir is None else Path(session_dir)
     path = directory / f"ivy-session-{workspace_hash(workspace_root)}.id"
     try:
-        value = path.read_text().strip()
+        value = read_own_text(path).strip()
     except OSError:
         return None
-    return value or None
+    if value in {".", ".."} or not _FILED_SESSION_ID.fullmatch(value):
+        return None
+    return value
 
 
 #: Payload ``session_id`` values that name no session. ``"None"`` is what a
@@ -101,16 +113,27 @@ UNRESOLVED = "unresolved"
 CLAUDE_SESSION_RECORD = "claude session record"
 
 
-def claude_sessions_dir() -> Path:
-    """Where Claude Code keeps one record per live process: ``<config dir>/sessions``.
+def claude_config_dir(environ: Mapping[str, str] | None = None) -> Path:
+    """Claude Code's folder of the user: ``$CLAUDE_CONFIG_DIR`` when set, else ``~/.claude``.
 
-    The config dir is ``$CLAUDE_CONFIG_DIR`` when set, else ``~/.claude``.
+    Args:
+        environ: Environment mapping to consult. Defaults to ``os.environ``.
 
     Returns:
         The directory; it may not exist.
     """
-    base = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
-    return (Path(base) if base else Path.home() / ".claude") / "sessions"
+    env = os.environ if environ is None else environ
+    base = env.get("CLAUDE_CONFIG_DIR", "").strip()
+    return Path(base) if base else Path.home() / ".claude"
+
+
+def claude_sessions_dir() -> Path:
+    """Where Claude Code keeps one record per live process: ``<config dir>/sessions``.
+
+    Returns:
+        The directory; it may not exist.
+    """
+    return claude_config_dir() / "sessions"
 
 
 def process_start_utc(pid: int) -> str | None:
@@ -648,6 +671,44 @@ class PsDeadline:
             return left
         self.refused += 1
         return None
+
+
+def process_table(timeout: float = PID_STATE_GUARD_S) -> dict[str, tuple[str, str]] | None:
+    """Sample every process of the machine with one ``ps``.
+
+    ``LC_ALL=C`` pins the column layout: a localised ``ps`` could render a
+    header or separator this parser drops every row for, silently emptying
+    the table. ``ww`` asks for whole lines: a command cut at a column could lose the
+    argument a caller looks for.
+
+    Args:
+        timeout: The guard on the sample, so that a hung ``ps`` does not eat a hook's budget.
+
+    Returns:
+        ``{pid: (ppid, command)}``, or ``None`` when ``ps`` could not be run or did
+        not finish. ``None`` is not an empty table: it means *nothing was learned*.
+    """
+    try:
+        ps = subprocess.run(
+            ["ps", "-axo", "pid,ppid,command", "-ww"],
+            capture_output=True,
+            text=True,
+            errors="replace",  # another program's arguments can be any bytes
+            timeout=timeout,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    rows: dict[str, tuple[str, str]] = {}
+    for line in ps.stdout.splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) != 3:
+            continue
+        pid_str, ppid_str, command = parts
+        if not pid_str.isdigit():
+            continue  # the header row, or an unparsable line
+        rows[pid_str] = (ppid_str, command)
+    return rows
 
 
 def pid_state_within(

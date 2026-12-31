@@ -24,6 +24,9 @@
 # to a directory the writers never wrote -- or climbed to an unrelated
 # workspace above. A start that does not exist has no Workspace root.
 
+# shellcheck source=session-folder.sh
+source "${BASH_SOURCE[0]%/*}/session-folder.sh"
+
 _statusline_find_workspace_root() {
     local check
     check="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
@@ -138,14 +141,15 @@ _statusline_launcher_root() {
 }
 
 # Find this session's Session folder, where its statusline files are: the
-# order of hooks/scripts/lib/hook_utils/workspace.py::resolve_log_dir_with_source
-# without its last step.
+# order of hooks/scripts/lib/hook_utils/workspace.py::resolve_log_dir_with_source.
 #
 #   1. $IVY_OBSERVABILITY_DIR/sessions/<session id>, when that is set;
-#   2. else <launcher root>/.observability/sessions/<session id>.
+#   2. else <launcher root>/.observability/sessions/<session id>;
+#   3. else, when a link that the repository holds leads that folder out of the
+#      workspace, the one below the temp folder.
 #
-# There is no temp step: the writers never write there, so a folder there would
-# hold nothing to read. No root and no override is no folder.
+# No root and no override is no folder: the writers then write nothing, so the
+# temp folder would hold nothing to read.
 #
 # Usage: statusline_session_folder <start dir> <session id>
 # Sets STATUSLINE_SESSION_FOLDER (empty when none is found); returns 0 when
@@ -163,6 +167,11 @@ statusline_session_folder() {
     fi
     local root
     root="$(_statusline_launcher_root "$start")" || return 1
+    if repository_leads_out "$root" "$session_id"; then
+        temporary_records_root
+        STATUSLINE_SESSION_FOLDER="$TEMPORARY_RECORDS_ROOT/sessions/$session_id"
+        return 0
+    fi
     STATUSLINE_SESSION_FOLDER="${root%/}/.observability/sessions/$session_id"
     return 0
 }

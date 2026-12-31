@@ -581,7 +581,9 @@ def _classification_refusal(data: dict) -> tuple[str, str] | None:
     any plugin agent dispatch, as before any other ivy-tools call, and
     ``pretooluse/orchestrator-entry.py`` holds those. Read from the call alone, before every write
     this hook makes, so a held fan-out opens no tally and registers no dispatch. A subagent's
-    dispatch, plan mode, a turn that owes no row and a payload naming no session pass.
+    dispatch, plan mode, a turn that owes no row and a payload naming no session pass, and so does
+    every dispatch while this session certainly has no ivy-tools server running, the triage agent's
+    among them: only that server can write the row.
 
     Args:
         data: The PreToolUse payload of an ``Agent`` call.

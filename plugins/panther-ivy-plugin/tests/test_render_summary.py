@@ -765,6 +765,59 @@ class TestActivityGate:
         )
 
 
+class TestANameThatIsNotUtf8:
+    """Git lists names as bytes; one such name in the repository ended the whole hook."""
+
+    @pytest.fixture
+    def workspace(self, tmp_path: Path) -> Path:
+        """A workspace with one changed model and, in the index, two names in Latin-1."""
+        folder = "protocol-testing/bgp"
+        (tmp_path / folder / ".panther-ivy").mkdir(parents=True)
+        output = _run_hook_with_activity(tmp_path)
+        assert output is not None
+        blob = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"], cwd=tmp_path, input=b"object x = {\n",
+            capture_output=True, check=True, env=os.environ.copy(),
+        ).stdout.strip()
+        rows = b"".join(
+            b"100644 " + blob + b"\t" + name + b"\0"
+            for name in (b"caf\xe9.txt", folder.encode() + b"/caf\xe9.ivy")
+        )
+        subprocess.run(
+            ["git", "update-index", "-z", "--index-info"], cwd=tmp_path, input=rows,
+            check=True, env=os.environ.copy(),
+        )
+        return tmp_path
+
+    def test_the_hook_still_writes_the_summary(self, workspace):
+        output = _run_hook_with_activity(
+            workspace,
+            session_active=True,
+            ivy_files=None,
+        )
+        assert "- .ivy files modified: 1" in _summary_text(output)
+
+    def test_a_line_that_names_it_can_be_written(self, workspace, monkeypatch):
+        """A file system of macOS refuses the name, so the file's text comes from here."""
+        from render.summary.build import record_summary
+
+        monkeypatch.setenv("IVY_WORKSPACE_ROOT", str(workspace))
+        monkeypatch.setenv("IVY_OBSERVABILITY_DIR", str(workspace / "obs"))
+        read_text = Path.read_text
+
+        def _read_text(path, *args, **kwargs):
+            if path.suffix == ".ivy":
+                return "object x = {\n"
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", _read_text)
+
+        written = record_summary({"session_id": _DEFAULT_SESSION_ID}, _DEFAULT_SESSION_ID)
+
+        assert written.outcome == "recorded"
+        assert "protocol-testing/bgp/caf\\xe9.ivy: " in written.path.read_text(encoding="utf-8")
+
+
 class TestLintScopeFilter:
     def test_repo_root_ivy_files_excluded(self, tmp_path):
         """Scratch .ivy files at repo root are NOT included in the lint pass."""
@@ -1092,7 +1145,7 @@ class TestTheSharedBuilder:
         def no_space(path, payload):
             raise OSError(28, "No space left on device")
 
-        monkeypatch.setattr(_store, "_replace_atomic", no_space)
+        monkeypatch.setattr(_store, "replace_file", no_space)
 
         write = build.record_summary(self.PAYLOAD, self.SID)
 
@@ -1156,7 +1209,7 @@ class TestTheSharedBuilder:
         with pytest.raises(helpers.GitBudgetSpent):
             helpers.find_modified_ivy_files(self.PAYLOAD, budget_s=0.3)
 
-        # One call, guarded inside the budget; the other two are never made.
+        # One call, guarded inside the budget; the other is never made.
         assert len(guards) == 1
         assert 0 < guards[0] <= 0.3
 
@@ -1167,7 +1220,7 @@ class TestTheSharedBuilder:
         guards = self._a_git_that_never_answers(monkeypatch, helpers)
 
         assert helpers.find_modified_ivy_files(self.PAYLOAD) == []
-        assert guards == [2.0, 2.0, 2.0]
+        assert guards == [2.0, 2.0]
 
     def test_within_its_budget_the_file_list_is_what_it_is_without_one(
         self, monkeypatch, tmp_path

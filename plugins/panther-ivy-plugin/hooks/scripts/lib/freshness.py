@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from lib.workspace_root import load_ivyworkspace
+from lib.workspace_root import load_ivyworkspace, marker_may_be_planted
 
 _INDEX_DIR_NAME = ".ivy-index"
 _MANIFEST_NAME = "manifest.json"
@@ -417,14 +417,18 @@ def _has_a_marker(folder: str) -> bool:
     return True
 
 
-def _folders_with_a_marker(workspace_root: str) -> List[str]:
+def _folders_with_a_marker(root: str) -> List[str]:
     """The folders whose markers say what the workspace excludes.
 
     The root, a folder above it whose marker gives this root by its offset, and each
-    protocol's folder, by name.
+    protocol's folder, by name. A marker that another user may have put there is passed
+    over, as in the engine, which warns of it.
+
+    Args:
+        root: The workspace root with no link on the way to it: the engine works there, so
+            who owns a link to it, and where an offset leads, is asked there too.
     """
-    root = os.path.realpath(workspace_root)
-    folders = [workspace_root]
+    folders = [root]
     for above in map(str, Path(root).parents):
         try:
             data = load_ivyworkspace(above)
@@ -432,17 +436,23 @@ def _folders_with_a_marker(workspace_root: str) -> List[str]:
                 folders.append(above)
         except (AttributeError, TypeError, ValueError, RecursionError):
             continue  # it names no root, so not this one
-    protocol_testing = os.path.join(workspace_root, "protocol-testing")
+    protocol_testing = os.path.join(root, "protocol-testing")
     try:
         names = sorted(os.listdir(protocol_testing))
     except OSError:
         names = []
-    folders += [
+    protocols = [
         os.path.join(protocol_testing, name)
         for name in names
         if not name.startswith(".") and name not in NO_PROTOCOLS_NAMES
     ]
-    return [folder for folder in folders if _has_a_marker(folder)]
+    return [
+        folder
+        for those, of_a_protocol in ((folders, False), (protocols, True))
+        for folder in those
+        if _has_a_marker(folder)
+        and not marker_may_be_planted(Path(folder), of_a_protocol=of_a_protocol)
+    ]
 
 
 def workspace_exclude_paths(workspace_root: str) -> Tuple[str, ...]:
@@ -461,11 +471,12 @@ def workspace_exclude_paths(workspace_root: str) -> Tuple[str, ...]:
         The folders relative to *workspace_root*, each once: the root's marker's first,
         then the protocols' by name.
     """
+    root = os.path.realpath(workspace_root)
     return tuple(
         dict.fromkeys(
             place
-            for folder in _folders_with_a_marker(workspace_root)
-            for place in _exclusions_of_a_marker(folder, workspace_root) or ()
+            for folder in _folders_with_a_marker(root)
+            for place in _exclusions_of_a_marker(folder, root) or ()
         )
     )
 
@@ -571,10 +582,11 @@ def excluded_folders_changed(
     no_longer = _that_count(dropped)
     if no_longer:
         changes.append(f"no longer excluded: {no_longer}")
+        root = os.path.realpath(workspace_root)
         faulty = [
-            os.path.relpath(os.path.join(folder, _MARKER_NAME), workspace_root)
-            for folder in _folders_with_a_marker(workspace_root)
-            if _exclusions_of_a_marker(folder, workspace_root) is None
+            os.path.relpath(os.path.join(folder, _MARKER_NAME), root)
+            for folder in _folders_with_a_marker(root)
+            if _exclusions_of_a_marker(folder, root) is None
         ]
         if faulty:
             changes.append(f"faulty and excluding nothing: {', '.join(faulty)}")

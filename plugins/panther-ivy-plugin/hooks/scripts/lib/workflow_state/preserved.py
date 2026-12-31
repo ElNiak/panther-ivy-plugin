@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from lib.workflow_state.context import _state_dir, home_label
+from lib.workflow_state.pointer_resolver import in_its_protocol
 from lib.workflow_state.record_schema import PRESERVED_DIR, PRESERVED_SUB_KINDS
 
 #: Every reason starts so; a pointer is a dict.
@@ -51,9 +52,11 @@ def write_once(folder: Path, name: str, content: bytes) -> Path:
         The file's absolute path.
 
     Raises:
-        OSError: The folder could not be made or the file not written.
+        OSError: The folder could not be made or the file not written, or a link takes it out of
+            its protocol's folder.
     """
     path = folder / name
+    in_its_protocol(str(path))
     if path.exists():
         return path.resolve()
     folder.mkdir(parents=True, exist_ok=True)

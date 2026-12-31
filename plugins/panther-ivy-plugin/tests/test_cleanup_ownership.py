@@ -593,7 +593,7 @@ class TestPsSnapshot:
         def _raise(*args, **kwargs):
             raise failure
 
-        monkeypatch.setattr(mod.subprocess, "run", _raise)
+        monkeypatch.setattr(subprocess, "run", _raise)
 
         assert mod._ps_snapshot() is None
         assert any("ps unavailable" in w for w in warnings), warnings
@@ -614,10 +614,10 @@ class TestPsSnapshot:
             seen["argv"] = argv
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
-        monkeypatch.setattr(mod.subprocess, "run", _capture)
+        monkeypatch.setattr(subprocess, "run", _capture)
         mod._ps_snapshot()
 
-        assert seen["argv"] == ["ps", "-axo", "pid,ppid,command"]
+        assert seen["argv"] == ["ps", "-axo", "pid,ppid,command", "-ww"]
         assert seen.get("timeout") == 2
         assert seen.get("env", {}).get("LC_ALL") == "C"
 
@@ -637,7 +637,7 @@ class TestPsSnapshot:
         def _fake(argv, **kwargs):
             return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="")
 
-        monkeypatch.setattr(mod.subprocess, "run", _fake)
+        monkeypatch.setattr(subprocess, "run", _fake)
 
         assert mod._ps_snapshot() == {
             "100": ("1", "/sbin/launchd"),

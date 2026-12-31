@@ -138,7 +138,9 @@ def _git(
     """Run ``git -C <repo> <args>`` and return the completed process.
 
     Git runs in this process's environment without ``GIT_DIR`` and
-    ``GIT_WORK_TREE``: an inherited one can name another repository.
+    ``GIT_WORK_TREE``: an inherited one can name another repository. It starts no file system
+    monitor, whose command the repository's own configuration names, and it uses no bare
+    repository, which can have come along in a clone with a configuration of its own.
 
     Args:
         repo: Directory to run git in.
@@ -147,19 +149,53 @@ def _git(
         env: Variables to add to that environment.
 
     Returns:
-        The completed process; the caller checks ``returncode``.
+        The completed process; the caller checks ``returncode``, which is git's 128 when
+        ``repo`` lies in a bare repository.
     """
+    bare = _bare_repository_around(repo)
+    if bare is not None:
+        said = f"fatal: {bare} is a bare repository, which is not used"
+        return subprocess.CompletedProcess(
+            ["git", *args], 128, b"" if binary else "", said.encode() if binary else said
+        )
     inherited = {
         name: value
         for name, value in os.environ.items()
         if name not in ("GIT_DIR", "GIT_WORK_TREE")
     }
     return subprocess.run(
-        ["git", "-C", str(repo), *args],
+        [
+            "git",
+            *("-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false"),
+            *("-C", str(repo)),
+            *args,
+        ],
         capture_output=True,
         text=not binary,
         env={**inherited, **(env or {})},
     )
+
+
+def _bare_repository_around(folder: str | Path) -> str | None:
+    """The bare repository that git would find from ``folder``, as it goes up.
+
+    ``hooks/scripts/lib/git_env.py`` has the same function. This script runs without the hooks'
+    library, so it has its own (``tests/test_git_reads_take_no_lock.py`` asks both the same).
+    """
+    place = os.path.realpath(folder)
+    while not os.path.lexists(os.path.join(place, ".git")):
+        held = {
+            name
+            for name in ("HEAD", "objects", "refs", "commondir")
+            if os.path.lexists(os.path.join(place, name))
+        }
+        if held >= {"HEAD", "objects", "refs"} or held >= {"HEAD", "commondir"}:
+            return place
+        above = os.path.dirname(place)
+        if above == place:
+            return None
+        place = above
+    return None
 
 
 def _one_line(text: str | bytes) -> str:

@@ -69,6 +69,8 @@ def session_fields(ivy_files: list[str], hook_input: dict) -> dict[str, str]:
         issues = check_lint(content)
         if issues:
             shown = os.path.relpath(path, root) if root else path
+            # The summary is UTF-8 text; a name that is not is shown with its bytes spelled out.
+            shown = shown.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
             lint.append(f"  - {shown}: {', '.join(issues)}")
         for key, n in count_claims(content).items():
             claims[key] += n

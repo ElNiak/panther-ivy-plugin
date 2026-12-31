@@ -73,6 +73,11 @@ class Skip(NamedTuple):
 #: Skips that rest on a fact of the machine or the checkout, each with the fact.
 MACHINE_FACTS: dict[Skip, str] = {
     Skip(
+        "test_shared_folders.py",
+        "TestAWalkThroughASharedFolder.test_a_folder_on_a_search_path_may_hold_a_folder_of_roots",
+        "len(set(refused)) < 2",
+    ): "the system's folders hold either only folders of root's, or none does",
+    Skip(
         "_parity.py", "engine_absent", "os.environ.get(ABSENCE_VARIABLE) == '1'"
     ): "the run states that the engine is absent; an unstated absence fails",
     Skip(
@@ -100,6 +105,15 @@ MACHINE_FACTS: dict[Skip, str] = {
         "not other_case.exists()",
     ): "this disk tells two spellings apart, so there is no second one to test",
     Skip(
+        "test_log_dir_parity.py", "_laid_out", "not link.is_symlink()"
+    ): "this disk tells two spellings apart, so there is no second one to test",
+    Skip(
+        "test_shared_folders.py",
+        "TestAWalkThroughASharedFolder"
+        ".test_a_folder_on_a_search_path_that_cannot_be_listed_is_refused",
+        "os.geteuid() == 0",
+    ): "root lists every folder, so one that cannot be listed by its mode cannot be staged",
+    Skip(
         "test_hooks_json_contract.py",
         "TestEveryRegisteredScriptIsTracked"
         ".test_committed_hooks_json_registers_no_untracked_script",
@@ -118,6 +132,26 @@ MACHINE_FACTS: dict[Skip, str] = {
         "test_a_tickets_folder_that_cannot_be_listed_is_not_a_clean_answer",
         "os.geteuid() == 0",
     ): "root lists every folder, so one that cannot be listed by its mode cannot be staged",
+    Skip(
+        "test_shared_folders.py",
+        "TestAWalkThroughASharedFolder.test_python_and_the_shell_give_one_answer",
+        "os.getuid() == 0 and (case.link == '/usr' or case.stranger or case.owner)",
+    ): "root's folder is no other user's when root runs the test",
+    Skip(
+        "test_shared_folders.py",
+        "not_as_root",
+        "os.getuid() == 0",
+    ): "a real folder of root's counts for every user, so none of another user can be staged",
+    Skip(
+        "test_freshness.py",
+        "test_a_marker_that_another_user_may_have_put_there_is_passed_over_as_in_the_engine",
+        "os.getuid() == 0",
+    ): "a real folder of root's counts for every user, so none of another user can be staged",
+    Skip(
+        "test_log_dir_parity.py",
+        "test_the_shell_passes_over_a_temporary_folder_that_is_none",
+        "os.geteuid() == 0 and named in ('read-only', 'no-way-in')",
+    ): "root writes to every folder, so one that its mode closes cannot be staged",
     Skip(
         "test_start_ivy_server.py",
         "test_a_session_folder_that_cannot_be_written_stops_no_server",

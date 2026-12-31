@@ -260,9 +260,10 @@ waiting for your next message.
 
 | What you see | What to do |
 |---|---|
-| No `[ivy-indexing]` line of the two in [Before you start](#before-you-start), or a tool call fails | Say "the tools are broken". The plugin sends it to the triage specialist, which runs a health runbook. Do not restart anything by hand first. |
+| No `[ivy-indexing]` line of the two in [Before you start](#before-you-start), or a tool call fails | Say "the tools are broken", or type `/ivy triage`. The plugin sends it to the triage specialist, which runs a health runbook. Do not restart anything by hand first. |
 | Answers look stale, or the model holds no files | Say "the index looks stale". No reconnect is needed after the new index is built, unless the server's first load of the stored indexes failed. `ivy_status(mode="health")` shows that failure; type `/mcp` then and reconnect the server. |
 | The state row names a protocol you did not mean | Name the one you want in a sentence ("work on minip"). Naming a protocol that is a workspace group sets the workspace, and the plugin prints its `[ivy-scope]` line. The session's first card lists the workspace's groups when none is set, and `ivy_workspace(action="list")` returns them. |
+| The plugin finds no workspace, though the folder holds `.ivyworkspace` or `protocol-testing/` | Every user of the machine may write to that folder, so the launchers and hooks run nothing from it: another user could have added a program there. The server's log has a line that begins with `Not used, because other users may write there`. Close the folder with `chmod o-w <folder>`, or work in a folder of your own. If the line says that a folder is not yours, another user owns the checkout or a folder above it, and naming the workspace does not help: use a checkout that is not below that folder. A real folder that root made counts like your own. If the drive shows every folder as open and nobody else can really write there, as with a Windows drive under WSL, set `IVY_WORKSPACE_ROOT` to the folder that holds `protocol-testing/` or `.ivyworkspace` before you start Claude Code. The launchers look at the checkout, the engine, Serena and their program folders, and not at what lies deeper. On a drive that shows another owner than you for everything, this does not help. |
 | At the start of a session you are asked to resume, switch or go idle | Earlier work in this workspace was not finished: your own interrupted session, or another session's work here in the last two hours. Answer in the panel, or type its typed form: `/ivy resume` to continue, `/ivy <intent> <protocol>` for something else, `/ivy stop` to end it. You are asked because the record shows a phase ended but cannot show whether the work did. |
 | A turn ends on a gate's verdict or on a question, not on the next step | Answer it, or send any message to continue. A held gate waits for accept or fix. |
 | At step 5, coverage reads zero, an empty scope, or the clause as uncovered | The layer carries no `[minip1:2.1]` tag. Ask the builder to tag the assertion that encodes the clause. Elsewhere, zero coverage with tags present in the model means a wedged server: say "the tools are broken". |
@@ -416,6 +417,7 @@ WARN: <cause> | [ivy-…] <message> -> model <size>
 | `[ivy-drift]` | around a model edit or a verification | A model edit made the protocol's last recorded result stale |
 | `[ivy-block]` | before a shell command | Ivy was run directly; the plugin's own tool does the same with structured output |
 | `[ivy-question]` | after you answer a question | Your answer was recorded |
+| `[ivy-prompt]` | at your prompt, and before a specialist or a critic starts | The whole prompt was saved on disk; see [What the plugin records and shows](#what-the-plugin-records-and-shows) |
 | `[ivy-session]` | end of a turn | The turn was recorded, and where the session summary is |
 | `[ivy-summary]` | end of the session | The session summary was written |
 | `[ivy-noop]` | any | A hook ran and had nothing to do; you can ignore these |
@@ -604,6 +606,43 @@ through its option.
 When the plugin classifies a request you made in prose, it records the typed form it chose and the
 opening of your message, at most 512 bytes, in the protocol's journal on disk. These records are
 what the plugin's routing is measured against.
+
+While a workflow is active, the plugin also saves every prompt you type, whole, and the line reads:
+
+```text
+[ivy-prompt] recorded 1 prompt (212 B) to <protocol>/.panther-ivy/preserved/prompt/<digest>
+```
+
+The other records of the work lie beside it, in the same `.panther-ivy/` folder of the protocol:
+what the agents were asked and replied, what the tools returned, your answers and the reasons for
+them, tickets and efforts. No option switches this off, and git does not ignore these files. **Look
+through `.panther-ivy/` before you commit or publish a protocol's folder**, above all after a prompt
+that held something private.
+
+If `.panther-ivy`, or a folder in it, is a link that leads out of it, or if the repository brought the
+protocol's folder along as a link that leads out of the workspace, a citation is not resolved through
+that link, and the text of a prompt or an output is not stored behind it: the line then says
+`not preserved` and why. The plugin's hooks still read and write the journal, the active workflow,
+tickets and records behind the link. The ivy-tools server refuses them and names the link, so put the
+folder itself in the link's place.
+
+With or without a workflow, the session's log folder, `.observability/sessions/<session id>/` in the
+workspace, keeps the first 100 characters of each prompt, the first 200 of each Bash command, and
+the path of each file read or written. It also keeps the first 500 characters of a failed tool's
+error, the first 200 of each web address, and for each `ivy-tools` call the first 200 characters of
+each parameter and the first 4,096 of the reply. The plugin option `observability_enabled`, set to
+off, switches this log off.
+
+If the repository brought `.observability` along as a link that leads out of the workspace, the log
+folder is below the temporary folder instead. A link that you made yourself is followed, but when git
+gives no answer, the link is not followed. A hook waits 1.5 seconds for each of git's answers and a
+server 10. So with a link of your own that leads out and a very slow git, some hook records can be in
+the temporary folder while the server's log is where the link leads. To avoid that, name the folder in
+`IVY_OBSERVABILITY_DIR` instead of making a link.
+
+A few small files stand in the temporary folder `/tmp`, such as the one that holds the session's id.
+On a computer that you share with other users, set `IVY_LSP_RUNTIME_DIR` to a folder that only you
+can open.
 
 At each turn end of a session that touches Ivy, the plugin keeps a session summary on disk, and the
 turn-end line names its file. The model never sees it.

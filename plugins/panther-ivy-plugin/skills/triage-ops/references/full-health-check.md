@@ -117,6 +117,13 @@ done
 The listing covers this workspace root's Session folders only. A server another root's session
 launched is not on it; run the check from that root to list those.
 
+A link that the repository holds, or of which git gave no answer, is not followed when it leads out of the
+workspace. So when the listing is empty and `.observability` or `.observability/sessions` is a link, set
+`sessions` to `${TMPDIR:-/tmp}/ivy-observability-$(id -u)/sessions`. Do that outside the Bash sandbox: inside it
+`TMPDIR` is not the one of the servers and hooks. If another user holds that name, the folders are in
+`${CLAUDE_CONFIG_DIR:-$HOME/.claude}/panther-ivy-plugin/observability/sessions`. A server's log there names the
+folder it is in.
+
 Names are `<mode>-<wshash>-<session id>-<pid>.pid`, each in its own session's folder.
 `UNKNOWN` means `ps` cannot see processes here (the Bash sandbox): it is not death.
 
@@ -264,7 +271,7 @@ Verify, step by step:
 
 - **Step 1:** Cross-check the `CLI Tools` section of the capabilities reply against the `### Ivy install` record. `cli_tools` reports what the MCP server's own interpreter can import, so do not test it with `which` or this shell's `python3` — that is a different interpreter. Instead: (a) if the `CLI Tools` section marks `ivy_check` `[+]`, confirm the install record's `origin` is non-null, and run via Bash `ls -l '<origin>'` to confirm that file exists; (b) recompute `match` from the two paths without importing anything — run via Bash `o=$(realpath '<origin>') && r=$(realpath '<canonical_root>') && case "$o" in "$r"/*) echo True ;; *) echo False ;; esac` — and compare it with the install record's `match`. If `realpath` reports a missing file, count that as a `match` of false. A `match` of false, reported or recomputed, caps Step 1 at WARN: quote `origin`, `canonical_root` and `process`. Verify the `MCP Tools (N)` heading has N >= 10.
 - **Step 2:** Read the `.ivy` file. Count lines starting with `type `, `relation `, `function `, `action `, `object `, `module `, `instance `, `individual `. Compare your count against the LSP symbol count.
-- **Step 3:** Run via Bash: `ps -p $$ > /dev/null 2>&1 || echo "ps cannot see processes here: every verdict below is UNKNOWN"; for f in "${IVY_OBSERVABILITY_DIR:-${IVY_WORKSPACE_ROOT:-<workspace root>}/.observability}/sessions"/*/*.pid; do [ -f "$f" ] || continue; pid=$(cat "$f"); ps -p "$pid" -o pid=,command= 2>/dev/null && echo "ALIVE $f" || echo "DEAD-OR-UNKNOWN $f"; done` — verify PID liveness yourself (this workspace root's Session folders only).
+- **Step 3:** Run via Bash: `ps -p $$ > /dev/null 2>&1 || echo "ps cannot see processes here: every verdict below is UNKNOWN"; for f in "${IVY_OBSERVABILITY_DIR:-${IVY_WORKSPACE_ROOT:-<workspace root>}/.observability}/sessions"/*/*.pid; do [ -f "$f" ] || continue; pid=$(cat "$f"); ps -p "$pid" -o pid=,command= 2>/dev/null && echo "ALIVE $f" || echo "DEAD-OR-UNKNOWN $f"; done` — verify PID liveness yourself (this workspace root's Session folders only; when `.observability` or `.observability/sessions` is a link and nothing is listed, those that Step 3 above names).
 - **Step 4:** Use Grep to search the log (the `log=` path in the step's output, the reviewed session's own) for `Indexed.*files.*symbols` — verify the indexing milestone exists.
 - **Step 5:** Read the `.ivyworkspace` file. Count layers and compare against the reply's `Staging Health` section.
 - **Step 6:** Read the `.ivy` file. Verify it starts with `#lang ivy1.7`. Count `include ` lines — if the file has 5+ includes and diagnostics reported 0 issues, note that as validated.

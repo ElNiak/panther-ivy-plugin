@@ -315,8 +315,9 @@ def test_append_quarantines_corrupt_journal_instead_of_overwriting(tmp_path, cor
     ), f"the operator must be told where the bytes went; got {warnings}"
 
 
-#: A payload the C parser reads and the dumper cannot write back.
-_DEEP = "{deep: " + "[" * 3000 + "]" * 3000 + "}"
+#: A payload the C parser reads and the dumper cannot write back. libyaml reads at most
+#: 1000 levels from version 0.2.6 on.
+_DEEP = "{deep: " + "[" * 900 + "]" * 900 + "}"
 
 
 def test_append_moves_a_journal_it_cannot_write_back_aside(tmp_path):

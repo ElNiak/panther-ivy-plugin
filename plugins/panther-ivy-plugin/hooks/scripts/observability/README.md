@@ -31,7 +31,10 @@ conventions and exemption rationale.
 
 One directory per session, one precedence for finding it (journal map ticket
 10, landed by 18 on 2026-09-22): `$IVY_OBSERVABILITY_DIR/sessions/<id>/`,
-else `$IVY_WORKSPACE_ROOT/.observability/sessions/<id>/`, else the tempdir.
+else `$IVY_WORKSPACE_ROOT/.observability/sessions/<id>/`, else the tempdir,
+`$TMPDIR/ivy-observability-<user id>/sessions/<id>/`. The second is skipped
+when a link that the repository holds, or of which git gave no answer, leads
+`.observability` out of the workspace; the server's log says so.
 The engine's `resolve_session_log_dir` (`ivy_lsp/infra/observability/session.py`)
 states it; the hooks' `lib.hook_utils.resolve_log_dir` mirrors it, pinned by
 `tests/test_log_dir_parity.py`. Three spawn paths write there:
@@ -163,7 +166,7 @@ docstring, and every resolver is a mirror or a caller of it:
 3. `CLAUDE_SESSION_ID`
 4. `CLAUDE_CODE_SESSION_ID` (Claude Code's own variables, this process's environment)
 5. `<Claude Code config dir>/sessions/<parent pid>.json` (Claude Code's own record of the process that spawned this one; trusted only when its `procStart` is that live process's start time — Statusline Repair 61)
-6. `/tmp/ivy-session-<hash of the resolved workspace root>.id` (bootstrap hint; last fallback)
+6. `/tmp/ivy-session-<hash of the resolved workspace root>.id` (bootstrap hint; last fallback; read only when it is a file of this user that holds one plain id)
 7. unresolved (never the string `unknown` as an id)
 
 Step 5 is what gives the LSP `.lsp.json` launches its own session's id:

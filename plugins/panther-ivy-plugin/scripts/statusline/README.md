@@ -256,8 +256,10 @@ This session's two files are in its **Session folder**, the folder its records a
 `<root>/.observability/sessions/<sid>/`, where `<root>` is the launcher's root. That root is the
 Workspace root, except from a directory four or more levels below a protocol directory, or inside a
 `panther_ivy` checkout outside PANTHER, where it is the protocol directory. The renderer finds the
-folder in bash (`workspace.sh::statusline_session_folder`), by the same rule as the hooks, and never
-in the temp directory. The files carry `version: 1` and no `root`. The current-test file keeps one
+folder in bash (`workspace.sh::statusline_session_folder`), by the same rule as the hooks. It is in the
+temp directory only when a link that the repository holds, or of which git gave no answer, leads
+`.observability` out of the workspace
+(`session-folder.sh`). The files carry `version: 1` and no `root`. The current-test file keeps one
 entry per group, `{"version": 1, "groups": {"<group>": {"test_file": {...}}}}`, so after a switch
 the bar shows the new group's test. Both files last as long as the Session folder.
 
@@ -304,9 +306,9 @@ directory once every root stamped in it is gone.
 ## Render cost
 
 There is no millisecond budget. With all three files present, one render runs `jq` five times
-(stdin, the selection, the session file, the group file and the current-test file) and `shasum`
-once (the Workspace root is hashed once, for the group file). It runs `dirname` once for its own
-directory, plus once for each level it climbs to the Workspace root, so three times from a protocol
+(stdin, the selection, the session file, the group file and the current-test file) and `shasum`,
+or `sha1sum` where `shasum` does not answer, once (the Workspace root is hashed once, for the group
+file). It runs `dirname` once for its own directory, plus once for each level it climbs to the Workspace root, so three times from a protocol
 directory; the walk that finds the Session folder takes each parent by parameter expansion and runs
 none.
 It runs no `python` and no `cut`. `tests/statusline/run-tests.sh` pins exactly these counts, per
@@ -319,7 +321,8 @@ two halves, not their sum.
 ## Debugging
 
 1. To see the raw cache, first get the `<hash>` with
-   `printf '%s' "$(cd <workspace root> && pwd -P)" | shasum -a 1 | cut -c1-12`. Then run
+   `printf '%s' "$(cd <workspace root> && pwd -P)" | shasum -a 1 | cut -c1-12`
+   (`sha1sum` where `shasum` does not answer). Then run
    `ls -R ~/.claude/panther-ivy-plugin/cache/<hash>/` and `cat` the group file. This session's
    files are `statusline-session.json` and `statusline-current-test.json` in its Session folder,
    `<root>/.observability/sessions/<sid>/` (or under `$IVY_OBSERVABILITY_DIR`).
@@ -344,6 +347,7 @@ scripts/statusline/
 ├── cache.sh         # sourced: cache paths and the one-jq-pass-per-file loader
 ├── colors.sh        # sourced: ANSI and emoji constants
 ├── workspace.sh     # sourced: the Workspace root and the selected group
+├── session-folder.sh # sourced by workspace.sh and the launchers: a link that git holds is not followed
 ├── segments/
 │   ├── protocol.sh
 │   ├── workflow.sh

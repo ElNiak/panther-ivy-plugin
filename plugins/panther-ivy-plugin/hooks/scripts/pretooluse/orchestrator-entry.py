@@ -26,9 +26,11 @@ is loaded, a prose turn (the slot ``CLASSIFICATION_OWED``, recorded by
 ``.ivy`` write: until ``record/typed-twin.py`` sees the row land, every other such call is denied
 with ``CLASSIFICATION_DENY_REASON`` (39's P1), which names the append. The append itself passes,
 and so does every call in plan mode (read from the payload at each call, so a turn that leaves
-plan mode meets the backstop at its next call). ``record/agent-dispatch.py`` holds a plugin agent's
-dispatch the same way. Both denies start ``[ivy-entry] Denied:``, which is how a route probe's
-judge skips a held call rather than ending its window there (37's R8).
+plan mode meets the backstop at its next call). A ``.ivy`` write passes too while this session
+certainly has no ivy-tools server running, since only that server can write the row.
+``record/agent-dispatch.py`` holds a plugin agent's dispatch the same way. Both denies start
+``[ivy-entry] Denied:``, which is how a route probe's judge skips a held call rather than ending
+its window there (37's R8).
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ from lib.hook_utils.session import payload_session_id  # noqa: E402
 from lib.orchestrator_entry import (  # noqa: E402
     CLASSIFICATION_DENY_REASON,
     DENY_REASON,
+    IVY_TOOLS_PREFIX,
     classification_pass,
     ivy_edit_path,
 )
@@ -54,7 +57,6 @@ from lib.side_state import (  # noqa: E402
 )
 
 _EVENT = "PreToolUse"
-_IVY_TOOLS_PREFIX = "mcp__plugin_panther-ivy-plugin_ivy-tools__"
 
 
 def main() -> None:
@@ -67,7 +69,7 @@ def main() -> None:
             return
         subject = os.path.basename(path)
     else:
-        subject = tool[len(_IVY_TOOLS_PREFIX):] if tool.startswith(_IVY_TOOLS_PREFIX) else tool
+        subject = tool[len(IVY_TOOLS_PREFIX):] if tool.startswith(IVY_TOOLS_PREFIX) else tool
 
     if "agent_id" in data:
         emit_noop(_EVENT, f"{subject}: a subagent's call; the entry backstop judges the main thread only")

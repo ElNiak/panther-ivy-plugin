@@ -2797,6 +2797,27 @@ records (0001, 0016, 0019).
   `log_event._maybe_rotate`, `_retire_legacy_deny_counter`.
 
 ### Fixed
+- **A server that is down no longer keeps the agent that repairs it from starting.** A request in your own words waits
+  for its classification row, which only the `ivy-tools` server writes. While this session certainly has no such server
+  running, an edit of a `.ivy` file and the start of an agent are now allowed; the hold is back with the server, and it
+  stands wherever the state cannot be told. A dead server whose process number went to another program holds nothing.
+  The refusal also names `/ivy triage`, which needs no row.
+- **A system without `shasum` gets its server.** The launcher takes `sha256sum` instead, and without either it starts
+  the server and says in its log what is missing. The status bar takes `sha1sum`. A `shasum` that is there but does not
+  run, as one without its Perl, counts as missing.
+- **A hook that only reads git no longer takes the index lock**, so your own `git add` or `git commit` beside it does not
+  fail on `index.lock`. The session summary asks `git status` for changed files, because `git diff` writes the index.
+  Like the other hooks, it no longer follows a `GIT_DIR` or `GIT_WORK_TREE` of your shell; your git configuration, also
+  one named by `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_COUNT` or `git -c`, applies to every hook, and so does
+  `GIT_DISCOVERY_ACROSS_FILESYSTEM`.
+- **A changed file whose name is not UTF-8 no longer stops a hook.** The summary shows such a name with its bytes
+  spelled out.
+- A specialist is told the whole path of the journaling contract. It was given `${CLAUDE_PLUGIN_ROOT}`, which nobody
+  fills in inside a hook's text.
+- `/injections` and `/hook-outcomes` read a session id given as their first argument. They read `$1`, which is the
+  second one.
+- The user guide says that whole prompts are saved during a workflow, where they and the other records lie, and what
+  the event log keeps.
 - The commands `/set-workspace` and `/clear-workspace`, the README files, the user guide and the tool catalog say what
   a workspace scope does: replies name its group, include-name collisions are ranked by it and `ivy_rfc` shows its
   model. They said that verification, diagnostics and coverage always follow it; an answer covers the scope alone only
@@ -3903,7 +3924,67 @@ records (0001, 0016, 0019).
   compares both references with the engine.
 - The texts of `/set-workspace` give the starter workspace group its present name, `new_prot`.
 
+### Security
+- **No text from outside reaches Python as source.** `scripts/workspace-common.sh` pasted paths and the content of
+  `/tmp/ivy-session-<hash>.id` into the programs it gave to Python, so another user of the machine could run code
+  through a planted file. Each program is now fixed text that gets its values as arguments, and Python no longer takes
+  modules from the folder a server starts in, nor in the commands that the skills give.
+- **A file in a folder that all users can write to is read only when it is yours.** The session id file, the port file
+  and the Language Server pointer in the temporary folder are read only when they are regular files of the same user
+  that have no second name, and an id only when it is a plain name; they are written without following a link. On a
+  computer that you share with other users, set `IVY_LSP_RUNTIME_DIR` to a folder that only you can open. A folder for
+  logs that another user placed there is passed over.
+- **A folder that all users can write to is not taken for a workspace, and the launchers and hooks run nothing from
+  it**, with or without the sticky bit of `/tmp`. The search for a workspace, a checkout, an engine or a `.venv` passes
+  it over, and a checkout that stands in it counts only when that is your own, your own link to a folder of yours, or a
+  real folder of root's, which another user cannot normally make. A link or a file of root's does not count. The
+  same holds for each folder above the checkout that stands in an open folder. A root that you name is asked on the path
+  as you write it and as it really is, not at links in between; one with `..` directly behind a link is not used to find
+  code, and the log says so; the same holds for the program folder of an engine that `IVY_LSP_DEV_ROOT` names. A session that starts in a folder through a link starts in the real folder, whoever
+  made the link. For the engine and Serena the launchers look above the real folder first and then above the link, where
+  the same rule holds. The workspace itself is looked for above the real folder: when it lies above the link, name it in
+  `IVY_WORKSPACE_ROOT`. The launchers look at the checkout, its `ivy`, the engine and its `ivy_lsp`, Serena and its `src`, and the program
+  folders (`.venv` and `.venv-3.11`, their `bin` and the program in it). They do not look at what lies deeper. The
+  server still gets the folder that the session starts in as its place to work. The launcher's log names what was not
+  used, or says that `find`, which the check needs, is missing. A link of your own
+  that stands in a closed folder below the checkout is followed when it leads to a closed folder, so know who owns the
+  place that it leads to. If your own workspace is such a folder, close it with `chmod o-w <folder>`.
+- **A way out for a drive that shows every folder as open**, only where nobody else can really write: set
+  `IVY_WORKSPACE_ROOT` to the folder that holds `protocol-testing/` or `.ivyworkspace`. Of the folders above only those
+  of another user are then refused, and a folder that goes on `PATH` or `PYTHONPATH` also when anything directly in it
+  is another user's. On a drive that shows another owner than you for everything, this does not help. Nor does it when
+  the checkout, or a folder above it, is another user's in an open folder: the launcher's log then says so.
+- **A git call that only reads starts no file system monitor**, a command that a repository's own configuration can
+  name, and asks no bare repository. A clone can hold a folder that git takes for one, and the configuration in it can
+  name any command. That holds for the hooks, the launchers, the status line and the snapshot script.
+- **A link that a repository brought along does not lead the log folder out of the workspace.** When `.observability` or
+  a folder in it is a symbolic link that git holds, and it leads out, the session's files go to the temporary folder, as
+  they do without a workspace. The engine writes to the same folder. A link that you made yourself is followed; when
+  git gives no answer, the link is not followed. The index `by-start` is not used when it is a link, and the record
+  of removed folders is not written through one.
+- **A citation is not resolved through a link that leads out of a protocol's own `.panther-ivy/`**, nor through one that
+  the repository brought along and that leads out of the workspace, and the text of a prompt or an output is not stored
+  behind such a link. The plugin's hooks still read and write the journal, the active workflow, tickets and records
+  behind it. The ivy-tools server refuses them and names the link, so put the folder itself in the link's place. A
+  citation gives a commit by its id only.
+- **The log of a launch without a session is a new file.** Its name in `/tmp` could be foreseen, and a link put there
+  first sent the lines into another file.
+- The lines that the session start writes to Claude Code's environment file quote every value for the shell.
+
 ### Migration notes
+- **Claude Code 2.1.271 or later is needed.** An older one cannot load the plugin, because the option
+  `performance_profile` offers fixed choices.
+- **`uv` and Python 3.11 are needed.** Run `uv python install 3.11` once: the hooks never download Python, and without
+  it no hook runs. Their first start needs the network for two small packages.
+- **Finish or clear a workflow that is still open before you update.** The workflow `scaffold` is now `build`, and a
+  record with the old name is reported as malformed. Start again with `/ivy build <protocol>`.
+- **Choose your workspace again** with `/set-workspace`, or set the option `starting_workspace`. The choice that was
+  stored once for the whole checkout is no longer read.
+- **Models are prepared at the first call that needs one**, not when the server starts. Turn on `enable_prewarm_model`
+  and `enable_prewarm_graph` for the old behaviour.
+- **Log folders stay until together they exceed 10 GB**, no longer for 7 days. `session_folders_cap_gb` sets the limit.
+- The options `statusline_mode` and `statusline_debug` are gone. Set `PANTHER_IVY_STATUSLINE_MODE` and
+  `PANTHER_IVY_STATUSLINE_DEBUG` under `env` in your `settings.json`.
 - **Reconnect `ivy-tools` with `/mcp` in every session that is open during the update.** An MCP server keeps the
   engine it was started with. One from before this release ignores the parameter `action` of `ivy_index`, so a check
   or a stop would start a build. The changes to `hooks.json`, `.mcp.json` and `.lsp.json` take effect at the next

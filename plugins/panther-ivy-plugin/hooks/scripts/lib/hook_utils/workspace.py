@@ -13,10 +13,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from lib.brought_links import brought_link_out
 from lib.plugin_option import plugin_string
+from lib.private_files import is_planted
 from lib.workspace_root import launcher_workspace_root, load_ivyworkspace
 
-from .session import payload_session_id
+from .session import claude_config_dir, payload_session_id
 
 
 _PROJECT_DIR_ENV = "CLAUDE_PROJECT_DIR"
@@ -95,6 +97,33 @@ LOG_DIR_FROM_OVERRIDE = "IVY_OBSERVABILITY_DIR"
 LOG_DIR_FROM_WORKSPACE = "workspace root"
 LOG_DIR_FROM_TEMPDIR = "tempdir"
 
+#: Where a workspace keeps its Session folders.
+_WORKSPACE_SESSIONS = os.path.join(".observability", "sessions")
+
+
+def _temporary_records_root(environ: Mapping[str, str]) -> Path:
+    """The folder of the last level, made or not."""
+    folder = Path(tempfile.gettempdir(), f"ivy-observability-{os.getuid()}")
+    if is_planted(folder):
+        return claude_config_dir(environ) / "panther-ivy-plugin" / "observability"
+    return folder
+
+
+def workspace_sessions_root(workspace: Path) -> Path:
+    """The folder that holds the Session folders of a workspace, without the override.
+
+    Args:
+        workspace: The workspace root.
+
+    Returns:
+        ``<workspace>/.observability/sessions``, or the one of the last level of
+        :func:`resolve_log_dir_with_source` when a link that the repository holds leads that
+        folder out of the workspace.
+    """
+    if brought_link_out(str(workspace), _WORKSPACE_SESSIONS) is None:
+        return workspace / _WORKSPACE_SESSIONS
+    return _temporary_records_root(os.environ) / "sessions"
+
 
 def resolve_log_dir_with_source(
     session_id: str, environ: Mapping[str, str] | None = None
@@ -106,8 +135,15 @@ def resolve_log_dir_with_source(
       2. ``<workspace root>/.observability/sessions/<session_id>/``
       3. ``<tempfile.gettempdir()>/ivy-observability-<user id>/sessions/<session_id>/``
 
+    The second is passed over when a link that the repository holds leads it out of the
+    workspace (:func:`lib.brought_links.brought_link_out`): its author chose where to. A link
+    that the user made is followed.
+
     The user's id is in the last name because the temp folder can be shared,
-    and one user cannot write in the folder another made there.
+    and one user cannot write in the folder another made there. That name can
+    be foreseen. Where it is a link or another user's, the third level
+    is ``<Claude Code's folder>/panther-ivy-plugin/observability/`` instead,
+    which nobody else can write to; its source name stays the same.
 
     The workspace root is :func:`session_root`'s: the walk starts at the
     working directory, except in a SessionEnd hook, where it starts at the
@@ -133,20 +169,12 @@ def resolve_log_dir_with_source(
 
     workspace, _source = session_root(env)
     if workspace is not None:
-        return (
-            str(workspace / ".observability" / "sessions" / session_id),
-            LOG_DIR_FROM_WORKSPACE,
-        )
+        place = os.path.join(_WORKSPACE_SESSIONS, session_id)
+        if brought_link_out(str(workspace), place) is None:
+            return str(workspace / place), LOG_DIR_FROM_WORKSPACE
 
-    return (
-        os.path.join(
-            tempfile.gettempdir(),
-            f"ivy-observability-{os.getuid()}",
-            "sessions",
-            session_id,
-        ),
-        LOG_DIR_FROM_TEMPDIR,
-    )
+    folder = _temporary_records_root(env)
+    return str(folder / "sessions" / session_id), LOG_DIR_FROM_TEMPDIR
 
 
 def resolve_log_dir(session_id: str, environ: Mapping[str, str] | None = None) -> str:

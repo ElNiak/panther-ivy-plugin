@@ -235,4 +235,8 @@ returns, checked in this order:
 `$IVY_OBSERVABILITY_DIR/sessions/<session uuid>/` when that override is
 set; otherwise `<workspace root>/.observability/sessions/<session uuid>/`;
 otherwise `$TMPDIR/ivy-observability-<user id>/sessions/<session uuid>/` when
-no workspace root resolves.
+no workspace root resolves, or when a link that the repository holds, or of
+which git gave no answer, leads
+`.observability` out of the workspace, or
+`<Claude Code config dir>/panther-ivy-plugin/observability/sessions/<session uuid>/`
+when another user holds that name in the temp folder.

@@ -256,7 +256,11 @@ _KNOWN_EVENTS = {
 
 
 def _summarize_tool_input(tool_name: str, tool_input: dict) -> dict:
-    """Produce a privacy-safe summary of tool input."""
+    """Shorten a tool's input to what the event log keeps.
+
+    A shortened input is not a harmless one: the first 200 characters of a Bash command and the
+    whole path of a file can hold something private, and the log keeps them as they are.
+    """
     if tool_name == "Bash":
         return {"command": tool_input.get("command", "")[:200]}
     if tool_name in ("Write", "Edit"):

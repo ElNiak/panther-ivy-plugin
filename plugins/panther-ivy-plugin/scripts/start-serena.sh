@@ -39,7 +39,7 @@ log() { launcher_log "[serena] $*"; }
 # was kept.
 _on_launcher_exit() {
     if [ -z "$LOG_FILE" ] && [ -n "$_LAUNCHER_HELD_LINES" ]; then
-        open_launcher_log "$_NO_SESSION_LOG" 2>/dev/null || true
+        { _can_append "$_NO_SESSION_LOG" && open_launcher_log "$_NO_SESSION_LOG"; } 2>/dev/null || true
     fi
 }
 trap _on_launcher_exit EXIT
@@ -58,7 +58,7 @@ else
 fi
 
 log "Detected workspace: $DETECTED_ROOT (type=$DETECTED_TYPE)"
-export IVY_WORKSPACE_ROOT="$DETECTED_ROOT"
+export_workspace_root
 
 # --- Session ID propagation ---
 # The same delegation as start-ivy-server.sh (journal map ticket 11, landed by
@@ -125,6 +125,7 @@ if [ "$DETECTED_TYPE" = "panther" ]; then
 fi
 
 # --- Resolve ivy-lsp source and ensure ivy_lsp is on PATH ---
+log_passed_over
 resolve_ivy_lsp_source
 
 if [ -n "$IVY_LSP_SRC" ]; then
@@ -137,23 +138,29 @@ fi
 SERENA_SRC=""
 if [ -n "${panther_ivy_dir:-}" ]; then
     candidate="$panther_ivy_dir/submodules/panther-serena"
-    if [ -d "$candidate/src/serena" ]; then
+    if [ -d "$candidate/src/serena" ] \
+        && ! code_may_be_planted "$panther_ivy_dir" "" submodules/panther-serena \
+            submodules/panther-serena/src; then
         SERENA_SRC="$candidate"
     fi
 fi
 
 if [ -z "$SERENA_SRC" ]; then
-    # Walk up looking for panther-serena
-    check="$PWD"
-    depth=0
-    while [ "$check" != "/" ] && [ $depth -lt 10 ]; do
-        candidate="$check/panther/plugins/services/testers/panther_ivy/submodules/panther-serena"
-        if [ -d "$candidate/src/serena" ]; then
-            SERENA_SRC="$candidate"
-            break
-        fi
-        check="$(dirname "$check")"
-        depth=$((depth + 1))
+    # Walk up from the start folder looking for panther-serena
+    for start in "$(real_start_folder)" "$(written_start_folder)"; do
+        check="$start"
+        depth=0
+        while [ "$check" != "/" ] && [ $depth -lt 10 ]; do
+            below="$_PANTHER_IVY_BELOW/submodules/panther-serena"
+            candidate="$check/$below"
+            if [ -d "$candidate/src/serena" ] \
+                && ! code_may_be_planted "$check" "$_PANTHER_IVY_BELOW" "$below" "$below/src"; then
+                SERENA_SRC="$candidate"
+                break 2
+            fi
+            check="$(dirname "$check")"
+            depth=$((depth + 1))
+        done
     done
 fi
 
@@ -168,9 +175,15 @@ log "Using panther-serena: $SERENA_SRC"
 # --- Resolve serena-mcp-server binary ---
 SERENA_BIN=""
 SERENA_VENV="$SERENA_SRC/.venv"
+# An environment that other users may write to is neither used nor filled.
+_SERENA_VENV_PLANTED=""
+if program_may_be_planted "$SERENA_SRC" .venv serena-mcp-server; then
+    _SERENA_VENV_PLANTED=1
+    report_not_used "$PLANTED"
+fi
 
 # 1. Pre-built .venv (most reliable, sandbox-safe)
-if [ -x "$SERENA_VENV/bin/serena-mcp-server" ]; then
+if [ -z "$_SERENA_VENV_PLANTED" ] && [ -x "$SERENA_VENV/bin/serena-mcp-server" ]; then
     SERENA_BIN="$SERENA_VENV/bin/serena-mcp-server"
     log "Using pre-built .venv: $SERENA_BIN"
 # 2. Already on PATH
@@ -178,25 +191,32 @@ elif command -v serena-mcp-server &>/dev/null; then
     SERENA_BIN="$(command -v serena-mcp-server)"
     log "Using PATH: $SERENA_BIN"
 # 3. Try uv sync to populate .venv
-else
+elif [ -z "$_SERENA_VENV_PLANTED" ]; then
     log "serena-mcp-server not found, trying uv sync..."
     # Standard input and output are the server's channel: uv may touch neither.
     if uv sync --project "$SERENA_SRC" </dev/null >>"$LOG_FILE" 2>&1; then
-        if [ -x "$SERENA_VENV/bin/serena-mcp-server" ]; then
+        if program_may_be_planted "$SERENA_SRC" .venv serena-mcp-server; then
+            _SERENA_VENV_PLANTED=1
+            report_not_used "$PLANTED"
+        elif [ -x "$SERENA_VENV/bin/serena-mcp-server" ]; then
             SERENA_BIN="$SERENA_VENV/bin/serena-mcp-server"
             log "uv sync succeeded: $SERENA_BIN"
         fi
     fi
 fi
 
-if [ -z "$SERENA_BIN" ]; then
+if [ -z "$SERENA_BIN" ] && [ -n "$_SERENA_VENV_PLANTED" ]; then
+    _write_text "ERROR: $PLANTED is not used, because other users may write there or put it there"$'\n' >&2 2>/dev/null || true
+    exit 1
+elif [ -z "$SERENA_BIN" ]; then
     log "ERROR: serena-mcp-server not found. Run: cd $SERENA_SRC && uv sync"
     _write_text "ERROR: serena-mcp-server not found. Run: cd $SERENA_SRC && uv sync"$'\n' >&2 2>/dev/null || true
     exit 1
 fi
 
 # Verify ivy_lsp is available (required by Serena's IvyLanguageServer)
-if ! command -v ivy_lsp &>/dev/null && [ ! -x "$SERENA_VENV/bin/ivy_lsp" ]; then
+if ! command -v ivy_lsp &>/dev/null \
+    && { [ -n "$_SERENA_VENV_PLANTED" ] || [ ! -x "$SERENA_VENV/bin/ivy_lsp" ]; }; then
     log "ERROR: ivy_lsp not found. Serena requires ivy_lsp on PATH."
     log "Fix: cd $SERENA_SRC && uv sync"
     _write_text "ERROR: ivy_lsp not found. Serena requires ivy_lsp on PATH."$'\n' >&2 2>/dev/null || true
@@ -205,7 +225,9 @@ if ! command -v ivy_lsp &>/dev/null && [ ! -x "$SERENA_VENV/bin/ivy_lsp" ]; then
 fi
 
 # Ensure ivy_lsp is on PATH (Serena's IvyLanguageServer calls shutil.which("ivy_lsp"))
-export PATH="$SERENA_VENV/bin:$PATH"
+if [ -z "$_SERENA_VENV_PLANTED" ]; then
+    export PATH="$SERENA_VENV/bin:$PATH"
+fi
 
 # --- The Ivy source tree, and a refusal on a copy ---
 # Serena's IvyLanguageServer starts ivy_lsp with this environment, so the Ivy

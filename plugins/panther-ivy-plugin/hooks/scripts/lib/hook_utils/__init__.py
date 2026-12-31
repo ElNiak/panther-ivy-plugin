@@ -81,6 +81,7 @@ from .workspace import (
     selection_file_path,
     session_root,
     session_selection,
+    workspace_sessions_root,
 )
 
 __all__ = [
@@ -148,6 +149,7 @@ __all__ = [
     "declare_session_end",
     "launcher_workspace_root",
     "resolve_log_dir",
+    "workspace_sessions_root",
     "selection_file_path",
     "session_root",
     "session_selection",

@@ -20,6 +20,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests._shared_helpers import commit, git
+
 pytestmark = pytest.mark.unit
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -213,6 +215,127 @@ class TestTheResolver:
         assert pr.resolve("bgp", "journal_row", pointer, _Spent()) == pr.Unresolvable(pr.OUT_OF_TIME)
         assert pr.journal_payload(pointer, _Spent()) == pr.Unresolvable(pr.OUT_OF_TIME)
         assert pr.OUT_OF_TIME == "not resolved: the writer's time budget ran out"
+
+    def test_a_file_at_a_commit_is_read_by_its_id_and_git_says_why_not(self, workspace: Path):
+        (workspace / "notes.md").write_text("one\n")
+        git(workspace, "init", "-q")
+        commit(workspace, "first")
+        head = git(workspace, "rev-parse", "HEAD").strip()
+        (workspace / "notes.md").write_text("two\n")
+
+        def read(sha: str, path: str = "notes.md") -> object:
+            return pr.resolve("bgp", "file", {"path": path, "commit": sha}, _budget())
+
+        assert read(head) == read(head[:8]) == b"one\n"
+        assert read(head, "gone.md") == pr.Unresolvable(
+            f"no gone.md at commit {head} (git show: fatal: path 'gone.md' does not exist in '{head}')"
+        )
+        for no_id in ("HEAD", "--output=ran", "abc"):
+            assert read(no_id) == pr.Unresolvable(f"{no_id!r} is not a commit id (4 to 64 hexadecimal digits)")
+
+    def test_no_bare_repository_in_the_workspace_is_asked(self, workspace: Path):
+        bare = workspace / "bare"
+        for name in ("objects", "refs"):
+            (bare / name).mkdir(parents=True)
+        (bare / "HEAD").write_text("ref: refs/heads/main\n")
+        got = pr.resolve("bgp", "file", {"path": "bare/a.md", "commit": "0123abcd"}, _budget())
+        assert got == pr.Unresolvable(
+            f"file unreadable: git rev-parse: {bare.resolve()} is a bare repository, which is not used"
+        )
+
+    def test_a_git_that_ends_with_the_writers_budget_is_out_of_time(self, workspace: Path, monkeypatch):
+        def failed(*_args, **_options):
+            raise pr.GitFailed("git rev-parse: no answer in 1 seconds")
+
+        class _OneLook:
+            left = [1.0, 1.0, 1.0]
+
+            def remaining(self) -> float:
+                return self.left.pop() if self.left else 0.0
+
+        monkeypatch.setattr(pr, "read_git", failed)
+        got = pr.resolve("bgp", "file", {"path": "a.md", "commit": "0123abcd"}, _OneLook())
+        assert got == pr.Unresolvable(pr.OUT_OF_TIME)
+
+    @pytest.mark.parametrize("name", ["workflow-journal.yaml", "journal-archive", "determinations", "preserved"])
+    def test_nothing_is_read_through_a_link_that_leads_out_of_the_store(self, workspace: Path, tmp_path_factory, name):
+        elsewhere = tmp_path_factory.mktemp("elsewhere")
+        state = _state(workspace)
+        did = "d-0123456789ab"
+        _journal(workspace, [_row("aaaaaaaaaaaa", PAYLOAD)], archive=None if name.endswith("yaml") else "a.yaml")
+        kept = _preserved(workspace, "prompt", b"verify it")
+        (state / "determinations").mkdir()
+        (state / "determinations" / f"{did}.yaml").write_text("{}")
+        (state / name).rename(elsewhere / name)
+        (state / name).symlink_to(elsewhere / name)
+        why = (
+            f"{state / name} is a link that leads out of the protocol's own .panther-ivy, "
+            f"to {(elsewhere / name).resolve()}"
+        )
+        row = {"home": "bgp", "event_id": "aaaaaaaaaaaa"}
+
+        kind, pointer, reason = {
+            "workflow-journal.yaml": (
+                "journal_row", row,
+                "no event aaaaaaaaaaaa in the bgp journal or its archive "
+                f"(cannot read journal at {state / name}: {why})",
+            ),
+            "journal-archive": ("journal_row", row, f"journal_row unreadable: {why}"),
+            "determinations": ("determination", {"home": "bgp", "id": did}, f"determination unreadable: {why}"),
+            "preserved": ("preserved_output", kept, f"preserved_output unreadable: {why}"),
+        }[name]
+
+        assert pr.resolve("bgp", kind, pointer, _budget()) == pr.Unresolvable(reason)
+
+    @pytest.mark.parametrize("tracked", [True, False], ids=["the-repositorys", "the-users"])
+    def test_a_protocols_folder_may_be_a_link_of_the_users_only(self, workspace: Path, tmp_path_factory, tracked):
+        elsewhere = tmp_path_factory.mktemp("elsewhere") / "dns"
+        _journal(workspace, [_row("aaaaaaaaaaaa", PAYLOAD)])
+        home = workspace / "protocol-testing" / "bgp"
+        home.rename(elsewhere)
+        git(workspace, "init", "-q")
+        if tracked:
+            home.symlink_to(elsewhere)
+        (workspace / "file").write_text("")
+        commit(workspace, "first")
+        if not tracked:
+            home.symlink_to(elsewhere)
+
+        got = pr.journal_payload({"home": "bgp", "event_id": "aaaaaaaaaaaa"}, _budget())
+
+        why = f"{home}, a link that the repository holds, leads out of the workspace, to {elsewhere.resolve()}"
+        journal = home / ".panther-ivy" / "workflow-journal.yaml"
+        assert got == (PAYLOAD if not tracked else pr.Unresolvable(
+            f"no event aaaaaaaaaaaa in the bgp journal or its archive (cannot read journal at {journal}: {why})"
+        ))
+
+    def test_a_question_history_is_not_read_through_a_link(self, workspace: Path, tmp_path_factory):
+        elsewhere = tmp_path_factory.mktemp("elsewhere") / "log"
+        elsewhere.write_text(json.dumps({"id": "0123456789ab"}) + "\n")
+        history = _state(workspace) / "askuserquestion-log.jsonl"
+        history.symlink_to(elsewhere)
+        got = pr.resolve("bgp", "question_record", {"row_id": "0123456789ab", "home": "bgp"}, _budget())
+        assert got == pr.Unresolvable(
+            f"question_record unreadable: {history} is a link that leads out of the protocol's own .panther-ivy, "
+            f"to {elsewhere.resolve()}"
+        )
+
+    @pytest.mark.parametrize("name", ["peer-1", "peer-1/questions.jsonl"])
+    def test_a_question_record_is_not_read_through_the_repositorys_link(
+        self, workspace: Path, tmp_path_factory, monkeypatch, name
+    ):
+        elsewhere = tmp_path_factory.mktemp("elsewhere")
+        monkeypatch.setenv("IVY_OBSERVABILITY_DIR", str(workspace / ".observability"))
+        record = Path(".observability", "sessions", name)
+        (workspace / record).parent.mkdir(parents=True)
+        (workspace / record).symlink_to(elsewhere)
+        git(workspace, "init", "-q")
+        commit(workspace, "first")
+        got = pr.resolve("bgp", "question_record", {"row_id": "0123456789ab", "log": "peer-1"}, _budget())
+        assert got == pr.Unresolvable(
+            "the Question record of session peer-1 is not read: it leads out of the workspace through "
+            f"{record}, a link that the repository holds"
+        )
 
     def test_a_malformed_pointer_never_raises(self, workspace: Path):
         assert pr.resolve("bgp", "file", "notes.md", _budget()) == pr.Unresolvable(

@@ -55,7 +55,7 @@ log() { launcher_log "[ivy-${MODE}] $*"; }
 _OWN_PID_FILE=""
 _on_launcher_exit() {
     if [ -z "$LOG_FILE" ] && [ -n "$_LAUNCHER_HELD_LINES" ]; then
-        open_launcher_log "$_NO_SESSION_LOG" 2>/dev/null || true
+        { _can_append "$_NO_SESSION_LOG" && open_launcher_log "$_NO_SESSION_LOG"; } 2>/dev/null || true
     fi
     if [ -n "$_OWN_PID_FILE" ]; then
         rm -f "$_OWN_PID_FILE" 2>/dev/null
@@ -64,7 +64,7 @@ _on_launcher_exit() {
 trap _on_launcher_exit EXIT
 
 # --- Workspace detection ---
-# Use IVY_WORKSPACE_ROOT from SessionStart hook if available (avoids re-detection)
+# Use the IVY_WORKSPACE_ROOT handed to this launch if it names a folder (avoids re-detection)
 if [ -n "${IVY_WORKSPACE_ROOT:-}" ] && [ -d "$IVY_WORKSPACE_ROOT" ]; then
     DETECTED_ROOT="$IVY_WORKSPACE_ROOT"
     if [ -d "$DETECTED_ROOT/protocol-testing" ]; then
@@ -84,7 +84,7 @@ fi
 # instead of hitting a pyenv shim or missing binary.
 if [ "$DETECTED_TYPE" = "panther" ] && [ -n "${panther_ivy_dir:-}" ]; then
     _PANTHER_ROOT="${panther_ivy_dir%/panther/plugins/services/testers/panther_ivy}"
-    if [ -d "${_PANTHER_ROOT}/.venv/bin" ]; then
+    if [ -d "${_PANTHER_ROOT}/.venv/bin" ] && ! code_may_be_planted "$_PANTHER_ROOT" "" .venv/bin; then
         export PATH="${_PANTHER_ROOT}/.venv/bin:${PATH}"
         log "Prepended PANTHER venv to PATH: ${_PANTHER_ROOT}/.venv/bin"
     fi
@@ -106,7 +106,7 @@ log "Detected workspace: $DETECTED_ROOT (type=$DETECTED_TYPE)"
 # Ensure the Python detection (Step 1) uses the bash-detected root for both
 # MCP and LSP modes.  Without this, LSP mode falls through to git-worktree
 # heuristics that can resolve to the wrong worktree sibling.
-export IVY_WORKSPACE_ROOT="$DETECTED_ROOT"
+export_workspace_root
 [ "$MODE" = "mcp" ] && log "Include paths: ${IVY_LSP_INCLUDE_PATHS:-<none>}"
 [ "$MODE" = "mcp" ] && log "Exclude paths: ${IVY_LSP_EXCLUDE_PATHS:-<none>}"
 
@@ -141,7 +141,13 @@ fi
 # slash or through a symlink would otherwise name its PID files with a hash
 # that no reader of this root matches.
 _WS_ROOT_REAL="$(cd "$DETECTED_ROOT" 2>/dev/null && pwd -P)" || _WS_ROOT_REAL="$DETECTED_ROOT"
-_WS_HASH="$(printf '%s' "$_WS_ROOT_REAL" | shasum -a 256 | cut -c1-12)"
+# `shasum` comes with Perl and `sha256sum` with coreutils; a system may lack either, or
+# have one that does not run, so the first that answers is taken.
+_WS_HASH=""
+for _checksum in "shasum -a 256" sha256sum; do
+    _WS_HASH="$(printf '%s' "$_WS_ROOT_REAL" | $_checksum 2>/dev/null | cut -c1-12)" || _WS_HASH=""
+    [ -z "$_WS_HASH" ] || break
+done
 
 # Session-scoped PID prefix: each Claude Code session gets its own PID
 # namespace.  This prevents a second session on the same worktree from
@@ -157,6 +163,12 @@ _SESSION_TAG="${IVY_SESSION_ID:-unknown}"
 if [ "$_SESSION_ID_SOURCE" = "session file" ]; then
     _SESSION_TAG="unknown"
     log "Session id ${IVY_SESSION_ID} came from the shared hint file, which names the last session to start in this workspace; it names the log folder only, and no PID file or heartbeat is written under it"
+fi
+# With no hash no reader could tell which workspace a PID file belongs to, so this
+# launch runs as one with no id of its own.
+if [ -z "$_WS_HASH" ]; then
+    _SESSION_TAG="unknown"
+    log "Neither shasum nor sha256sum answers; the server runs, and this launch leaves no PID file, no heartbeat and no Language Server pointer"
 fi
 _PID_PREFIX="${MODE}-${_WS_HASH}-${_SESSION_TAG}"
 
@@ -268,7 +280,7 @@ fi
 # Claude Code's own record of this launcher's parent named the session: the
 # start that record carries is what a reader matches. See write_lsp_pointer.
 if [ "$MODE" = "lsp" ] && [ "$_SESSION_ID_SOURCE" = "claude session record" ] \
-    && [ -n "${RESOLVED_SESSION_PROC_START:-}" ]; then
+    && [ -n "${RESOLVED_SESSION_PROC_START:-}" ] && [ -n "$_WS_HASH" ]; then
     if write_lsp_pointer "$_WS_HASH" "$PPID" "$RESOLVED_SESSION_PROC_START" "$LOG_FILE"; then
         log "Language Server pointer for Claude Code process $PPID written: $LSP_POINTER_PATH"
     else
@@ -277,6 +289,7 @@ if [ "$MODE" = "lsp" ] && [ "$_SESSION_ID_SOURCE" = "claude session record" ] \
 fi
 
 # --- Resolve ivy-lsp source ---
+log_passed_over
 resolve_ivy_lsp_source
 
 # --- Dev mode: add local panther_ivy to PYTHONPATH ---
@@ -457,10 +470,10 @@ fi
 # itself from the first PYTHONPATH entry, which pin_engine_snapshot set above
 # (the engine snapshot, or the live tree), not from its environment's install.
 # The remote branch has no local tree: it runs a published release, unpinned.
-_IVY_LSP_VENV_BIN="${IVY_LSP_SRC:+${IVY_LSP_SRC}/.venv-3.11/bin/ivy_lsp}"
+resolve_engine_program
 
 if [ "$MODE" = "lsp" ]; then
-    if [ -n "$_IVY_LSP_VENV_BIN" ] && [ -x "$_IVY_LSP_VENV_BIN" ]; then
+    if [ -n "$_IVY_LSP_VENV_BIN" ]; then
         log "Using LOCAL ivy-lsp venv: $_IVY_LSP_VENV_BIN"
         exec "$_IVY_LSP_VENV_BIN" 2>>"$LOG_FILE"
     elif [ -n "$IVY_LSP_SRC" ]; then
@@ -472,7 +485,7 @@ if [ "$MODE" = "lsp" ]; then
         exec uvx --from "git+https://github.com/ElNiak/ivy-lsp[mcp]" --with z3-solver==5.1.0.0 --with pyyaml ivy_lsp 2>>"$LOG_FILE"
     fi
 else
-    if [ -n "$_IVY_LSP_VENV_BIN" ] && [ -x "$_IVY_LSP_VENV_BIN" ]; then
+    if [ -n "$_IVY_LSP_VENV_BIN" ]; then
         log "Using LOCAL ivy-lsp venv: $_IVY_LSP_VENV_BIN"
         exec "$_IVY_LSP_VENV_BIN" --mcp --workspace "$DETECTED_ROOT" 2>>"$LOG_FILE"
     elif [ -n "$IVY_LSP_SRC" ]; then

@@ -39,7 +39,7 @@ from lib.server_evidence import lsp_pointer_path, own_pid_file, root_workspace_h
 from lib.workspace_root import resolve_workspace_root  # noqa: E402
 
 from tests._hook_run import START_PYTHON, plugin_python  # noqa: E402
-from tests._launchers import uv_naming  # noqa: E402
+from tests._launchers import tools_without_checksums, uv_naming  # noqa: E402
 from tests._shared_helpers import (  # noqa: E402
     commit as _commit,
     engine_repo as _engine_repo,
@@ -386,19 +386,17 @@ def test_a_session_module_that_does_not_import_is_a_failed_call(tmp_path):
     assert "[ivy-mcp] SyntaxError: invalid syntax" in lines
 
 
-def test_an_apostrophe_in_the_plugin_path_is_a_failed_call(tmp_path):
-    """The path is spliced into the Python source, so a quote in it breaks every call."""
+def test_an_apostrophe_in_the_plugin_path_fails_no_call(tmp_path):
+    """The path is an argument of the Python calls, so a quote in it is one character of a name."""
     quoted = tmp_path / "o'brien"
     quoted.symlink_to(PLUGIN_ROOT)
 
     _launch(tmp_path, path="/usr/bin:/bin", observability_dir=tmp_path / "obs",
             extra_env={"CLAUDE_PLUGIN_ROOT": str(quoted)})
 
-    session_dir = tmp_path / "ws" / ".observability" / "sessions" / _SESSION
-    lines = _only_log(session_dir).read_text().splitlines()
-    failure = [line for line in lines if "Session folder lookup (lib.hook_utils.resolve_log_dir) FAILED" in line]
-    assert len(failure) == 1, lines
-    assert "SyntaxError" in failure[0]
+    text = _only_log(tmp_path / "obs" / "sessions" / _SESSION).read_text()
+    assert "Log files redirected to session dir (python resolver)" in text
+    assert "FAILED" not in text
 
 
 def test_an_lsp_launch_is_joined_to_its_claude_session_by_the_parents_record(tmp_path):
@@ -1042,6 +1040,38 @@ def test_the_launchers_hash_is_the_readers_hash_for_one_root(tmp_path, spelling)
     assert _hash_of_a_launch(tmp_path, given) == root_workspace_hash(given)
 
 
+@pytest.mark.parametrize(
+    ("program", "broken"), [("shasum", False), ("sha256sum", False), ("sha256sum", True)]
+)
+def test_either_checksum_program_gives_the_readers_hash(tmp_path, program, broken):
+    """``shasum`` comes with Perl and ``sha256sum`` with coreutils; a system may lack either.
+
+    One can also be there and not run: ``shasum`` without its Perl.
+    """
+    tools = tools_without_checksums(tmp_path / "tools", program)
+    if broken:
+        _shim(tools, "shasum", "echo half an answer\nexit 126\n")
+
+    _launch(tmp_path, path=str(tools), observability_dir=tmp_path / "obs")
+
+    text = _only_log(_folder(tmp_path)).read_text()
+    assert f"(workspace={root_workspace_hash(str(tmp_path / 'ws'))})" in text
+
+
+def test_a_system_without_a_checksum_program_still_gets_its_server(tmp_path):
+    """No hash names the workspace then, so the launch leaves no file that a reader takes by it."""
+    shim, record = _env_at_exec(tmp_path)
+    tools = tools_without_checksums(tmp_path / "tools")
+
+    _launch(tmp_path, path=f"{shim}:{tools}", observability_dir=tmp_path / "obs")
+
+    assert record.is_file(), "the launcher did not reach its exec"
+    text = _only_log(_folder(tmp_path)).read_text()
+    assert "Neither shasum nor sha256sum answers; the server runs" in text
+    assert _exported(record, "IVY_PID_FILE") is None
+    assert [f.suffix for f in _folder(tmp_path).iterdir()] == [".log"]
+
+
 # --- The launcher's first lines and its one log ---
 #
 # The launcher logs before it knows which session it serves. It keeps those lines until the path
@@ -1200,13 +1230,18 @@ def test_an_inherited_log_path_is_the_one_file_when_no_session_resolves(tmp_path
 def test_a_launcher_that_fails_before_its_log_is_open_leaves_its_lines(tmp_path):
     """An exit before the path of the log is final still writes what was logged, to the one file.
 
-    The hash of the workspace root cannot be taken here, which ends the launcher after its session
-    resolved and before it writes its PID file or opens that session's log.
+    A function that ends the launcher stands in for its ``unset IVY_PID_FILE``, which it reaches
+    after its session resolved and before it writes its PID file or opens that session's log.
     """
-    shim = tmp_path / "shim"
-    _shim(shim, "shasum", "exit 1\n")
+    ends_it = tmp_path / "ends-it"
+    ends_it.write_text('unset() { [ "$1" != IVY_PID_FILE ] || exit 1; builtin unset "$@"; }\n')
 
-    result = _launch(tmp_path, path=f"{shim}:/usr/bin:/bin", observability_dir=tmp_path / "obs")
+    result = _launch(
+        tmp_path,
+        path="/usr/bin:/bin",
+        observability_dir=tmp_path / "obs",
+        extra_env={"BASH_ENV": str(ends_it)},
+    )
 
     assert result.returncode != 0
     files = _own_files(tmp_path / "logs")
@@ -1444,13 +1479,17 @@ def test_a_folder_line_a_full_disk_refuses_leaves_nothing_on_standard_output(tmp
 
 
 def test_the_root_folder_as_start_and_temporary_folder_is_said_too(tmp_path):
-    result = _in_the_library(tmp_path, f"cd /\n{_TEMPORARY_START_FOLDER}")
+    """Only to a user who can write there: for others it is passed over, as in Python."""
+    # Without a folder in TEMP that can be written, `/` is the last choice of a user who cannot write
+    # to /tmp either, as in a sandbox.
+    result = _in_the_library(tmp_path, f"cd /\nexport TEMP={tmp_path}\n{_TEMPORARY_START_FOLDER}")
 
-    assert result.stdout == "end\n"
-    assert result.stderr.splitlines() == [
+    said = [
         f"bash: {_IN_THE_START_FOLDER}; this session's files are in "
         f"/ivy-observability-{os.getuid()}/sessions/a-session"
     ]
+    assert result.stdout == "end\n"
+    assert result.stderr.splitlines() == (said if os.access("/", os.W_OK | os.X_OK) else [])
 
 
 def test_a_long_error_output_is_logged_whole_within_the_connect_budget(tmp_path):

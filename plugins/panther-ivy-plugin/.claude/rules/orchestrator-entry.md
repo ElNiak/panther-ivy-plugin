@@ -71,7 +71,11 @@ kept by hooks as well as by text:
   the backstop above, and `record/agent-dispatch.py` for a plugin specialist's or critic's dispatch, deny
   every other main-thread ivy-tools call, `.ivy` write and plugin agent dispatch with `CLASSIFICATION_DENY_REASON`,
   which names the append; the classification append itself passes, and so do plan mode (read at each call), a
-  subagent's call and a payload naming no session. `hooks/scripts/record/typed-twin.py` (PostToolUse on
+  subagent's call and a payload naming no session. Only the ivy-tools server writes the row, so a `.ivy` write and
+  a dispatch, the triage agent's among them, also pass while this session certainly has none running
+  (`lib/server_evidence.py::mcp_server_gone`: no PID file of the session names a running one, and no such server is
+  among the processes Claude Code started); where that cannot be told, the hold stands. The row stays owed, so the hold is
+  back with the server. `hooks/scripts/record/typed-twin.py` (PostToolUse on
   `ivy_workflow_state`) ends the slot when the engine accepts the row and, on the turn's first row of a specialist
   route, shows `[ivy-twin] → /ivy <intent> <protocol>   (say "no" to change it)` to the user, a twin that names no
   protocol taking the session's selected workspace. A route with no typed form shows no `[ivy-twin]` line.

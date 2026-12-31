@@ -23,13 +23,16 @@ under the root the caller hands (``test_statusline_session_file.py``,
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from tests._launchers import tools_without_checksums
 from tests._statusline_files import current_test_file, door, group_file
 
 pytestmark = pytest.mark.unit
@@ -314,3 +317,28 @@ def test_a_rebuild_does_not_count_the_stamp_as_a_lost_section(ivy: Path) -> None
     outcome = door(ivy).write({"workflow": {"name": "review"}})
     assert outcome.rebuilt
     assert outcome.sections_lost == 1
+
+
+@pytest.mark.parametrize(
+    ("program", "broken"), [("shasum", False), ("sha1sum", False), ("sha1sum", True)]
+)
+def test_the_renderers_digest_needs_only_one_of_the_two_programs(tmp_path, program, broken):
+    """``shasum`` comes with Perl; a system without it has ``sha1sum`` from coreutils.
+
+    One can also be there and not run: ``shasum`` without its Perl.
+    """
+    root = "/a/root with a space"
+    tools = tools_without_checksums(tmp_path / "tools", program)
+    if broken:
+        (tools / "shasum").write_text("#!/no/such/perl\n")
+        (tools / "shasum").chmod(0o755)
+    done = subprocess.run(
+        ["bash", "-c", 'source "$1"; statusline_workspace_digest "$2"', "bash",
+         str(PLUGIN_ROOT / "scripts" / "statusline" / "cache.sh"), root],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        env={"PATH": str(tools)},
+    )
+
+    assert (done.stdout, done.stderr) == (hashlib.sha1(root.encode()).hexdigest()[:12], "")

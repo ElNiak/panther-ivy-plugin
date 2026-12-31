@@ -30,6 +30,7 @@ import pytest
 
 from tests._hook_run import START_PYTHON
 from tests._launchers import uv_naming
+from tests._shared_helpers import bring_as_bare_folder
 from tests._stand_in_claude import search_path, write_claude
 
 pytestmark = pytest.mark.unit
@@ -37,6 +38,7 @@ pytestmark = pytest.mark.unit
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 LAUNCHER = PLUGIN_ROOT / "scripts" / "launch" / "ivy-claude"
 HELPER = PLUGIN_ROOT / "scripts" / "session-snapshot.py"
+GIT_LIBRARY = PLUGIN_ROOT / "scripts" / "statusline" / "session-folder.sh"
 BUNDLE = Path("plugins") / "panther-ivy-plugin"
 FAKE_EXIT = 7
 
@@ -97,6 +99,8 @@ def world(tmp_path: Path) -> dict:
     shutil.copy2(HELPER, bundle / "scripts" / "session-snapshot.py")
     shutil.copy2(START_PYTHON, bundle / "scripts")
     shutil.copy2(LAUNCHER, bundle / "scripts" / "launch" / "ivy-claude")
+    (bundle / "scripts" / "statusline").mkdir()
+    shutil.copy2(GIT_LIBRARY, bundle / "scripts" / "statusline")
     _git(tmp_path, "init", "-q", str(repo))
     sha = _commit(repo)
 
@@ -214,6 +218,22 @@ def test_failed_export_falls_back_to_live_loudly(world: dict):
     assert loud[0].startswith("ivy-claude: snapshot FAILED (")
     assert "launching the LIVE tree" in loud[0]
     assert proc.returncode == FAKE_EXIT
+
+
+def test_no_bare_repository_that_came_along_is_asked(world: dict, tmp_path: Path):
+    """Its configuration names a filter, which ``git status`` and ``git archive`` would run."""
+    (world["bundle"] / "a.ivy").write_text("#lang ivy1.7\n", "utf-8")
+    _commit(world["repo"])
+    bring_as_bare_folder(world["repo"], tmp_path / "ran")
+
+    _, record = _launch(world)
+
+    assert not (tmp_path / "ran").exists()
+    assert record["mode"] == "live-fallback"
+    assert record["error"] == f"{world['bundle'].resolve()} is not inside a git repository"
+    # A plain status does run it, so the first assertion can fail.
+    _git(world["repo"], "status", "--porcelain")
+    assert (tmp_path / "ran").exists()
 
 
 def test_helper_reason_line_is_passed_through(world: dict):

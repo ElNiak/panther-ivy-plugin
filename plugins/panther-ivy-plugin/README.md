@@ -124,6 +124,9 @@ the environment* above make it. From this directory in the main checkout:
 ```
 
 A test that runs the engine's own code also needs `PYTHONPATH=<engine checkout>` in front of that line.
+The tests that compare the plugin with the engine look for a checkout of `ivy-lsp` beside this
+repository's. Name another one with `IVY_LSP_DEV_ROOT=<engine checkout>`; `IVY_LSP_ABSENT=1` says
+that there is none, and those tests are skipped.
 
 **The tests start hooks through `uv`, which needs a cache it can write (maintainers only).** In a
 sandbox that closes `~/.cache/uv`, such as the one Claude Code can put around Bash, every test that
@@ -146,7 +149,7 @@ to="$TMPDIR/uv-cache"     # a folder that is not there yet
     fi
 done)
 CLAUDE_CONFIG_DIR=/dev/null UV_CACHE_DIR="$to" UV_OFFLINE=1 \
-    scripts/start-python.sh -c 'import yaml, pyflakes; print("filled")'
+    scripts/start-python.sh -P -c 'import yaml, pyflakes; print("filled")'
 ```
 
 The last command prints `filled`. Without `CLAUDE_CONFIG_DIR=/dev/null` it could print that from another
@@ -420,11 +423,12 @@ Most settings are **plugin options**, set in Claude Code's plugin configuration 
 
 ### Runtime-set (populated by SessionStart hooks)
 
-These are written to `$CLAUDE_ENV_FILE` by `workspace/detect.py` so downstream hooks and the MCP / LSP server processes inherit them. Do not set them manually.
+These are written to `$CLAUDE_ENV_FILE` by `workspace/detect.py` so downstream hooks and the MCP / LSP server processes inherit them. Do not set them manually, apart from `IVY_WORKSPACE_ROOT` (see [Optional overrides](#optional-overrides-user-environment)).
 
 | Variable | Purpose |
 |---|---|
 | `IVY_WORKSPACE_ROOT` | Absolute path to the detected Ivy workspace root. One line per launch: Claude Code keeps the file across a session's launches, and before appending, the hook reads the earlier lines back. When one names another workspace root, the workspace card says so, since a launch reads none of the session's records or state kept under another root, and names `claude --worktree <name> --resume <id>` for a root in a worktree |
+| `IVY_WORKSPACE_ROOT_DETECTED` | The same path when the hook worked the root out, empty when you named it yourself in `IVY_WORKSPACE_ROOT`. Its line has `export`, so a program that inherits `IVY_WORKSPACE_ROOT` finds this one too, and a launcher does not take a worked-out root for one you named |
 | `IVY_SESSION_ID` | The bare Claude session id, passed down by every launcher to the process it spawns; names the per-session log and cache directories. It carries no time stamp; for a chronological listing there are the symlinks `sessions/by-start/<stamp>-<id>` |
 | `IVY_ACTIVE_WORKSPACE` | Workspace group name, written at a session's start when the session has chosen one with `ivy_workspace(action='set')` |
 
@@ -434,7 +438,9 @@ Set these in your shell environment before starting Claude Code if you need to o
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `IVY_OBSERVABILITY_DIR` | `<resolved workspace root>/.observability` then `$TMPDIR/ivy-observability-<user id>` | The root of every per-session directory. The precedence, written once in the engine's `resolve_session_log_dir` docstring and mirrored by the hooks' `resolve_log_dir`: `$IVY_OBSERVABILITY_DIR/sessions/<id>/`, else `$IVY_WORKSPACE_ROOT/.observability/sessions/<id>/`, else the tempdir. It redirects **every** file of the session — the engine's `events.jsonl`, the hooks' `hook-events.jsonl`, the main log `ivy-<mode>-<ts>-<pid>.log`, the debug trace and the launcher's own lines — because `start-ivy-server.sh` takes its session directory from the same resolver instead of computing its own; an isolated run leaves nothing in the live tree. Only its owner can open a session's directory: it has mode 0700, and the plugin and its servers create their logs and records in it with 0600. The directories above keep their modes. |
+| `IVY_WORKSPACE_ROOT` | the folder the search upwards finds | The workspace root, taken as you write it. Set `IVY_WORKSPACE_ROOT` to the folder that holds `protocol-testing/` or `.ivyworkspace` when your workspace is on a drive that shows every folder as open to all users, and only where nobody else can really write. A folder that you name is accepted although it is open, and what another user owns among the folders below is not used; a real folder that root owns counts like your own. When the checkout, or a folder above it, is another user's and stands in an open folder, naming the workspace does not help. The launchers look at the checkout itself, its `ivy`, the engine and its `ivy_lsp`, Serena and its `src`, and the program folders (`.venv` and `.venv-3.11`, their `bin` and the program in it). They do not look at what lies deeper. A link of your own that stands in a closed folder below the checkout is followed when it leads to a closed folder, so know who owns the place that it leads to. On a drive that shows another owner than you for everything, this does not help |
+| `IVY_LSP_RUNTIME_DIR` | `/tmp` | The folder of the session id file, the port file and the Language Server pointer. On a computer that you share with other users, set `IVY_LSP_RUNTIME_DIR` to a folder that only you can open. |
+| `IVY_OBSERVABILITY_DIR` | `<resolved workspace root>/.observability` then `$TMPDIR/ivy-observability-<user id>` | The root of every per-session directory. The precedence, written once in the engine's `resolve_session_log_dir` docstring and mirrored by the hooks' `resolve_log_dir`: `$IVY_OBSERVABILITY_DIR/sessions/<id>/`, else `$IVY_WORKSPACE_ROOT/.observability/sessions/<id>/`, unless `.observability` or a folder in it is a symbolic link that the repository holds and that leads out of the workspace (a link that you made is followed; when git gives no answer, the link is not followed), else the tempdir, or `panther-ivy-plugin/observability` in Claude Code's own folder when another user holds that name in the tempdir. It redirects **every** file of the session — the engine's `events.jsonl`, the hooks' `hook-events.jsonl`, the main log `ivy-<mode>-<ts>-<pid>.log`, the debug trace and the launcher's own lines — because `start-ivy-server.sh` takes its session directory from the same resolver instead of computing its own; an isolated run leaves nothing in the live tree. Only its owner can open a session's directory: it has mode 0700, and the plugin and its servers create their logs and records in it with 0600. The directories above keep their modes. |
 | `IVY_OBSERVABILITY_RAW_KEYS` | unset (off) | Add `input_keys`, the sorted top-level keys of the raw hook payload, to every observability record. Diagnostic: every other field is read by name, so a field the runtime never sends looks identical to one it sends empty, and the archive can only report what the hook chose to look for. Set this when you need to answer "does event X actually carry field Y?" without hand-feeding the hook a payload. |
 | `IVY_LSP_LOG_DIR` | `/tmp` | Where an LSP server, an MCP server or the Serena launcher logs when its session does not resolve or that session's own directory cannot be written. Otherwise the log is in that directory, or in the temporary folder when only the log file itself cannot be written |
 | `IVY_LSP_INDEX_TIMEOUT` | unset (the plugin option, else 10 s) | The startup wait's budget in seconds, read before the plugin option `startup_wait_seconds`: it may lengthen the wait up to 25 s (a larger value is moved to 25) and shorten it to 0, which switches the wait off. Every wait the hook makes is charged inside it, so the hook stays 5 s under its 30 s registration |
@@ -449,7 +455,7 @@ Set these in your shell environment before starting Claude Code if you need to o
 |---|---|
 | `CLAUDE_PLUGIN_ROOT` | Plugin install directory, used in `hooks.json`, `.mcp.json`, and `.lsp.json` for path resolution |
 | `CLAUDE_ENV_FILE` | Path the harness reads after each hook run to propagate exported env vars to later tool calls |
-| `CLAUDE_SESSION_ID` / `CLAUDE_CODE_SESSION_ID` | Claude Code's own session identifiers, lines 3 and 4 of the one written order every resolver follows: the hook payload's `session_id`, then `IVY_SESSION_ID`, then these two, then the bootstrap hint `/tmp/ivy-session-<hash of the resolved workspace root>.id`, else unresolved — never the string `unknown` as an id. The order is written once, in `hook_utils.session.resolve_session_id_with_source`'s docstring; the engine's `get_session_id` mirrors it and both launchers delegate to it (`tests/test_session_id_order_parity.py`) |
+| `CLAUDE_SESSION_ID` / `CLAUDE_CODE_SESSION_ID` | Claude Code's own session identifiers, lines 3 and 4 of the one written order every resolver follows: the hook payload's `session_id`, then `IVY_SESSION_ID`, then these two, then the bootstrap hint `/tmp/ivy-session-<hash of the resolved workspace root>.id`, read only when it is a file of this user, with no second name, that holds one plain id, else unresolved — never the string `unknown` as an id. The order is written once, in `hook_utils.session.resolve_session_id_with_source`'s docstring; the engine's `get_session_id` mirrors it and both launchers delegate to it (`tests/test_session_id_order_parity.py`) |
 
 ## Directory Structure
 

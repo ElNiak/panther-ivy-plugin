@@ -24,6 +24,7 @@ from types import ModuleType
 import pytest
 
 from tests import _parity
+from tests._shared_helpers import commit, git
 
 pytestmark = pytest.mark.unit
 
@@ -127,6 +128,59 @@ def test_a_failed_write_is_a_reason_not_a_raise(tmp_path):
     assert isinstance(reason, str)
     assert reason.startswith(f"{store.NOT_PRESERVED}writing it under ")
     assert " failed: " in reason
+
+
+@pytest.mark.parametrize("link", [".panther-ivy", ".panther-ivy/preserved", ".panther-ivy/preserved/prompt"])
+@pytest.mark.parametrize("there", [False, True], ids=["new", "there-already"])
+def test_nothing_is_kept_behind_a_link_that_leads_out_of_the_store(tmp_path, link, there):
+    """A file that is there already is no copy that can be cited: the link hides whose it is."""
+    store = _store()
+    home, elsewhere = _home(tmp_path), tmp_path / "elsewhere"
+    digest = hashlib.sha256(b"p").hexdigest()
+    elsewhere.mkdir()
+    if there:
+        behind = elsewhere / Path(".panther-ivy/preserved/prompt").relative_to(link) / digest
+        behind.parent.mkdir(parents=True, exist_ok=True)
+        behind.write_bytes(b"p")
+    (home / link).parent.mkdir(parents=True, exist_ok=True)
+    (home / link).symlink_to(elsewhere)
+    before = sorted(elsewhere.rglob("*"))
+
+    reason = store.preserve(str(home), "prompt", b"p")
+
+    folder = home / ".panther-ivy" / "preserved" / "prompt"
+    assert isinstance(reason, str)
+    assert reason.startswith(f"{store.NOT_PRESERVED}writing it under {folder} failed: {home / link} is a link ")
+    assert "leads out of the protocol's own .panther-ivy" in reason
+    assert sorted(elsewhere.rglob("*")) == before
+
+
+@pytest.mark.parametrize("brought", [True, False], ids=["the-repositorys", "the-users-own"])
+def test_a_protocol_that_the_repository_leads_out_of_the_workspace_keeps_nothing(tmp_path, brought):
+    """A link of the user's own to a protocol's folder is followed, as in the engine."""
+    store = _store()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    workspace = tmp_path / "ws"
+    home = workspace / "protocol-testing" / "bgp"
+    home.parent.mkdir(parents=True)
+    git(workspace, "init", "-q")
+    (workspace / "README.md").write_text("")
+    if brought:
+        home.symlink_to(elsewhere)
+    commit(workspace, "all")
+    if not brought:
+        home.symlink_to(elsewhere)
+
+    kept = store.preserve(str(home), "prompt", b"p")
+
+    if brought:
+        assert isinstance(kept, str)
+        assert f"failed: {home}, a link that the repository holds, leads out of the workspace" in kept
+        assert list(elsewhere.iterdir()) == []
+    else:
+        assert isinstance(kept, dict)
+        assert (elsewhere / ".panther-ivy/preserved/prompt" / kept["digest"]).read_bytes() == b"p"
 
 
 # --- parity with the engine -------------------------------------------------------

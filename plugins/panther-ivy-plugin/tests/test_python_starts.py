@@ -183,7 +183,8 @@ def test_the_scan_sees_a_bare_start(line: str) -> None:
     assert _BARE_START.search(line)
 
 
-def test_no_shipped_file_starts_another_python() -> None:
+def _lines_that_match(pattern: re.Pattern[str]) -> list[str]:
+    """Each line of a shipped file that *pattern* finds, with its place."""
     listed = listed_by_git(PLUGIN_ROOT, _SHIPPED) or walked(PLUGIN_ROOT, _SHIPPED)
     found = []
     read = 0
@@ -201,7 +202,20 @@ def test_no_shipped_file_starts_another_python() -> None:
         found += [
             f"{path}:{number}: {line.strip()[:120]}"
             for number, line in enumerate(text.splitlines(), 1)
-            if _BARE_START.search(line)
+            if pattern.search(line)
         ]
     assert read > 100
+    return found
+
+
+def test_no_program_text_takes_a_module_from_the_start_folder() -> None:
+    """With ``-c`` alone, a ``json.py`` in the folder a session starts in would be run."""
+    alone = re.compile(r"""start-python\.sh["']?[ \t]+-c\b""")
+    assert alone.search('"${CLAUDE_PLUGIN_ROOT}/scripts/start-python.sh" -c "import json"')
+    found = _lines_that_match(alone)
+    assert not found, "write -P before -c in these:\n" + "\n".join(found)
+
+
+def test_no_shipped_file_starts_another_python() -> None:
+    found = _lines_that_match(_BARE_START)
     assert not found, "start these through scripts/start-python.sh:\n" + "\n".join(found)

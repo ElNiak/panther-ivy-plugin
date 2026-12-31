@@ -24,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from lib.git_env import GitFailed, run_git
 from lib.hook_utils import called_agent_type, push_warning, session_root, short_name
 from lib.side_state import HOOK_EVENTS, side_state, sessions_root
 from lib.workflow_state import JournalParserMissingError, get_journal_entries
@@ -110,7 +111,7 @@ def _is_under_protocol_testing(path: str) -> bool:
     return False
 
 
-#: The guard on one ``git`` call when the caller sets no budget for the three.
+#: The guard on one ``git`` call when the caller sets no budget for the two.
 _GIT_GUARD_S = 2.0
 
 
@@ -142,7 +143,7 @@ def find_modified_ivy_files(
         hook_input: The calling hook's parsed stdin payload, passed straight
             through to :func:`_resolve_session_start_mtime` so the mtime
             filter reads *this* session's events file.
-        budget_s: How long the three ``git`` calls may take together, or
+        budget_s: How long the two ``git`` calls may take together, or
             ``None`` to guard each one on its own.
 
     Returns:
@@ -150,7 +151,7 @@ def find_modified_ivy_files(
         ``.ivy`` files. Empty when there is no workspace root to query.
 
     Raises:
-        GitBudgetSpent: ``budget_s`` ran out before the three calls finished.
+        GitBudgetSpent: ``budget_s`` ran out before both calls finished.
             A list cut short is never returned as if it were whole.
     """
     files: set[str] = set()
@@ -174,47 +175,40 @@ def find_modified_ivy_files(
             raise GitBudgetSpent
         return left
 
-    for cmd in (
-        ["git", "diff", "--name-only", "HEAD"],
-        ["git", "diff", "--cached", "--name-only"],
-    ):
-        try:
-            # With no budget each call is guarded at 2 s. Under a budget it is
-            # guarded at what is left of it, so the three calls together cannot
-            # outlast the caller, and a call that runs out ends the listing.
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=guard(),
-                cwd=str(root),
-                env=os.environ.copy(),
-            )
-            for line in result.stdout.splitlines():
-                rel = line.strip()
-                if not rel.endswith(".ivy"):
-                    continue
-                path = str(root / rel)
-                if _is_under_protocol_testing(path):
-                    files.add(path)
-        except subprocess.TimeoutExpired:
-            if deadline is not None:
-                raise GitBudgetSpent from None
-        except FileNotFoundError:
-            pass
+    def listing(*args: str) -> list[str]:
+        """The entries one ``git`` call lists, each as git holds it.
+
+        ``-z`` ends each entry with a NUL and quotes no name. A name is bytes, not always
+        UTF-8, so the others are kept as Python keeps them in a path.
+        """
+        result = run_git(str(root), *args, "-z", timeout=guard())
+        return result.stdout.decode("utf-8", "surrogateescape").split("\0")
+
+    try:
+        # `git status` names what `git diff HEAD` and `git diff --cached` would. Those two
+        # rewrite the index, whatever GIT_OPTIONAL_LOCKS says, and take its lock for it.
+        # With no budget each call is guarded at 2 s. Under a budget it is
+        # guarded at what is left of it, so the two calls together cannot
+        # outlast the caller, and a call that runs out ends the listing.
+        entries = iter(listing("status", "--porcelain", "--untracked-files=no"))
+        for entry in entries:
+            state, rel = entry[:2], entry[3:]
+            if "R" in state or "C" in state:
+                next(entries, None)  # the name the file had before
+            if not rel.endswith(".ivy"):
+                continue
+            path = str(root / rel)
+            if _is_under_protocol_testing(path):
+                files.add(path)
+    except subprocess.TimeoutExpired:
+        if deadline is not None:
+            raise GitBudgetSpent from None
+    except (FileNotFoundError, GitFailed):
+        pass
 
     session_start = _resolve_session_start_mtime(hook_input)
     try:
-        result = subprocess.run(
-            ["git", "ls-files", "--others", "--exclude-standard"],
-            capture_output=True,
-            text=True,
-            timeout=guard(),
-            cwd=str(root),
-            env=os.environ.copy(),
-        )
-        for line in result.stdout.splitlines():
-            rel = line.strip()
+        for rel in listing("ls-files", "--others", "--exclude-standard"):
             if not rel.endswith(".ivy"):
                 continue
             path = str(root / rel)
@@ -231,7 +225,7 @@ def find_modified_ivy_files(
     except subprocess.TimeoutExpired:
         if deadline is not None:
             raise GitBudgetSpent from None
-    except FileNotFoundError:
+    except (FileNotFoundError, GitFailed):
         pass
 
     return sorted(files)

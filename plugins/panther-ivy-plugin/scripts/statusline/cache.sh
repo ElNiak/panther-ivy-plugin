@@ -18,10 +18,12 @@
 
 # Print the cache key of a Workspace root: the first twelve hex digits of the
 # SHA-1 of its path string, as `paths.py::_workspace_digest` computes it. One
-# spawn (`shasum`); the twelve are taken by parameter expansion, not `cut`.
+# spawn (`shasum`, or `sha1sum` where Perl and its `shasum` do not answer); the twelve
+# are taken by parameter expansion, not `cut`.
 statusline_workspace_digest() {
     local sum
-    sum="$(printf '%s' "$1" | shasum -a 1)"
+    sum="$(printf '%s' "$1" | shasum -a 1 2>/dev/null)" || sum=""
+    [ -n "$sum" ] || sum="$(printf '%s' "$1" | sha1sum)"
     printf '%s' "${sum:0:12}"
 }
 

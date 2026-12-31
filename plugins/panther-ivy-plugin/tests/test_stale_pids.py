@@ -677,7 +677,7 @@ class TestPsUnavailableWarning:
         def _raise_oserror(*args, **kwargs):
             raise OSError("ps: command not found")
 
-        monkeypatch.setattr(mod.subprocess, "run", _raise_oserror)
+        monkeypatch.setattr(subprocess, "run", _raise_oserror)
 
         assert mod._kill_orphans("/some/workspace/root") == (0, 0)
         warnings = drain_warnings()

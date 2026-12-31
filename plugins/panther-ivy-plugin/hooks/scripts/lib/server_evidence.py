@@ -93,6 +93,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Literal, NamedTuple
 
+from lib.private_files import read_own_text
+
 
 def _session() -> ModuleType:
     """``lib.hook_utils.session``, looked up at call time like the paths below.
@@ -403,10 +405,11 @@ def read_lsp_pointer(path: Path) -> LspPointer | None:
         path: The pointer.
 
     Returns:
-        The :class:`LspPointer`, or None when the file is missing or unreadable or lacks a line.
+        The :class:`LspPointer`, or None when the file is missing or unreadable, is not the
+        user's own (any user can write to the runtime directory) or lacks a line.
     """
     try:
-        text = path.read_text(errors="replace")
+        text = read_own_text(path)
     except OSError:
         return None
     fields = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
@@ -766,6 +769,77 @@ def mcp_pids(session_id: str | None) -> PidEvidence:
     return PidEvidence("none", alive, dead, unknown)
 
 
+#: The command of an ivy-tools server, as its launcher or as what the launcher became.
+_MCP_SERVER_COMMAND_RE = re.compile(
+    r"start-ivy-server\.sh\s+--mode\s+mcp\b|\bivy_lsp\b.*\s--mcp\b"
+)
+
+
+def _ancestors(rows: Mapping[str, tuple[str, str]], pid: str) -> list[str]:
+    """The processes above ``pid`` in a process table, the nearest first; process 0 is none."""
+    above: list[str] = []
+    while pid in rows:
+        pid = rows[pid][0]
+        if pid == "0" or pid in above:
+            break
+        above.append(pid)
+    return above
+
+
+def mcp_server_gone(session_id: str | None) -> bool:
+    """Whether it is certain that this session has no ivy-tools server running.
+
+    A session with no live PID file of its own can still have a working server: a
+    ``/clear`` starts a new session, and the server keeps the files of the one it was
+    started in; a launch that resolved no session id writes none. So the process table is
+    asked too. Claude Code starts its servers and every hook, itself or through shells and
+    wrappers, so a server that has an ancestor in common with this hook may be this session's.
+    The nearest Claude Code above a server started it, and what stands above that one, such as
+    a terminal with several sessions, says nothing. Where the chain above a server breaks off
+    before one, because a process is missing from the table, that cannot be told. A PID file
+    counts by the command its process has in the table, because a server that died leaves its
+    number to another program. Process 1 is above everything, and counts
+    only where it is Claude Code itself, as in a container. Claude Code is told by the record
+    it keeps of each of its processes. One that clears a server must also carry the start of
+    the live process, because a process that crashed leaves its record to whoever gets its pid.
+
+    Args:
+        session_id: The payload's session id, or None.
+
+    Returns:
+        True when no PID file of the session names a running server and no such server of this
+        Claude Code runs. False when one does, and whenever that cannot be told: a ``ps`` that
+        does not answer or does not show this process's own parent, no Claude Code found above
+        this process, or a gap in the chain above a server.
+    """
+    rows = _session().process_table()
+    parent = str(os.getppid())
+    if rows is None or parent not in rows:
+        return False
+    for pid_file in _mcp_pid_files(session_id):
+        _ppid, command = rows.get(str(_session().read_pid_file(pid_file)), ("", ""))
+        if _MCP_SERVER_COMMAND_RE.search(command):
+            return False
+    ours = {parent, *_ancestors(rows, parent)}
+    claude = {pid for pid in ours if _session().claude_record_start(int(pid))}
+    if not claude:
+        return False
+    if "1" not in claude:
+        ours.discard("1")
+    for server, (_ppid, command) in rows.items():
+        if _MCP_SERVER_COMMAND_RE.search(command):
+            above = _ancestors(rows, server)
+            for pid in above:
+                if pid in ours:
+                    return False
+                if _session().read_claude_session_record(int(pid)):
+                    break
+            else:
+                if above and above[-1] != "1" and above[-1] not in rows:
+                    return False
+    return True
+
+
 class McpFiles(NamedTuple):
     """This session's MCP evidence files as they stood when listed: full paths, no liveness read."""
 
@@ -872,8 +946,7 @@ def sidecar_port(session_id: str | None) -> PortEvidence:
     if not os.path.isfile(port_file):
         return PortEvidence("none", None)
     try:
-        with open(port_file) as f:
-            port = int(f.read().strip())
+        port = int(read_own_text(Path(port_file)).strip())
     except (OSError, ValueError):
         return PortEvidence("none", port_file)
     # Aged BEFORE the connect, as health.py always did: the connect can take its whole 1.5 s, and

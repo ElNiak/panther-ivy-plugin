@@ -38,6 +38,7 @@ from lib.hook_utils import (  # noqa: E402
     resolve_agent,
     run_hook_main,
 )
+from lib.style_utils import resolve_plugin_root
 from lib.workflow_state import journal_path_template
 
 
@@ -71,10 +72,20 @@ FORMATTING_CARD = (
 
 
 def specialist_directive() -> str:
+    """The directive for a specialist: which files of the plugin to Read first, and why.
+
+    Each file is named by its whole path. Claude Code fills in ``${CLAUDE_PLUGIN_ROOT}`` in a
+    hook's command and in a skill's text, never in what a hook prints, and an agent that works
+    in the user's folder finds no file of the plugin by a relative path.
+
+    Returns:
+        The ``additionalContext`` string injected on a specialist dispatch.
+    """
+    root = resolve_plugin_root()
     return (
         "[ivy-journal] You are a panther-ivy-plugin specialist. Before any "
         "other tool call, Read the journaling contract at "
-        f"${{CLAUDE_PLUGIN_ROOT}}/{CONTRACT_REL_PATH}. The contract has nine "
+        f"{root}/{CONTRACT_REL_PATH}. The contract has nine "
         "sections defining your journal-write discipline:\n"
         "  §1 Surface taxonomy — which surfaces write the journal\n"
         "  §2 Per-turn lifecycle decision tree\n"
@@ -86,11 +97,10 @@ def specialist_directive() -> str:
         "  §8 User-facing terminal-state message format\n"
         "  §9 Failure modes\n"
         "If you will WRITE any event type other than the four the orchestrator owns, also "
-        f"Read ${{CLAUDE_PLUGIN_ROOT}}/{WRITERS_REL_PATH} for the full event registry "
+        f"Read {root}/{WRITERS_REL_PATH} for the full event registry "
         "and hook-output prefix table.\n"
-        "Skipping the Read is a workflow violation. Your ops-skill preloads "
-        "the same contract; this directive guarantees you have it in context "
-        "even if the ops-skill load is deferred.\n\n"
+        "Skipping the Read is a workflow violation: nothing else puts the contract in "
+        "your context.\n\n"
         f"{FORMATTING_CARD}"
     )
 

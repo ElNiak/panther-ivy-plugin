@@ -33,9 +33,10 @@ SCRIPTS = PLUGIN_ROOT / "hooks" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 from lib.workflow_state.context import _KNOWN_WORKFLOWS  # noqa: E402
 
-# `$ARGUMENTS` is the whole argument string and `$1`…`$9` are its positions; a
-# body that reads either takes arguments whether or not its frontmatter lists them.
-_ARGUMENT_REFERENCE = re.compile(r"\$(?:ARGUMENTS\b|[1-9]\b)")
+# `$ARGUMENTS` is the whole argument string. `$ARGUMENTS[N]`, or `$N` for short, is one
+# argument of it, counted from 0: `$0` is the first and `$1` the second. A body that
+# reads any of them takes arguments whether or not its frontmatter lists them.
+_ARGUMENT_REFERENCE = re.compile(r"\$(?:ARGUMENTS\b(?:\[(\d+)\])?|(\d+)\b)")
 
 
 def _command_files() -> list[Path]:
@@ -86,6 +87,40 @@ def test_a_command_that_takes_arguments_declares_an_argument_hint() -> None:
         "a command that takes arguments shows them in `argument-hint`:\n  "
         + "\n  ".join(offenders)
     )
+
+
+def _positions(body: str) -> set[int]:
+    """The argument positions a body reads, counted from 0 as Claude Code counts them."""
+    return {
+        int(index or short)
+        for index, short in _ARGUMENT_REFERENCE.findall(body)
+        if index or short
+    }
+
+
+def test_a_command_that_reads_positions_reads_the_first_one() -> None:
+    """`$1` is the second argument: a body that means the first gets the wrong one, or none.
+
+    An unfilled position stays in the text as it is written, so nothing shows the slip.
+    """
+    assert _positions("a $0, $ARGUMENTS[2] and $ARGUMENTS") == {0, 2}
+    offenders = []
+    for path in _command_files():
+        read = _positions(_split(path)[1])
+        if read and read != set(range(len(read))):
+            offenders.append(f"{path.name}: reads {sorted(read)}")
+    assert not offenders, (
+        "positions count from 0, so these leave the first argument out:\n  "
+        + "\n  ".join(offenders)
+    )
+
+
+@pytest.mark.parametrize("name", ["injections", "hook-outcomes"])
+def test_a_renderer_command_shows_the_model_the_whole_argument_string(name: str) -> None:
+    """The first word is a session id or `--agent`, so no fixed position tells what it is."""
+    body = _split(COMMANDS / f"{name}.md")[1]
+    assert "`$ARGUMENTS`" in body
+    assert not _positions(body)
 
 
 # A workflow named in backticks before the word, as in "the `refine` workflow".

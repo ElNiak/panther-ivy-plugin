@@ -75,7 +75,7 @@ def _drain():
 # No test file leaves a second copy of `lib.side_state` or `lib.side_state._store`
 # behind: `test_tree_check.py` drops all of `lib` and puts it back, and the other
 # files drop other modules. So the module-level `_store` binding above is stable and
-# `_WARNED`/`_maybe_rotate`/`_replace_atomic` need no call-time lookup. If a test
+# `_WARNED`/`_maybe_rotate`/`replace_file` need no call-time lookup. If a test
 # file starts dropping lib.side_state for good, `_store` must become a resolver like
 # `_io` above.
 
@@ -418,7 +418,7 @@ class TestChange:
         def no_space(path, payload):
             raise OSError(28, "No space left on device")
 
-        monkeypatch.setattr(_store, "_replace_atomic", no_space)
+        monkeypatch.setattr(_store, "replace_file", no_space)
         assert st.update(HOOK_DEDUP, lambda d: {"a": 2}) == (False, {"a": 1}, {"a": 1})
 
     def test_an_interrupted_write_leaves_no_file(self, tmp_path, monkeypatch):

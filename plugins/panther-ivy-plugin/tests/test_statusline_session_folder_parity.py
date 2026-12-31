@@ -7,8 +7,9 @@ launcher's root; the bash renderer cannot afford a Python call per render, so
 ``scripts/statusline/workspace.sh`` carries the same order:
 ``$IVY_OBSERVABILITY_DIR/sessions/<id>``, else
 ``<launcher root>/.observability/sessions/<id>``, the launcher's root found by
-a bash copy of ``launcher_workspace_root``. It has no temp step: the writers
-never write there.
+a bash copy of ``launcher_workspace_root``. Both take the temp folder only when a
+link that the repository holds leads that folder out of the workspace, which
+``tests/test_log_dir_parity.py`` asks them.
 
 This pins the bash copy against the resolver from the start layouts the
 launcher's rule decides, with the override set and unset. The launcher's root

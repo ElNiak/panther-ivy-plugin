@@ -4,16 +4,37 @@
 
 set -euo pipefail
 
+# A start folder that was handed over as a relative path, or with `..` in it, is named again by the
+# disk. bash 5 reads `..` as text, for `pwd -P` and `cd` too, and behind a link that is another
+# folder than the one this launch runs in; bash 3 keeps a relative one, which has no folder above
+# it. A shell that is told no path asks the disk. The x keeps a line break at the end of the name.
+case "${PWD:-}" in
+    [!/]* | */../* | */..)
+        _start_folder="$(unset PWD && bash -p -c 'pwd -P' 2>/dev/null && echo x)" || _start_folder=""
+        _start_folder="${_start_folder%$'\n'x}"
+        if [ "$_start_folder" -ef . ]; then cd "$_start_folder"; fi
+        unset _start_folder
+        ;;
+esac
+
 # Resolved once; used by find_panther_ivy and resolve_session_id.
 _HOOK_SCRIPTS_DIR="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/hooks/scripts"
 # What starts Python, for every call below. `bash -p` reads no BASH_ENV file, which
 # could print into an answer.
 _START_PYTHON=(bash -p "${_HOOK_SCRIPTS_DIR%/hooks/scripts}/scripts/start-python.sh")
+# How a call hands Python a program: the program text is fixed, in single quotes, and
+# every path, id and number is an argument it reads from sys.argv. A value written into
+# the text would be run as code. Its first argument is the folder that holds `lib`. `-P`
+# keeps the start folder off the search path, where a json.py in it would be imported.
+_PYTHON_PROGRAM=("${_START_PYTHON[@]}" -P -c)
+# shellcheck source=statusline/session-folder.sh
+source "$(dirname "${BASH_SOURCE[0]}")/statusline/session-folder.sh"
 
 # Run one call the launcher delegates to Python, and say so when it fails.
 # Usage: run_python_call <call> <stand-in> <command...>
 #   <call> names the call and its module, e.g. "Session id lookup
-#   (lib.hook_utils.session)"; <stand-in> is what the caller takes instead.
+#   (lib.hook_utils.session)"; <stand-in> is what the caller takes instead, or the
+#   name of a function that works it out and sets STAND_IN, called only on a failure.
 # Sets PYTHON_CALL_OUTPUT to the call's standard output; returns its exit status.
 #
 # A call that exits non-zero has failed: the launcher's log gets one line that
@@ -51,6 +72,10 @@ run_python_call() {
         if [ -z "$errfile" ]; then
             reason="${reason}; its error output was lost: no temporary file could be made"
         fi
+    fi
+    if declare -F "$stand_in" >/dev/null 2>&1; then
+        "$stand_in"
+        stand_in="$STAND_IN"
     fi
     _launcher_report "${call} FAILED; its stand-in is ${stand_in}: ${reason}"
     _launcher_report_lines "$error_output"
@@ -93,9 +118,9 @@ find_panther_ivy() {
     local dir="$1"
     # Delegate to canonical Python implementation in hook_utils.
     local result
-    result=$(cd "$dir" && "${_START_PYTHON[@]}" -c \
-        "import sys; sys.path.insert(0, '$_HOOK_SCRIPTS_DIR'); from lib.workspace_root import resolve_workspace_root; print(resolve_workspace_root() or '')" \
-        2>/dev/null) || true
+    result=$(cd "$dir" && "${_PYTHON_PROGRAM[@]}" \
+        'import sys; sys.path.insert(0, sys.argv[1]); from lib.workspace_root import resolve_workspace_root; print(resolve_workspace_root() or "")' \
+        "$_HOOK_SCRIPTS_DIR" 2>/dev/null) || true
     if [ -n "$result" ] && [ -d "$result/protocol-testing" ]; then
         echo "$result"
         return 0
@@ -103,18 +128,329 @@ find_panther_ivy() {
     walk_for_panther_ivy "$dir"
 }
 
+# Where a PANTHER checkout holds panther_ivy.
+_PANTHER_IVY_BELOW=panther/plugins/services/testers/panther_ivy
+
+# Whether every user of the machine may write to <folder>, as to /tmp. One that cannot be
+# looked at counts as such.
+open_to_others() { [ -z "$(find -H "$1" -prune ! -perm -0002 2>/dev/null)" ]; }
+
+# Whether a name in a folder open to all is the user's own and, when it is a link, what it leads
+# to is too; or a real folder of root's, which no other user can normally make. A link or a
+# file of root's does not count: on some systems another user can give it a second name in such a folder.
+is_nobody_elses() {
+    local me
+    me="$(id -u)" || return 1
+    if [ -n "$(find "$1" -prune -type d -user 0 2>/dev/null)" ]; then return 0; fi
+    [ -n "$(find "$1" -prune -user "$me" 2>/dev/null)" ] \
+        && [ -n "$(find -H "$1" -prune -user "$me" 2>/dev/null)" ]
+}
+
+# Whether `..` stands directly behind a link in <folder>. The disk goes up from where the link
+# leads, and Python, which takes its search path as text, from where the link stands: the folder
+# that is asked about would not be the one that code is taken from.
+steps_back_behind_a_link() {
+    local rest="$1/" text="" name
+    case "$1" in
+        .. | ../* | */.. | */../*) ;;
+        *) return 1 ;;
+    esac
+    case "$1" in
+        /*) ;;
+        *) text="$(pwd -P 2>/dev/null && echo x)" || return 0 ;; # the x as in another_users_above
+    esac
+    text="${text%$'\n'x}"
+    text="${text%/}"
+    while [ -n "$rest" ]; do
+        name="${rest%%/*}"
+        rest="${rest#*/}"
+        case "$name" in
+            "" | .) ;;
+            ..)
+                if [ -L "$text" ]; then return 0; fi
+                text="${text%/*}"
+                ;;
+            *) text="$text/$name" ;;
+        esac
+    done
+    return 1
+}
+
+# Whether <folder>, or a folder above it, stands in one open to all and may be another user's:
+# whoever owns it decides what is below. The path is asked as it is written and as it really is,
+# because a link on the way can be another user's. One that steps back behind a link counts as such.
+# Usage: another_users_above <folder>
+# Sets: ANOTHERS, the one that may be, when it returns 0; empty when <folder> cannot be entered
+_NOT_ANOTHERS="" # the folders that were asked about before, so that a launch asks once: each
+# between `//`, which no path has in it
+another_users_above() {
+    local way folder above asked
+    ANOTHERS=""
+    if steps_back_behind_a_link "$1"; then return 0; fi
+    for way in -L -P; do
+        asked=""
+        # The x keeps a line break at the end of the name, which `$(...)` cuts off.
+        folder="$(cd "$way" "$1" 2>/dev/null && pwd "$way" && echo x)" || return 0
+        folder="${folder%$'\n'x}"
+        case "$folder" in /*) ;; *) return 0 ;; esac
+        while [ "$folder" != / ]; do
+            case "$_NOT_ANOTHERS" in *"//$folder//"*) break ;; esac
+            above="${folder%/*}"
+            above="${above:-/}"
+            if open_to_others "$above" && ! is_nobody_elses "$folder"; then
+                ANOTHERS="$folder"
+                return 0
+            fi
+            asked="$asked//$folder//"
+            folder="$above"
+        done
+        _NOT_ANOTHERS="$_NOT_ANOTHERS$asked"
+    done
+    return 1
+}
+
+# Whether another user may have put one of the <below> folders of <ancestor> there, or part of
+# it. The rule of lib/workspace_root.py's may_be_planted, for the launchers' own walks and for
+# every folder they run code from: a folder that all users may write to is never a root itself,
+# and a name in such a folder counts only when it is the user's own, or a real folder of root's,
+# <ancestor> and each folder above it included. In a workspace that the user named, such a folder
+# is accepted, and only the owner of each name in it counts.
+# Usage: may_be_planted <ancestor> <below>...
+#   an empty <below> is <ancestor> itself
+may_be_planted() {
+    local ancestor="$1" below folder name shared named=""
+    if in_the_named_checkout "$ancestor"; then named=1; fi
+    if another_users_above "$ancestor"; then return 0; fi
+    shift
+    for below in "$@"; do
+        folder="$ancestor"
+        while [ -n "$below" ]; do
+            name="${below%%/*}"
+            below="${below#"$name"}"
+            below="${below#/}"
+            shared=""
+            if open_to_others "$folder"; then shared=1; fi
+            folder="${folder%/}/$name"
+            if [ -n "$shared" ] && ! is_nobody_elses "$folder"; then return 0; fi
+        done
+        [ -e "$folder" ] || return 0
+        if [ -z "$named" ] && open_to_others "$folder"; then return 0; fi
+    done
+    return 1
+}
+
+# The root that the user named in IVY_WORKSPACE_ROOT, or nothing: the rule of
+# lib/workspace_root.py's root_named_by_user. A value that a hook or launcher worked out
+# stands in IVY_WORKSPACE_ROOT_DETECTED too.
+# Sets: NAMED_ROOT
+root_named_by_user() {
+    strip_outer "${IVY_WORKSPACE_ROOT_DETECTED:-}"
+    local detected="$STRIPPED"
+    strip_outer "${IVY_WORKSPACE_ROOT:-}"
+    NAMED_ROOT="$STRIPPED"
+    if [ "$NAMED_ROOT" = "$detected" ]; then NAMED_ROOT=""; fi
+}
+
+# Whether <folder> is in the workspace the user named, or in the PANTHER around it.
+in_the_named_checkout() {
+    local named root folder
+    root_named_by_user
+    [ -n "$NAMED_ROOT" ] || return 1
+    named="${NAMED_ROOT%/}"
+    folder="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
+    for root in "$named" "${named%"/$_PANTHER_IVY_BELOW"}"; do
+        case "${1%/}/" in "$root"/*) return 0 ;; esac
+        root="$(cd "$root/" 2>/dev/null && pwd -P)" || continue
+        case "${folder%/}/" in "${root%/}"/*) return 0 ;; esac
+    done
+    return 1
+}
+
+# Hand the root on to what this launcher starts, together with who chose it.
+# Reads: DETECTED_ROOT. Exports: IVY_WORKSPACE_ROOT, IVY_WORKSPACE_ROOT_DETECTED
+export_workspace_root() {
+    root_named_by_user
+    if [ -n "$NAMED_ROOT" ] && [ "$DETECTED_ROOT" -ef "$NAMED_ROOT" ]; then
+        unset IVY_WORKSPACE_ROOT_DETECTED
+    else
+        export IVY_WORKSPACE_ROOT_DETECTED="$DETECTED_ROOT"
+    fi
+    export IVY_WORKSPACE_ROOT="$DETECTED_ROOT"
+}
+
+# Whether <folder> is open to all users and a name directly in it may be another one's (as in
+# is_nobody_elses), or cannot be looked at. On a search path any such name can be a program or a
+# module.
+holds_names_of_others() {
+    local me found
+    open_to_others "$1" || return 1
+    me="$(id -u)" || return 0
+    found="$(find -H "$1" -mindepth 1 -maxdepth 1 ! -user "$me" ! \( -type d -user 0 \) \
+        2>/dev/null)" || return 0
+    [ -n "$found" ]
+}
+
+# may_be_planted for folders of which every name is taken, because they go on a search path.
+# Usage: code_may_be_planted <ancestor> <below>...
+# Sets: PLANTED, the first of them that may be planted, when it returns 0
+code_may_be_planted() {
+    local ancestor="$1" below
+    shift
+    for below in "$@"; do
+        PLANTED="${ancestor%/}${below:+/$below}"
+        if may_be_planted "$ancestor" "$below"; then return 0; fi
+        if [ -n "$below" ] && holds_names_of_others "$PLANTED"; then return 0; fi
+    done
+    return 1
+}
+
+# Whether <folder>/<venv>/bin/<program>, or a folder on the way to it, may be planted.
+# Usage: program_may_be_planted <folder> <venv> <program>
+# Sets: PLANTED, as code_may_be_planted
+program_may_be_planted() {
+    local below
+    for below in "$2" "$2/bin" "$2/bin/$3"; do
+        [ -e "$1/$below" ] || return 1
+        if code_may_be_planted "$1" "$below"; then return 0; fi
+    done
+    return 1
+}
+
+# The line in the launcher's log that names what is not used, and the way out for a drive that
+# shows every folder as open to all users. When the reason is the owner of the checkout, or of a
+# folder above it, that way out leads nowhere, and the line says so. A name with `..` behind a
+# link gets a line of its own.
+# Usage: report_not_used <names> [<the folder that is not the user's>]
+report_not_used() {
+    local way_out=""
+    [ -z "$_FIND_MISSING" ] || return 0 # the reason would be a false one
+    if steps_back_behind_a_link "$1"; then
+        _launcher_report "This path is not used to find code, because .. stands directly behind a link in it: $1 (programs read that as two different folders). Name the folder by its real path"
+        return 0
+    fi
+    root_named_by_user
+    if [ -n "${2:-}" ]; then
+        way_out=". $2 stands in a folder that is open to all, and it, or what it leads to, is not yours, so naming the workspace in IVY_WORKSPACE_ROOT does not help. Use a checkout that is not below it"
+    elif [ -z "$NAMED_ROOT" ]; then
+        way_out=". If nobody else can really write there, set IVY_WORKSPACE_ROOT to the folder that holds protocol-testing/ or .ivyworkspace"
+    fi
+    _launcher_report "Not used, because other users may write there or put it there: $1$way_out"
+}
+
+# A line in the launcher's log that names what lies in the start folder, up to ten levels
+# above it or in the workspace, and is not taken, because other users may write there or may
+# have put it there. Without it a user whose workspace or engine is not found would see only
+# the stand-in. Without `find` no folder can be looked at, so each counts as open: then the line
+# says that.
+# Usage: log_passed_over
+_FIND_MISSING=""
+log_passed_over() {
+    local check way root depth=0 passed="" seen=""
+    if [ -z "$(find / -prune 2>/dev/null)" ]; then
+        _FIND_MISSING=1
+        _launcher_report "The program find is missing or does not run, so no folder can be checked and nothing is run from the workspace"
+        return 0
+    fi
+    # The root first, as it is written: a link on the way to it can be another user's. Then as the
+    # disk has it: `../x` is another folder there when this launch started through a link.
+    root="${DETECTED_ROOT:-}"
+    if steps_back_behind_a_link "$root"; then
+        report_not_used "$root"
+    elif [ -n "$root" ]; then
+        for way in -L -P; do
+            check="$(cd "$way" "${root%"/$_PANTHER_IVY_BELOW"}/" 2>/dev/null && pwd "$way")" || continue
+            _add_passed_over "$check"
+        done
+    fi
+    for check in "$(real_start_folder)" "$(written_start_folder)"; do
+        depth=0
+        while [ "$check" != "/" ] && [ $depth -lt 10 ]; do
+            _add_passed_over "$check"
+            check="$(dirname "$check")"
+            depth=$((depth + 1))
+        done
+    done
+    if [ -n "$passed" ]; then report_not_used "${passed#, }"; fi
+}
+# What of <check> and of the panther_ivy below it is not taken, added to `passed`, or in a line of
+# its own when it is, or is below, a folder that may be another user's; `seen` holds the real path
+# of each folder looked at, so that none is named twice.
+_add_passed_over() {
+    local check="$1" below folder real found inner
+    for below in "" "$_PANTHER_IVY_BELOW"; do
+        folder="$check${below:+/$below}"
+        real="$(cd "$folder" 2>/dev/null && pwd -P)" || continue
+        case "$seen" in *"//$real//"*) continue ;; esac
+        seen="$seen//$real//"
+        for found in .ivyworkspace protocol-testing ivy .venv/bin submodules/ivy-lsp/ivy_lsp \
+            submodules/panther-serena/src; do
+            [ -e "$folder/$found" ] || continue
+            if another_users_above "$folder"; then
+                report_not_used "$folder" "${ANOTHERS:-$folder}"
+                break
+            fi
+            if may_be_planted "$check" "$below"; then
+                passed="$passed, $folder"
+                break
+            fi
+            inner="${below:+$below/}$found"
+            case "$found" in # what the launchers run code from
+                ivy)
+                    if holds_names_of_others "$folder"; then
+                        passed="$passed, $folder"
+                    elif code_may_be_planted "$check" "$inner"; then
+                        passed="$passed, $PLANTED"
+                    fi
+                    ;;
+                .venv/bin)
+                    if code_may_be_planted "$check" "$inner"; then passed="$passed, $PLANTED"; fi
+                    ;;
+                submodules/*)
+                    if code_may_be_planted "$check" "$(dirname "$inner")" "$inner"; then
+                        passed="$passed, $PLANTED"
+                    fi
+                    ;;
+            esac
+        done
+    done
+}
+
+# The folder this launch started in, with no link on the way to it. One that is no longer there,
+# as after a worktree was made anew, has none: then the path as the shell knows it, because a
+# failure would end the launcher. The walks begin here, as Python's do, and then at the path as the
+# shell knows it: a start inside a link of the user's own can have its checkout above the link.
+# A line break at the end of its name would be lost in `$(...)`; then / too, as below.
+real_start_folder() {
+    local folder
+    folder="$(pwd -P 2>/dev/null && echo x)" || { written_start_folder; return 0; }
+    folder="${folder%$'\n'x}"
+    case "$folder" in *$'\n') echo / ;; *) printf '%s\n' "$folder" ;; esac
+}
+
+# The path of the start folder as the shell knows it, or / when it is no plain one: the walks go up
+# by its text, and above `..` the text names other folders than the disk does. A line break at its
+# end is lost in `$(...)`, which gives the name of another folder too.
+written_start_folder() {
+    case "${PWD:-}" in
+        */../* | */.. | *$'\n'*) echo / ;;
+        /*) printf '%s\n' "$PWD" ;;
+        *) echo / ;;
+    esac
+}
+
 # The bash walk: up to ten ancestors of a starting directory, for a
 # panther/plugins/services/testers/panther_ivy holding protocol-testing/. It
 # stands in for the resolver when its call fails, and runs no Python.
-# Usage: walk_for_panther_ivy "$PWD"
+# Usage: walk_for_panther_ivy <folder>
 # Returns: path to panther_ivy directory (with protocol-testing/ inside)
 walk_for_panther_ivy() {
     local dir="$1"
     local check="$dir"
     local depth=0
     while [ "$check" != "/" ] && [ $depth -lt 10 ]; do
-        local candidate="$check/panther/plugins/services/testers/panther_ivy"
-        if [ -d "$candidate/protocol-testing" ]; then
+        local candidate="$check/$_PANTHER_IVY_BELOW"
+        if [ -d "$candidate/protocol-testing" ] \
+            && ! may_be_planted "$check" "$_PANTHER_IVY_BELOW"; then
             echo "$candidate"
             return 0
         fi
@@ -162,8 +498,9 @@ detect_ivy_workspace() {
     local helper_root
     if run_python_call "Workspace root lookup (lib.workspace_root)" \
         "the bash walk for a PANTHER tree from $PWD, then the start directory, typed fallback" \
-        "${_START_PYTHON[@]}" -c \
-        "import sys; sys.path.insert(0, '$_HOOK_SCRIPTS_DIR'); from lib.workspace_root import launcher_workspace_root; print(launcher_workspace_root() or '')"; then
+        "${_PYTHON_PROGRAM[@]}" \
+        'import sys; sys.path.insert(0, sys.argv[1]); from lib.workspace_root import launcher_workspace_root; print(launcher_workspace_root() or "")' \
+        "$_HOOK_SCRIPTS_DIR"; then
         helper_root="$PYTHON_CALL_OUTPUT"
         if [ -n "$helper_root" ]; then
             DETECTED_ROOT="$helper_root"
@@ -176,7 +513,8 @@ detect_ivy_workspace() {
             return 0
         fi
     else
-        panther_ivy_dir="$(walk_for_panther_ivy "$PWD")" || true
+        panther_ivy_dir="$(walk_for_panther_ivy "$(real_start_folder)" \
+            || walk_for_panther_ivy "$(written_start_folder)")" || true
         if [ -n "$panther_ivy_dir" ]; then
             DETECTED_ROOT="$panther_ivy_dir"
             DETECTED_TYPE="panther"
@@ -190,7 +528,7 @@ detect_ivy_workspace() {
 
     # Canonicalize through symlinks for worktree consistency
     if run_python_call "Real path lookup (os.path.realpath)" "the path as given, $DETECTED_ROOT" \
-        "${_START_PYTHON[@]}" -c "import os; print(os.path.realpath('$DETECTED_ROOT'))"; then
+        "${_PYTHON_PROGRAM[@]}" 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$DETECTED_ROOT"; then
         DETECTED_ROOT="$PYTHON_CALL_OUTPUT"
     fi
 }
@@ -211,29 +549,58 @@ resolve_ivy_lsp_source() {
     # 2. Local submodule (requires panther_ivy_dir to be set by detect_ivy_workspace)
     if [ -n "${panther_ivy_dir:-}" ]; then
         local local_lsp="$panther_ivy_dir/submodules/ivy-lsp"
-        if [ -d "$local_lsp/ivy_lsp" ]; then
+        if [ -d "$local_lsp/ivy_lsp" ] \
+            && ! code_may_be_planted "$panther_ivy_dir" "" submodules/ivy-lsp \
+                submodules/ivy-lsp/ivy_lsp; then
             IVY_LSP_SRC="$local_lsp"
             return 0
         fi
     fi
 
-    # 3. Walk up from CWD looking for submodules/ivy-lsp/
-    local check="$PWD"
-    local depth=0
-    while [ "$check" != "/" ] && [ $depth -lt 10 ]; do
-        local candidate="$check/panther/plugins/services/testers/panther_ivy/submodules/ivy-lsp"
-        if [ -d "$candidate/ivy_lsp" ]; then
-            IVY_LSP_SRC="$candidate"
-            return 0
-        fi
-        candidate="$check/submodules/ivy-lsp"
-        if [ -d "$candidate/ivy_lsp" ]; then
-            IVY_LSP_SRC="$candidate"
-            return 0
-        fi
-        check="$(dirname "$check")"
-        depth=$((depth + 1))
+    # 3. Walk up from the start folder looking for submodules/ivy-lsp/
+    local start check depth below candidate
+    for start in "$(real_start_folder)" "$(written_start_folder)"; do
+        check="$start"
+        depth=0
+        while [ "$check" != "/" ] && [ $depth -lt 10 ]; do
+            below="$_PANTHER_IVY_BELOW"
+            candidate="$check/$below/submodules/ivy-lsp"
+            if [ -d "$candidate/ivy_lsp" ] \
+                && ! code_may_be_planted "$check" "$below" "$below/submodules/ivy-lsp" \
+                    "$below/submodules/ivy-lsp/ivy_lsp"; then
+                IVY_LSP_SRC="$candidate"
+                return 0
+            fi
+            candidate="$check/submodules/ivy-lsp"
+            if [ -d "$candidate/ivy_lsp" ] \
+                && ! code_may_be_planted "$check" "" submodules/ivy-lsp submodules/ivy-lsp/ivy_lsp; then
+                IVY_LSP_SRC="$candidate"
+                return 0
+            fi
+            check="$(dirname "$check")"
+            depth=$((depth + 1))
+        done
     done
+}
+
+# The program of the engine tree's own environment, .venv-3.11, when the tree has one that no
+# other user may have planted. A tree that IVY_LSP_DEV_ROOT names was named by the user, so it is
+# judged as a named workspace is. The log says when the program is there and not used.
+# Reads: IVY_LSP_SRC. Sets: _IVY_LSP_VENV_BIN, empty for none
+# Usage: resolve_engine_program
+resolve_engine_program() {
+    local program="${IVY_LSP_SRC:-}/.venv-3.11/bin/ivy_lsp"
+    _IVY_LSP_VENV_BIN=""
+    if [ -z "${IVY_LSP_SRC:-}" ] || [ ! -x "$program" ]; then return 0; fi
+    if [ "$IVY_LSP_SRC" = "${IVY_LSP_DEV_ROOT:-}" ]; then
+        # For the functions called below, and for nothing else.
+        local IVY_WORKSPACE_ROOT="$IVY_LSP_SRC" IVY_WORKSPACE_ROOT_DETECTED=""
+    fi
+    if program_may_be_planted "$IVY_LSP_SRC" .venv-3.11 ivy_lsp; then
+        report_not_used "$PLANTED"
+    else
+        _IVY_LSP_VENV_BIN="$program"
+    fi
 }
 
 # Put the workspace's panther_ivy directory first on PYTHONPATH, so a server
@@ -243,7 +610,8 @@ resolve_ivy_lsp_source() {
 # Usage: prepend_panther_ivy_to_pythonpath
 #
 # Reads panther_ivy_dir (detect_ivy_workspace, or a launcher's own workspace
-# branch); does nothing unless it names a directory holding ivy/. A launcher
+# branch); does nothing unless it names a directory holding ivy/, nor when other
+# users may have planted either. A launcher
 # calls this before pin_engine_snapshot, which then puts the engine's entry in
 # front of it. No empty entry is ever written: Python reads one as the working
 # directory, which would put whatever the server's working directory holds on
@@ -253,7 +621,9 @@ resolve_ivy_lsp_source() {
 # was added) on every call. Always returns 0.
 prepend_panther_ivy_to_pythonpath() {
     PANTHER_IVY_PATH_NOTE=""
-    if [ -n "${panther_ivy_dir:-}" ] && [ -d "$panther_ivy_dir/ivy" ]; then
+    if [ -n "${panther_ivy_dir:-}" ] && [ -d "$panther_ivy_dir/ivy" ] \
+        && ! holds_names_of_others "$panther_ivy_dir" \
+        && ! code_may_be_planted "$panther_ivy_dir" "" ivy; then
         export PYTHONPATH="${panther_ivy_dir}${PYTHONPATH:+:$PYTHONPATH}"
         PANTHER_IVY_PATH_NOTE="Dev mode: added $panther_ivy_dir to PYTHONPATH"
     fi
@@ -270,24 +640,22 @@ prepend_panther_ivy_to_pythonpath() {
 # tree and where ("true" and an empty prefix at the top), because no path is
 # then compared and a symlinked tree reads as its target. A GIT_DIR or
 # GIT_WORK_TREE the launcher inherited can name another repository, so git runs
-# without them. The count is the line count of the status that
-# scripts/session-snapshot.py counts for a pinned server, so every mode counts
-# alike. Always returns 0.
+# without them (_reading_git, in statusline/session-folder.sh). The count is the
+# line count of the status that scripts/session-snapshot.py counts for a pinned
+# server, so every mode counts alike. Always returns 0.
 _export_live_engine_state() {
     local place commit porcelain count
-    local engine_git=(env -u GIT_DIR -u GIT_WORK_TREE git -C "$IVY_LSP_SRC")
-    place="$("${engine_git[@]}" rev-parse \
-        --is-inside-work-tree --show-prefix 2>/dev/null)" || place=""
+    place="$(_reading_git "$IVY_LSP_SRC" rev-parse \
+        --is-inside-work-tree --show-prefix)" || place=""
     if [ "$place" != "true" ]; then
         export IVY_ENGINE_UNCOMMITTED=unknown
         return 0
     fi
-    if commit="$("${engine_git[@]}" rev-parse --verify --quiet HEAD 2>/dev/null)" \
+    if commit="$(_reading_git "$IVY_LSP_SRC" rev-parse --verify --quiet HEAD)" \
         && [ -n "$commit" ]; then
         export IVY_ENGINE_COMMIT="$commit"
     fi
-    if porcelain="$(GIT_OPTIONAL_LOCKS=0 "${engine_git[@]}" \
-        status --porcelain -- ivy_lsp 2>/dev/null)"; then
+    if porcelain="$(_reading_git "$IVY_LSP_SRC" status --porcelain -- ivy_lsp)"; then
         if [ -z "$porcelain" ]; then
             count=0
         else
@@ -478,12 +846,12 @@ RESOLVED_SESSION_ID=""
 RESOLVED_SESSION_SOURCE="unresolved"
 RESOLVED_SESSION_PROC_START=""
 resolve_session_id() {
-    local scripts_dir="$_HOOK_SCRIPTS_DIR"
     local result=""
     if run_python_call "Session id lookup (lib.hook_utils.session)" \
         "no id, so the launch runs unresolved" \
-        "${_START_PYTHON[@]}" -c \
-        "import sys; sys.path.insert(0, '$scripts_dir'); from lib.hook_utils.session import claude_record_start, resolve_session_id_with_source; sid, source = resolve_session_id_with_source(claude_pid=$PPID); start = claude_record_start($PPID); print(sid + chr(9) + source + chr(9) + (start or ''))"; then
+        "${_PYTHON_PROGRAM[@]}" \
+        'import sys; sys.path.insert(0, sys.argv[1]); from lib.hook_utils.session import claude_record_start, resolve_session_id_with_source; parent = int(sys.argv[2]); sid, source = resolve_session_id_with_source(claude_pid=parent); start = claude_record_start(parent); print(sid + chr(9) + source + chr(9) + (start or ""))' \
+        "$_HOOK_SCRIPTS_DIR" "$PPID"; then
         result="$PYTHON_CALL_OUTPUT"
     fi
     local sid="${result%%$'\t'*}"
@@ -519,19 +887,22 @@ resolve_session_id() {
 # record carries the same start. The next launch under the same process
 # overwrites it, and hooks/scripts/cleanup/stale-pids.py removes it once that
 # process is gone. It is written to a partial file and moved into place, so a
-# reader never sees half of it. Sets LSP_POINTER_PATH; returns non-zero when it
-# could not be written.
+# reader never sees half of it. Other users may write to the runtime dir, so
+# `mktemp` makes that file: a new one under a name nobody can foresee, where a
+# link put there beforehand would send the write elsewhere. Sets
+# LSP_POINTER_PATH; returns non-zero when it could not be written.
 LSP_POINTER_PATH=""
 write_lsp_pointer() {
     local directory="${IVY_LSP_RUNTIME_DIR:-/tmp}"
     LSP_POINTER_PATH="${directory}/ivy-lsp-$1-$2.pointer"
-    local partial="${LSP_POINTER_PATH}.$$.partial"
+    local partial=""
     if mkdir -p "$directory" 2>/dev/null \
+        && partial="$(mktemp "${LSP_POINTER_PATH}.XXXXXX" 2>/dev/null)" \
         && _write_text "procStart=$3"$'\n'"log=$4"$'\n' 2>/dev/null >"$partial" \
         && mv -f "$partial" "$LSP_POINTER_PATH" 2>/dev/null; then
         return 0
     fi
-    rm -f "$partial" 2>/dev/null || true
+    [ -z "$partial" ] || rm -f "$partial" 2>/dev/null || true
     return 1
 }
 
@@ -542,14 +913,15 @@ write_lsp_pointer() {
 # directory and bash delegates it exactly as it delegates the id -- one
 # Python call through lib.hook_utils.resolve_log_dir, whose precedence
 # ($IVY_OBSERVABILITY_DIR/sessions/<id>, else <workspace root>/.observability/
-# sessions/<id>, else the tempdir) is pinned equal to the engine's
+# sessions/<id>, unless a link that the repository holds leads that out of the
+# workspace, else the tempdir) is pinned equal to the engine's
 # resolve_session_log_dir by tests/test_log_dir_parity.py. Until 18 this
 # script computed its own "${IVY_WORKSPACE_ROOT}/.observability/sessions/<id>"
 # and put the launcher's log and the debug trace there while the engine put
 # its events under IVY_OBSERVABILITY_DIR: one session, two roots.
 #
 # Sets RESOLVED_SESSION_LOG_DIR to the directory. Returns 0 when Python
-# answered and 1 when the bash expression below stood in for it; a failed call
+# answered and 1 when _session_folder_stand_in did; a failed call
 # is logged by run_python_call, and a call that answered nothing is logged
 # here. Deliberately NOT `echo`, as resolve_session_id: run in a $(...)
 # subshell, the lines it logs would be lost.
@@ -567,34 +939,49 @@ write_lsp_pointer() {
 # no temporary folder can be written, is the working directory. The files stay
 # there, together with the session's records, and one line on standard error says
 # where they are.
+#
+# The temp folder is also the answer when a link of the repository's leads
+# .observability out of the workspace. The engine would take its own last resort
+# then, whose temp root can be another one, so it is handed this one as
+# IVY_OBSERVABILITY_DIR.
+#
+# The answer holds for the server's whole life, so here Python gives git the
+# engine's 10 seconds to say whose link it is. A hook, which Claude Code ends
+# after 5, gives it 1.5: with a slower git and a link of the user's own, the hooks
+# of that moment take the temp folder.
 RESOLVED_SESSION_LOG_DIR=""
 resolve_session_log_dir() {
     local session_id="$1"
     local detected_type="${2:-}"
-    local scripts_dir="$_HOOK_SCRIPTS_DIR"
-    local program="import sys; sys.path.insert(0, '$scripts_dir'); from lib.hook_utils import resolve_log_dir; print(resolve_log_dir('$session_id'))"
+    local program='import sys; sys.path.insert(0, sys.argv[1]); from lib import brought_links; from lib.hook_utils import resolve_log_dir; brought_links.GIT_TIMEOUT_S = 10.0; print(resolve_log_dir(sys.argv[2]))'
     local call="Session folder lookup (lib.hook_utils.resolve_log_dir)"
-    local stand_in
-    if [ "$detected_type" = "fallback" ]; then
-        local temp_root="${TMPDIR:-/tmp}"
-        stand_in="${temp_root%/}/ivy-observability-$(id -ru)/sessions/${session_id}"
-    else
-        stand_in="${IVY_WORKSPACE_ROOT:-$PWD}/.observability/sessions/${session_id}"
-    fi
     local without_root=()
     if [ "$detected_type" = "fallback" ]; then
         without_root=(env -u IVY_WORKSPACE_ROOT)
     fi
     local answered=1
-    RESOLVED_SESSION_LOG_DIR="$stand_in"
-    if run_python_call "$call" "the folder $stand_in" \
-        ${without_root[@]+"${without_root[@]}"} "${_START_PYTHON[@]}" -c "$program"; then
+    RESOLVED_SESSION_LOG_DIR=""
+    if run_python_call "$call" _session_folder_stand_in \
+        ${without_root[@]+"${without_root[@]}"} "${_PYTHON_PROGRAM[@]}" "$program" \
+        "$_HOOK_SCRIPTS_DIR" "$session_id"; then
         if [ -n "$PYTHON_CALL_OUTPUT" ]; then
             RESOLVED_SESSION_LOG_DIR="$PYTHON_CALL_OUTPUT"
             answered=0
         else
-            _launcher_report "${call} answered nothing; its stand-in is the folder ${stand_in}"
+            _session_folder_stand_in
+            _launcher_report "${call} answered nothing; its stand-in is ${STAND_IN}"
         fi
+    elif [ -z "$RESOLVED_SESSION_LOG_DIR" ]; then
+        _session_folder_stand_in
+    fi
+    if [ "$detected_type" != "fallback" ] && [ -z "${IVY_OBSERVABILITY_DIR:-}" ]; then
+        case "$RESOLVED_SESSION_LOG_DIR" in
+            */.observability/sessions/*) ;;
+            *)
+                export IVY_OBSERVABILITY_DIR="${RESOLVED_SESSION_LOG_DIR%/sessions/*}"
+                _launcher_report "A link that the repository holds, or of which git gave no answer, leads .observability out of the workspace, so this session's files, the engine's too, are below $IVY_OBSERVABILITY_DIR"
+                ;;
+        esac
     fi
     # Three names below the temporary folder; what is left of "/" is empty.
     local above="${RESOLVED_SESSION_LOG_DIR%/*/*/*}"
@@ -603,6 +990,21 @@ resolve_session_log_dir() {
         _write_text "${0##*/}: The temporary folder is the folder this launch started in; this session's files are in ${RESOLVED_SESSION_LOG_DIR}"$'\n' >&2 2>/dev/null || true
     fi
     return "$answered"
+}
+
+# The folder that stands in for the resolver's answer. It is worked out only when it
+# is needed, because it can ask git.
+# Reads: session_id and detected_type of resolve_session_log_dir
+# Sets: RESOLVED_SESSION_LOG_DIR, and STAND_IN, its name in the log
+_session_folder_stand_in() {
+    if [ "$detected_type" = "fallback" ] \
+        || repository_leads_out "${IVY_WORKSPACE_ROOT:-$PWD}" "$session_id"; then
+        temporary_records_root
+        RESOLVED_SESSION_LOG_DIR="${TEMPORARY_RECORDS_ROOT}/sessions/${session_id}"
+    else
+        RESOLVED_SESSION_LOG_DIR="${IVY_WORKSPACE_ROOT:-$PWD}/.observability/sessions/${session_id}"
+    fi
+    STAND_IN="the folder $RESOLVED_SESSION_LOG_DIR"
 }
 
 # Parse one value under the plugin's boolean spelling set (Statusline Repair
@@ -753,6 +1155,9 @@ open_launcher_log() {
 # disk refuses, would end the launch, and with it the server. So such a launch logs
 # to a file of the temporary folder, and to nothing when that one cannot be written
 # either; one line on standard error, which Claude Code keeps, names both.
+# In a folder all users may write to, such as /tmp, the name could be foreseen and a
+# link put there first, so there the log is a new file, or the user's own regular file
+# under no second name (a file that IVY_LSP_LOG_FILE names may be there already).
 # A file that was made for nothing goes again: the hooks that wait for a server take an
 # empty log for one that is starting, and wait for a line that never comes.
 # Usage: open_log <path> <launcher name> <time stamp>
@@ -771,7 +1176,16 @@ open_log() {
         _write_text "[$2] The log $1 cannot be written; this launch logs to $path"$'\n' >&2 2>/dev/null || true
     fi
 }
-_can_append() { (umask 077 && : >>"$1") 2>/dev/null; }
+_can_append() {
+    local flag=+C
+    if open_to_others "$(dirname "$1")" && [ -z "$(find "$1" -prune -type f -links 1 \
+        -user "$(id -u)" 2>/dev/null)" ]; then
+        # `set -C` refuses a regular file or a link to one, not a pipe or a link to one.
+        if [ -e "$1" ] || [ -L "$1" ]; then return 1; fi
+        flag=-C
+    fi
+    (umask 077 && set "$flag" && if [ "$flag" = -C ]; then : >"$1"; else : >>"$1"; fi) 2>/dev/null
+}
 
 # Create <path>, empty, with mode 0600, or close it to other users when it is
 # there. A device, which a log path may name, keeps its mode.

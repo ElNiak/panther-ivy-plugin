@@ -7,6 +7,7 @@ redirected into the test's ``tmp_path``.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -46,6 +47,35 @@ def uv_naming(directory: Path, python: str | Path | None = None) -> Path:
     program = directory / "uv"
     program.write_text(f"#!/bin/sh\n{names_python(python or plugin_python())}")
     program.chmod(0o755)
+    return directory
+
+
+def tools_without_checksums(directory: Path, *kept: str) -> Path:
+    """Make a ``PATH`` folder with the system's programs and no checksum program but *kept*.
+
+    Args:
+        directory: The folder that gets a link per program, made when it is missing.
+        kept: ``shasum``, ``sha256sum`` or ``sha1sum``: each becomes a program that answers as
+            the real one does, so the test needs none of them on its own system.
+
+    Returns:
+        *directory*, to stand alone on ``PATH``.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    for folder in (Path("/usr/bin"), Path("/bin")):
+        for program in folder.iterdir():
+            link = directory / program.name
+            if not re.match(r"g?sha\d*sum", program.name) and not link.is_symlink():
+                link.symlink_to(program)
+    for name in kept:
+        program = directory / name
+        program.write_text(
+            f"#!{plugin_python()}\n"
+            "import hashlib, sys\n"
+            f"kind = 'sha' + ({name!r}[3:-3] or sys.argv[sys.argv.index('-a') + 1])\n"
+            "print(hashlib.new(kind, sys.stdin.buffer.read()).hexdigest() + '  -')\n"
+        )
+        program.chmod(0o755)
     return directory
 
 

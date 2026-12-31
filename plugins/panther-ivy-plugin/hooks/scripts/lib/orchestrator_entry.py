@@ -21,6 +21,8 @@ import os
 import re
 from pathlib import Path
 
+from lib.hook_utils.session import payload_session_id
+
 ENTRY_LINE = (
     "[ivy-entry] This session has not loaded the Ivy orchestrator yet. Before searching for or"
     " calling any `mcp__plugin_panther-ivy-plugin_ivy-tools__*` tool, or editing a `.ivy` file,"
@@ -62,7 +64,9 @@ CLASSIFICATION_DENY_REASON = (
     ' ivy_workflow_state(action="append_journal", protocol="<protocol, or plugin when none>",'
     ' event_type="progress", state=\'{"kind":"classification","summary":"prose → <route>",'
     '"route":"<route>","twin":"/ivy <intent> <protocol>", …}\').'
-    " Then make this call again if it is still the next step."
+    " Then make this call again if it is still the next step. If the append fails because"
+    " ivy-tools does not answer, no row can be written: tell the user to type `/ivy triage`,"
+    " which needs none."
 )
 """The backstop's ``permissionDecisionReason`` while a prose turn's row is owed (39's P1).
 
@@ -74,7 +78,8 @@ a call a backstop held from one that ran (37's R8).
 TWIN_ROUTES = ("build", "refine", "review", "experiment", "triage")
 """The routes that have a typed form, and so a twin (the five specialists of § Entry)."""
 
-WORKFLOW_STATE_TOOL = "mcp__plugin_panther-ivy-plugin_ivy-tools__ivy_workflow_state"
+IVY_TOOLS_PREFIX = "mcp__plugin_panther-ivy-plugin_ivy-tools__"
+WORKFLOW_STATE_TOOL = IVY_TOOLS_PREFIX + "ivy_workflow_state"
 
 
 def classification_state(tool_input: object) -> dict | None:
@@ -113,6 +118,12 @@ def classification_pass(tool_name: object, data: dict, owed: bool) -> str | None
     call is one of those and that the payload names a session; a subagent's call passes before
     this is asked.
 
+    Only the ivy-tools server writes the row. While this session has none running
+    (``server_evidence.mcp_server_gone``), a ``.ivy`` write and a dispatch pass, the triage
+    agent's that repairs the server among them. The row stays owed, so the hold is back with the
+    server. An ivy-tools call stays held: the append is the call to try first. The process table
+    is read only for a call that would be held otherwise.
+
     Args:
         tool_name: The call's ``tool_name``.
         data: The hook payload.
@@ -127,6 +138,11 @@ def classification_pass(tool_name: object, data: dict, owed: bool) -> str | None
         return "no classification row is owed this turn"
     if tool_name == WORKFLOW_STATE_TOOL and classification_state(data.get("tool_input")) is not None:
         return "this turn's classification row"
+    if not str(tool_name).startswith(IVY_TOOLS_PREFIX):
+        from lib.server_evidence import mcp_server_gone
+
+        if mcp_server_gone(payload_session_id(data)):
+            return "this session's ivy-tools server is not running, so no classification row can be written"
     return None
 
 

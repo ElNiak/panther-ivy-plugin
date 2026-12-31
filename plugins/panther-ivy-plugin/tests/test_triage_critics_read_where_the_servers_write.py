@@ -7,6 +7,7 @@ and so does the toolkit's error reference, which sends nobody to delete one.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -298,5 +299,10 @@ def test_the_engine_writes_the_port_files_that_the_texts_name() -> None:
     client = require_engine("ivy_lsp/mcp/client.py").read_text(encoding="utf-8")
     assert 'f"ivy-mcp-{ws_hash}.port"' in client
     assert '"ivy-sidecar-{ws_hash}-{claude_pid}.port"' in client
-    config = require_engine("ivy_lsp/infra/config.py").read_text(encoding="utf-8")
-    assert '_Key("runtime_dir", "str", "IVY_LSP_RUNTIME_DIR", "/tmp")' in config
+    config = ast.parse(require_engine("ivy_lsp/infra/config.py").read_text(encoding="utf-8"))
+    rows = [
+        [ast.literal_eval(value) for value in node.args]
+        for node in ast.walk(config)
+        if isinstance(node, ast.Call) and node.args and ast.unparse(node.args[0]) == "'runtime_dir'"
+    ]
+    assert rows == [["runtime_dir", "str", "IVY_LSP_RUNTIME_DIR", "/tmp"]]

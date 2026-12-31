@@ -51,6 +51,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, TypeVar
 
+from lib.git_env import GitFailed, run_git
 from lib.plugin_snapshot import snapshot_identity
 from lib.transcript_tail import message, read_tail
 
@@ -293,22 +294,8 @@ def find_call_input(path: Path, tool_use_id: str, wait_s: float = ROW_WAIT_S) ->
     return _read_until(path, wait_s, lambda rows, _whole: _call_input(rows, tool_use_id))
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    # A child must not inherit an index or a repository a calling git process named; the
-    # ceiling, which only narrows the search, is kept.
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("GIT_") or key == "GIT_CEILING_DIRECTORIES"
-    }
-    return subprocess.run(
-        ["git", "-C", str(root), *args],
-        capture_output=True,
-        text=True,
-        timeout=GIT_TIMEOUT_S,
-        env=env,
-        check=False,
-    )
+def _why_not(exc: Exception) -> str:
+    return str(exc) if isinstance(exc, GitFailed) else type(exc).__name__
 
 
 def plugin_identity(root: Path) -> PluginIdentity:
@@ -342,26 +329,26 @@ def plugin_identity(root: Path) -> PluginIdentity:
         return PluginIdentity(version, snapshot.sha, False, False, tuple(gaps))
 
     try:
-        head = _git(Path(root), "rev-parse", "HEAD")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        gaps.append(f"the plugin's commit not read ({type(exc).__name__})")
+        head = run_git(str(root), "rev-parse", "HEAD", timeout=GIT_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:
+        gaps.append(f"the plugin's commit not read ({_why_not(exc)})")
         return PluginIdentity(version, None, None, False, tuple(gaps))
     if head.returncode != 0:
-        if "not a git repository" in head.stderr:
+        if b"not a git repository" in head.stderr:
             return PluginIdentity(version, None, None, True, tuple(gaps))
         gaps.append(f"the plugin's commit not read (git exited {head.returncode})")
         return PluginIdentity(version, None, None, False, tuple(gaps))
-    commit = head.stdout.strip() or None
+    commit = head.stdout.decode("ascii", "replace").strip() or None
 
     dirty: bool | None = None
     try:
-        status = _git(Path(root), "status", "--porcelain")
+        status = run_git(str(root), "status", "--porcelain", timeout=GIT_TIMEOUT_S)
         if status.returncode == 0:
             dirty = bool(status.stdout.strip())
         else:
             gaps.append(f"the plugin's dirty flag not read (git exited {status.returncode})")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        gaps.append(f"the plugin's dirty flag not read ({type(exc).__name__})")
+    except (OSError, subprocess.SubprocessError) as exc:
+        gaps.append(f"the plugin's dirty flag not read ({_why_not(exc)})")
     return PluginIdentity(version, commit, dirty, False, tuple(gaps))
 
 

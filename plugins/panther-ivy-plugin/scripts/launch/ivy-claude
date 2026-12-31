@@ -54,12 +54,13 @@ fi
 start_python=(bash -p "$plugin_dir/scripts/start-python.sh")
 [ -z "${IVY_PLUGIN_PYTHON:-}" ] || start_python=("$IVY_PLUGIN_PYTHON")
 # An inherited GIT_DIR or GIT_WORK_TREE can name another repository, so git runs
-# without them.
-plugin_git=(env -u GIT_DIR -u GIT_WORK_TREE git)
+# without them: _reading_git.
+# shellcheck source=../statusline/session-folder.sh
+. "$plugin_dir/scripts/statusline/session-folder.sh"
 reason=""
 snap=""
 rc=0
-if ! repo="$("${plugin_git[@]}" -C "$plugin_dir" rev-parse --show-toplevel 2>/dev/null)" || [ -z "$repo" ]; then
+if ! repo="$(_reading_git "$plugin_dir" rev-parse --show-toplevel)" || [ -z "$repo" ]; then
     reason="$plugin_dir is not inside a git repository"
 else
     errfile="$(mktemp "${TMPDIR:-/tmp}/ivy-claude.XXXXXX" 2>/dev/null)" || errfile=""
@@ -80,8 +81,7 @@ else
 fi
 
 if [ -n "$snap" ]; then
-    if porcelain="$(GIT_OPTIONAL_LOCKS=0 "${plugin_git[@]}" -C "$repo" \
-        status --porcelain -- plugins/panther-ivy-plugin 2>/dev/null)"; then
+    if porcelain="$(_reading_git "$repo" status --porcelain -- plugins/panther-ivy-plugin)"; then
         if [ -z "$porcelain" ]; then
             count=0
         else

@@ -62,6 +62,7 @@ from typing import Any, NamedTuple
 import yaml
 
 from lib.ai_stamp import plugin_root
+from lib.git_env import read_git
 from lib.plugin_snapshot import BUNDLE, snapshot_identity
 from lib.side_state import side_state
 from lib.workflow_state.active import get_active_workflow
@@ -587,22 +588,7 @@ def _git(cwd: str, deadline: Deadline, *args: str) -> str:
     left = deadline.remaining()
     if left <= 0:
         raise subprocess.TimeoutExpired(["git", *args], 0)
-    # A child must not inherit an index or a repository a calling git process named; the
-    # ceiling, which only narrows the search, is kept.
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("GIT_") or key == "GIT_CEILING_DIRECTORIES"
-    }
-    return subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=min(_GIT_TIMEOUT_S, left),
-        env=env,
-    ).stdout.strip()
+    return os.fsdecode(read_git(cwd, *args, timeout=min(_GIT_TIMEOUT_S, left))).strip()
 
 
 def source_stamp(subject: dict[str, Any] | None, deadline: Deadline) -> tuple[dict[str, Any], str | None]:

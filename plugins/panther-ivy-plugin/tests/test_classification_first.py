@@ -10,7 +10,8 @@ printed it, so the twin moves out of the model's text:
   * **the backstop**: while it is set, ``pretooluse/orchestrator-entry.py`` denies a main-thread
     ivy-tools call or ``.ivy`` write other than the classification append, and
     ``record/agent-dispatch.py`` a plugin specialist's or critic's dispatch, both with P1's reason;
-    a subagent's call, plan mode and a payload naming no session pass;
+    a subagent's call, plan mode and a payload naming no session pass, and so do a ``.ivy``
+    write and a dispatch while the session has no ivy-tools server that could write the row;
   * **the echo**: ``record/typed-twin.py`` (P3) ends the slot on an accepted classification append
     and, on the turn's first row of a specialist route, a pick or not (P4), shows
     ``[ivy-twin] → /ivy <intent> <protocol>   (say "no" to change it)`` (R4); a twin that names no
@@ -50,7 +51,9 @@ CLASSIFICATION_DENY_REASON = (
     ' ivy_workflow_state(action="append_journal", protocol="<protocol, or plugin when none>",'
     ' event_type="progress", state=\'{"kind":"classification","summary":"prose → <route>",'
     '"route":"<route>","twin":"/ivy <intent> <protocol>", …}\').'
-    " Then make this call again if it is still the next step."
+    " Then make this call again if it is still the next step. If the append fails because"
+    " ivy-tools does not answer, no row can be written: tell the user to type `/ivy triage`,"
+    " which needs none."
 )
 # 34's deny, which an unloaded session meets first.
 ENTRY_DENY_REASON = (
@@ -348,10 +351,74 @@ def _tool(sid: str | None, tool: str, tool_input: dict, **extra) -> dict:
     return payload
 
 
+@pytest.fixture
+def processes(monkeypatch, tmp_path, claude_launch):
+    """Put a ``ps`` first on ``PATH`` that knows the test's processes and no other.
+
+    ``processes(alive=…, children=…)`` makes it answer ``ps -p <pid>`` for each pid of ``alive``,
+    list it as ``command`` under process 1, and list this test process, which stands for Claude
+    Code because it starts the hooks, with a child for each command of ``children``; it cuts each line at a terminal's width unless it is
+    asked not to. ``processes(answers=False)`` makes it refuse, as a sandbox does. Claude Code's
+    record of the test process is there too.
+    """
+    record = claude_launch.record("a-session", 0.0, pid=os.getpid())
+    record.rename(record.with_name(f"{os.getpid()}.json"))
+    shim = tmp_path / "ps-shim"
+    shim.mkdir()
+
+    def _write(
+        *,
+        alive: tuple[int, ...] = (),
+        command: str = "uvx --from /src[mcp] ivy_lsp --mcp --workspace /ws",
+        children: tuple[str, ...] = (),
+        answers: bool = True,
+    ) -> None:
+        rows = [
+            f"{os.getpid()} 1 claude",
+            *(f"{pid} 1 {command}" for pid in alive),
+            *(f"{70000 + n} {os.getpid()} {c}" for n, c in enumerate(children)),
+        ]
+        table = shim / "table"
+        table.write_text("  PID  PPID COMMAND\n" + "\n".join(rows) + "\n")
+        known = " | ".join(map(str, alive)) or "none"
+        program = shim / "ps"
+        program.write_text(
+            "#!/bin/sh\n"
+            + ("" if answers else "exit 1\n")
+            + f'case "$*" in\n  "-p "*) case "$2" in {known}) exit 0 ;; *) exit 1 ;; esac ;;\n'
+            + f'  *-ww*) cat "{table}" ;;\n  *) cut -c1-80 "{table}" ;;\nesac\n'
+        )
+        program.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
+    _write()
+    return _write
+
+
+#: The process of a session's own ivy-tools server in the tests below.
+SERVER_PID = 71000
+
+
+@pytest.fixture
+def server_runs(processes, server_evidence_seeds):
+    """``server_runs(sid)``: the session's ivy-tools server is alive, so its row can be written."""
+
+    def _run(sid: str) -> None:
+        processes(alive=(SERVER_PID,))
+        server_evidence_seeds.pid(sid, SERVER_PID)
+
+    return _run
+
+
 class TestTheBackstop:
+    @pytest.fixture(autouse=True)
+    def _a_working_server(self, server_runs):
+        self._server_runs = server_runs
+
     def _owing(self, sid: str) -> None:
         _enter(sid)
         _set(_owed(sid))
+        self._server_runs(sid)
 
     @pytest.mark.parametrize(
         ("tool", "tool_input", "subject"),
@@ -457,6 +524,11 @@ def _run_dispatch(run_hook, tmp_path, payload: dict) -> dict:
 
 
 class TestTheDispatchBackstop:
+    @pytest.fixture(autouse=True)
+    def _a_working_server(self, server_runs):
+        for sid in ("dp-1", "dp-2", "dp-3"):
+            server_runs(sid)
+
     @pytest.mark.parametrize(
         ("subagent_type", "description"),
         [
@@ -496,6 +568,188 @@ class TestTheDispatchBackstop:
             _set(_owed("dp-3"))
         out = _run_dispatch(run_hook, tmp_path, _dispatch("dp-3", "panther-ivy-plugin:ivy-reviewer-agent", **extra))
         assert _reason(out) != CLASSIFICATION_DENY_REASON
+
+
+# ---------------------------------------------------------------------------
+# The way out while no ivy-tools server can write the row
+# ---------------------------------------------------------------------------
+
+_EDIT = {"file_path": "/x/protocol-testing/bgp/bgp_stack/bgp_open.ivy"}
+_TRIAGE = "panther-ivy-plugin:ivy-triage-agent"
+_NO_SERVER = "this session's ivy-tools server is not running, so no classification row can be written"
+_LAUNCHER = f"bash -p /p/{'long-folder-name/' * 6}scripts/start-ivy-server.sh --mode mcp"
+
+
+class TestWithoutAServer:
+    """Only the ivy-tools server writes the row, so nothing waits for one it cannot write.
+
+    The hold is lifted only when it is certain that no server runs, for a ``.ivy`` write and a
+    dispatch; the row stays owed.
+    """
+
+    def _held(self, run_hook, tmp_path, sid: str) -> list[bool]:
+        """Whether the edit, the triage agent and another specialist are held for the row."""
+        _enter(sid)
+        _set(_owed(sid))
+        edit = run_hook(BACKSTOP, _tool(sid, "Edit", _EDIT), cwd=tmp_path)
+        held = [_reason(edit) == CLASSIFICATION_DENY_REASON]
+        if not held[0]:
+            assert _decision(edit) is None
+            assert _NO_SERVER in edit["systemMessage"]
+        for agent in (_TRIAGE, "panther-ivy-plugin:ivy-refiner-agent"):
+            out = _run_dispatch(run_hook, tmp_path, _dispatch(sid, agent, "repair"))
+            held.append(_reason(out) == CLASSIFICATION_DENY_REASON)
+        assert _owed(sid).exists()
+        return held
+
+    def test_a_session_that_never_had_a_server_is_not_held(self, run_hook, tmp_path, processes):
+        assert self._held(run_hook, tmp_path, "ws-1") == [False, False, False]
+
+    def test_a_dead_server_holds_nothing(self, run_hook, tmp_path, processes, server_evidence_seeds):
+        server_evidence_seeds.pid("ws-2", SERVER_PID)
+        assert self._held(run_hook, tmp_path, "ws-2") == [False, False, False]
+
+    @pytest.mark.parametrize(
+        ("command", "held"), [("vim notes", False), (_LAUNCHER, True)], ids=["another-program", "server"]
+    )
+    def test_the_process_of_a_pid_file_counts_only_as_a_server(
+        self, run_hook, tmp_path, processes, server_evidence_seeds, command, held
+    ):
+        """A server that died leaves its number to another program."""
+        server_evidence_seeds.pid("ws-10", SERVER_PID)
+        processes(alive=(SERVER_PID,), command=command)
+        assert self._held(run_hook, tmp_path, "ws-10") == [held] * 3
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            _LAUNCHER,
+            "uvx --from /src[mcp] ivy_lsp --mcp --workspace /ws",
+            "/src/.venv-3.11/bin/python /src/.venv-3.11/bin/ivy_lsp --mcp --workspace /ws",
+        ],
+    )
+    def test_a_server_filed_under_an_earlier_id_still_holds(self, run_hook, tmp_path, processes, command):
+        """After a ``/clear`` the session's server keeps the files of the id it was started with."""
+        processes(children=(command,))
+        assert self._held(run_hook, tmp_path, "ws-3") == [True, True, True]
+
+    def test_the_language_server_is_no_ivy_tools_server(self, run_hook, tmp_path, processes):
+        processes(children=("bash -p /p/scripts/start-ivy-server.sh --mode lsp", "/src/bin/ivy_lsp"))
+        assert self._held(run_hook, tmp_path, "ws-4") == [False, False, False]
+
+    def test_what_cannot_be_told_holds(self, run_hook, tmp_path, processes):
+        processes(answers=False)
+        assert self._held(run_hook, tmp_path, "ws-5") == [True, True, True]
+
+    def test_a_process_table_without_claude_code_holds(
+        self, run_hook, tmp_path, processes, claude_launch
+    ):
+        (claude_launch.root / "sessions" / f"{os.getpid()}.json").unlink()
+        assert self._held(run_hook, tmp_path, "ws-8") == [True, True, True]
+
+    #: A process table by pid: (parent, command). A capital stands for a process with Claude
+    #: Code's record, and ``STALE`` for one that got the pid of a Claude Code that crashed.
+    @pytest.mark.parametrize(
+        ("parent", "rows", "gone"),
+        [
+            pytest.param(10, {10: (1, "CLAUDE"), 20: (10, "server")}, False, id="direct"),
+            pytest.param(1, {1: (0, "CLAUDE"), 20: (1, "server")}, False, id="process-1"),
+            pytest.param(
+                5, {1: (0, "CLAUDE"), 5: (1, "sh"), 20: (1, "server")}, False, id="process-1-and-a-shell"
+            ),
+            pytest.param(
+                5, {10: (1, "CLAUDE"), 5: (10, "sh"), 20: (10, "server")}, False, id="one-shell"
+            ),
+            pytest.param(
+                5,
+                {10: (1, "CLAUDE"), 6: (10, "sh"), 5: (6, "sh"), 20: (10, "server")},
+                False,
+                id="two-shells",
+            ),
+            pytest.param(
+                10, {10: (1, "CLAUDE"), 30: (10, "wrapper"), 20: (30, "server")}, False, id="wrapped-server"
+            ),
+            pytest.param(
+                5,
+                {10: (1, "CLAUDE"), 5: (10, "wrapper"), 30: (10, "wrapper"), 20: (30, "server")},
+                False,
+                id="both-wrapped",
+            ),
+            pytest.param(
+                10, {10: (1, "CLAUDE"), 30: (10, "STALE"), 20: (30, "server")}, False, id="stale-record"
+            ),
+            pytest.param(
+                12,
+                {11: (1, "CLAUDE"), 12: (11, "CLAUDE"), 20: (11, "server")},
+                False,
+                id="of-the-session-that-started-this-one",
+            ),
+            pytest.param(
+                10,
+                {2: (1, "tmux"), 10: (2, "CLAUDE"), 11: (2, "claude"), 20: (11, "server")},
+                False,
+                id="another-that-cannot-be-told-apart",
+            ),
+            pytest.param(10, {10: (1, "claude"), 1: (0, "init")}, False, id="no-claude-code-found"),
+            pytest.param(
+                10,
+                {2: (1, "tmux"), 10: (2, "CLAUDE"), 11: (2, "CLAUDE"), 20: (11, "server")},
+                True,
+                id="another-session",
+            ),
+            pytest.param(
+                10, {1: (0, "init"), 10: (1, "CLAUDE"), 20: (1, "server")}, True, id="only-process-1-in-common"
+            ),
+            pytest.param(
+                10, {10: (1, "CLAUDE"), 20: (1, "server")}, True, id="process-1-not-in-the-table"
+            ),
+            pytest.param(1, {1: (0, "CLAUDE"), 5: (1, "sh")}, True, id="process-1-without-a-server"),
+            pytest.param(
+                10, {10: (1, "CLAUDE"), 20: (30, "server")}, False, id="a-gap-above-the-server"
+            ),
+        ],
+    )
+    def test_a_server_that_may_be_this_sessions_holds(
+        self, monkeypatch, claude_launch, parent, rows, gone
+    ):
+        from tests.conftest import lstart_utc
+
+        from lib import server_evidence
+        from lib.hook_utils import session
+
+        commands = {"server": "uvx --from /src[mcp] ivy_lsp --mcp --workspace /ws"}
+        table = {str(pid): (str(above), commands.get(c, c)) for pid, (above, c) in rows.items()}
+        for pid, (_above, command) in rows.items():
+            if command.isupper():
+                record = claude_launch.record("s", 0.0 if command == "CLAUDE" else 60.0, pid=pid)
+                record.rename(record.with_name(f"{pid}.json"))
+        monkeypatch.setattr(os, "getppid", lambda: parent)
+        monkeypatch.setattr(session, "process_table", lambda: table)
+        monkeypatch.setattr(session, "process_start_utc", lambda _pid: lstart_utc(0.0))
+
+        assert server_evidence.mcp_server_gone("ws-9") is gone
+
+    def test_a_command_that_is_not_utf8_stops_no_reader(self, tmp_path, monkeypatch):
+        """Any user's program can stand in the process table, with any bytes in its arguments."""
+        from lib.hook_utils.session import process_table
+
+        (tmp_path / "ps").write_text("#!/bin/sh\nprintf '10 1 caf\\351\\n'\n")
+        (tmp_path / "ps").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+        assert process_table() == {"10": ("1", "caf\ufffd")}
+
+    def test_an_ivy_tools_call_waits_for_the_append(self, run_hook, tmp_path, processes):
+        """The append is the call to try first: it fails too, or it finds the server back."""
+        _enter("ws-6")
+        _set(_owed("ws-6"))
+        out = run_hook(BACKSTOP, _tool("ws-6", IVY + "ivy_verify", {"relative_path": "x.ivy"}), cwd=tmp_path)
+        assert _reason(out) == CLASSIFICATION_DENY_REASON
+
+    def test_the_orchestrator_is_still_loaded_first(self, run_hook, tmp_path, processes):
+        _set(_owed("ws-7"))
+        out = run_hook(BACKSTOP, _tool("ws-7", "Edit", _EDIT), cwd=tmp_path)
+        assert _reason(out) == ENTRY_DENY_REASON
 
 
 # ---------------------------------------------------------------------------

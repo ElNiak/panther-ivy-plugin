@@ -138,6 +138,28 @@ class TestSpecialistDirectiveInjected:
         assert data["systemMessage"].startswith("[ivy-journal]")
 
 
+    @pytest.mark.parametrize("told", [True, False], ids=["root-told", "root-not-told"])
+    def test_every_file_it_orders_read_is_there(self, tmp_path, told):
+        """Nobody fills in a variable in what a hook prints, so each path is whole.
+
+        An agent works in the user's folder, where the plugin's relative paths name nothing.
+        """
+        env = {**os.environ, "IVY_WORKSPACE_ROOT": str(tmp_path), "TMPDIR": str(tmp_path)}
+        env.pop("CLAUDE_PLUGIN_ROOT", None)
+        if told:
+            env["CLAUDE_PLUGIN_ROOT"] = str(PLUGIN_ROOT)
+
+        result = run_hook_script(
+            HOOK, _payload("ivy-builder-agent"), env=env, inherit=False, cwd=tmp_path, raw=True
+        )
+
+        context = _hook_output(result)["hookSpecificOutput"]["additionalContext"]
+        assert "$" not in context
+        named = re.findall(r"(\S*journaling-\w+\.md)", context)
+        assert [Path(p).name for p in named] == ["journaling-contract.md", "journaling-writers.md"]
+        assert all(Path(p).is_absolute() and Path(p).is_file() for p in named), named
+
+
 # ---------------------------------------------------------------------------
 # 2. Critics -> read-only stub injected
 # ---------------------------------------------------------------------------
@@ -618,9 +640,8 @@ class TestAuditorStubInjected:
         path -- or an order to ``Read`` one -- dismantles the compensating
         control for its ``["Read"]`` tool grant, which is safe only because
         the dispatch hands it nothing to open. That is why
-        ``specialist_directive()``, which names
-        ``${CLAUDE_PLUGIN_ROOT}/.claude/rules/journaling-contract.md`` and
-        orders a Read of it, is the wrong stub here even though the auditor
+        ``specialist_directive()``, which names the path of
+        ``.claude/rules/journaling-contract.md`` and orders a Read of it, is the wrong stub here even though the auditor
         is a plugin agent.
         """
         result = _run(_payload(agent_type), tmp_path=tmp_path)

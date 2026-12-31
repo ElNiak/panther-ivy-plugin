@@ -19,10 +19,15 @@ reason sentences, held equal by ``tests/test_pointer_resolver_parity.py``.
 - A question row, ``{row_id, log}`` in the Question record of the session ``log`` names, or
   ``{row_id, home}`` in that home's Question history. Its bytes are the row as JSON.
 
-Two things differ from the engine, each because a hook is not a server. A hook runs under its
+Like the engine, it takes no record through a link that leads out of a protocol's own store, or of
+the workspace when the repository brought the link along, and hands git a commit's id only.
+
+Three things differ from the engine, each because a hook is not a server. A hook runs under its
 writer's time budget, so a pointer it has no time left to read reads :data:`OUT_OF_TIME`. And a
 session's Session folder is found by its id through the side-state package, where the engine
-looks beside its own.
+looks beside its own. And a hook resolves only the pointers that its own act names, whose file may
+lie anywhere, as it may for a call to the engine; the engine also reads the ones that a stored
+record holds, and of those it refuses a file outside the workspace.
 """
 
 from __future__ import annotations
@@ -33,13 +38,15 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 import yaml
 
+from lib.brought_links import brought_link_out
+from lib.git_env import GitFailed, read_git
 from lib.side_state import side_state
 from lib.workflow_state.context import (
     _JOURNAL_ARCHIVE_DIR,
@@ -55,12 +62,18 @@ from lib.workflow_state.schema import JournalParserMissingError, JournalUnreadab
 OUT_OF_TIME = "not resolved: the writer's time budget ran out"
 
 _GIT_TIMEOUT_S = 1.5
+_COMMIT_ID = re.compile(r"[0-9A-Fa-f]{4,64}")
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 _LINES_RE = re.compile(r"^(\d+)(?:-(\d+))?$")
 _SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 _RECORD_GLOB = "questions.jsonl*"
 _HISTORY_GLOB = "askuserquestion-log.jsonl*"
+
+_PROTOCOLS = "protocol-testing"
+#: The two folders in which a protocol's own files are kept.
+_STORES = frozenset({".ivy-index", ".panther-ivy"})
+_Path = TypeVar("_Path", str, Path)
 
 
 class Budget(Protocol):
@@ -84,6 +97,18 @@ class Unresolvable:
 
 class _OutOfTime(Exception):
     """The writer's time budget ran out before the pointer was read."""
+
+
+class LeadsOut(OSError):
+    """A path leads out of the folder that it has to stay in; the text says how."""
+
+    def __init__(self, why: str) -> None:
+        """Keep the reason, a clause, as the error's own text."""
+        super().__init__(errno.EPERM, why)
+
+    def __str__(self) -> str:
+        """Return the reason alone, without the number of the error."""
+        return str(self.strerror)
 
 
 def payload_bytes(payload: Any) -> bytes:
@@ -158,7 +183,7 @@ def journal_payload(pointer: Any, budget: Budget) -> Any:
         return Unresolvable(f"journal_row unreadable: {_unread(exc)}")
 
 
-def row_in(files: Sequence[Path], row_id: str) -> dict[str, Any] | None:
+def row_in(files: Iterable[Path], row_id: str) -> dict[str, Any] | None:
     """The first row of the JSONL ``files`` whose ``id`` is ``row_id``, or ``None``.
 
     Args:
@@ -211,6 +236,67 @@ def _check_time(budget: Budget) -> None:
         raise _OutOfTime
 
 
+def way_out(path: str) -> str | None:
+    """Say how a path below one of a protocol's two stores leaves that store.
+
+    The engine's rule, ``ivy_lsp/infra/utils/protocol_store.py``.
+
+    Args:
+        path: The path of a store, or of a file or folder in one. It need not exist.
+
+    Returns:
+        A clause that names the link and where it leads. None when the path stays in the store, and
+        for a path that lies in no store.
+    """
+    parts = os.path.abspath(path).split(os.sep)
+    below = next((i for i in reversed(range(len(parts))) if parts[i] in _STORES), None)
+    if below is None:
+        return None
+    place = os.sep.join(parts[:below]) or os.sep
+    brought = _brought_away(place)
+    if brought is not None:
+        return brought
+    store = os.path.join(os.path.realpath(place), parts[below])
+    for name in parts[below:]:
+        place = os.path.join(place, name)
+        # Asked of each folder on the way, so that the text names the link itself.
+        real = os.path.realpath(place)
+        if real != store and not real.startswith(os.path.join(store, "")):
+            return f"{place} is a link that leads out of the protocol's own {parts[below]}, to {real}"
+    return None
+
+
+def _brought_away(protocol_dir: str) -> str | None:
+    """Say how the repository leads a protocol's folder out of the workspace, if so."""
+    root, name = os.path.split(protocol_dir)
+    if os.path.basename(root) == _PROTOCOLS:
+        root, name = os.path.dirname(root), os.path.join(_PROTOCOLS, name)
+    found = brought_link_out(root, name)
+    if found is None:
+        return None
+    link, what = found
+    return f"{link}, {what}, leads out of the workspace, to {os.path.realpath(link)}"
+
+
+def in_its_protocol(path: _Path) -> _Path:
+    """Give back a path once it is seen to stay in its protocol's store.
+
+    Args:
+        path: As :func:`way_out` takes it.
+
+    Returns:
+        The path as it was given.
+
+    Raises:
+        LeadsOut: The path leaves the store through a link, or the workspace through one that the
+            repository brought along.
+    """
+    why = way_out(str(path))
+    if why is not None:
+        raise LeadsOut(why)
+    return path
+
+
 def _home_state(home: Any) -> Path | Unresolvable:
     if not isinstance(home, str) or not home:
         return Unresolvable(f"the pointer names no home: {home!r}")
@@ -229,11 +315,14 @@ def _journal_payload(pointer: dict[str, Any]) -> Any:
     files = [Path(journal_path(str(state.parent)))]
     archive = state / _JOURNAL_ARCHIVE_DIR
     if archive.is_dir():
-        files += sorted(archive.iterdir())
+        files += sorted(in_its_protocol(archive).iterdir())
     problems = []
     for path in files:
         try:
-            entries = load_entries(path)
+            entries = load_entries(in_its_protocol(path))
+        except LeadsOut as exc:
+            problems.append(f"cannot read journal at {path}: {exc}")
+            continue
         except JournalUnreadableError as exc:
             problems.append(what_to_open(exc) or str(exc))
             continue
@@ -258,7 +347,7 @@ def _preserved_output(pointer: dict[str, Any], home: str) -> bytes | Unresolvabl
         return state
     path = state / PRESERVED_DIR / sub_kind / digest
     try:
-        content = path.read_bytes()
+        content = in_its_protocol(path).read_bytes()
     except FileNotFoundError:
         return Unresolvable(f"no preserved {sub_kind} {digest} in home {home}")
     if hashlib.sha256(content).hexdigest() != digest:
@@ -277,24 +366,32 @@ def _determination(pointer: dict[str, Any]) -> bytes | Unresolvable:
         return state
     path = state / RECORD_KINDS["determination"][1] / f"{did}.yaml"
     try:
-        return path.read_bytes()
+        return in_its_protocol(path).read_bytes()
     except FileNotFoundError:
         return Unresolvable(f"no determination {did} in home {pointer['home']}")
 
 
 def _git_bytes(cwd: str, budget: Budget, *args: str) -> bytes:
     _check_time(budget)
-    # A child must not inherit an index or a repository a calling git process named; the
-    # ceiling, which only narrows the search, is kept.
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") or key == "GIT_CEILING_DIRECTORIES"}
-    return subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        capture_output=True,
-        check=True,
-        timeout=min(_GIT_TIMEOUT_S, budget.remaining()),
-        env=env,
-    ).stdout
+    try:
+        return read_git(cwd, *args, timeout=min(_GIT_TIMEOUT_S, budget.remaining()))
+    except GitFailed:
+        _check_time(budget)
+        raise
+
+
+def commit_fault(commit: object) -> str | None:
+    """Say why a value is not the id of a commit; None when git may be asked for it.
+
+    Args:
+        commit: What a citation gives as its commit.
+
+    Returns:
+        The reason, or None.
+    """
+    if isinstance(commit, str) and _COMMIT_ID.fullmatch(commit):
+        return None
+    return f"{commit!r} is not a commit id (4 to 64 hexadecimal digits)"
 
 
 def _file(pointer: dict[str, Any], budget: Budget) -> bytes | Unresolvable:
@@ -305,15 +402,19 @@ def _file(pointer: dict[str, Any], budget: Budget) -> bytes | Unresolvable:
     target = os.path.join(workspace or "", rel)
     commit = pointer.get("commit")
     if commit:
+        target = os.path.realpath(target)
+        fault = commit_fault(commit)
+        if fault is not None:
+            return Unresolvable(fault)
         folder = os.path.dirname(target)
         while folder and not os.path.isdir(folder):
             folder = os.path.dirname(folder)
         top = _git_bytes(folder or ".", budget, "rev-parse", "--show-toplevel").decode().strip()
-        in_repo = os.path.relpath(os.path.realpath(target), os.path.realpath(top))
+        in_repo = os.path.relpath(target, os.path.realpath(top))
         try:
-            content = _git_bytes(top, budget, "show", f"{commit}:{in_repo}")
-        except subprocess.CalledProcessError:
-            return Unresolvable(f"no {in_repo} at commit {commit}")
+            content = _git_bytes(top, budget, "show", "--end-of-options", f"{commit}:{in_repo}")
+        except GitFailed as exc:
+            return Unresolvable(f"no {in_repo} at commit {commit} ({exc})")
     else:
         try:
             with open(target, "rb") as f:
@@ -337,6 +438,25 @@ def _file(pointer: dict[str, Any], budget: Budget) -> bytes | Unresolvable:
     return b"".join(every[first - 1 : last])
 
 
+def _led_out_by_the_repository(path: Path, root: str) -> str | None:
+    """Say how a link that the repository holds leads a path out of the workspace.
+
+    None when no such link does, and for a path that does not lie in the workspace.
+    """
+    if not root:
+        return None
+    real = os.path.realpath(root)
+    # The path can name the workspace in another way than *root* does.
+    top = next((up for up in path.parents if os.path.realpath(up) == real), None)
+    if top is None:
+        return None
+    found = brought_link_out(str(top), str(path.relative_to(top)))
+    if found is None:
+        return None
+    link, what = found
+    return f"it leads out of the workspace through {os.path.relpath(link, top)}, {what}"
+
+
 def _question_row(pointer: dict[str, Any]) -> bytes | Unresolvable:
     row_id = pointer.get("row_id")
     if "log" in pointer:
@@ -349,13 +469,17 @@ def _question_row(pointer: dict[str, Any]) -> bytes | Unresolvable:
             return Unresolvable(f"no Session folder for session {log}")
         files = sorted(Path(folder).glob(_RECORD_GLOB))
         where = f"the Question record of session {log}"
+        for path in (Path(folder), *files):
+            why = _led_out_by_the_repository(path, _find_protocol_testing_root()[1] or "")
+            if why is not None:
+                return Unresolvable(f"{where} is not read: {why}")
     else:
         state = _home_state(pointer.get("home"))
         if isinstance(state, Unresolvable):
             return state
         files = sorted(state.glob(_HISTORY_GLOB))
         where = f"the Question history of home {pointer['home']}"
-    row = row_in(files, row_id) if isinstance(row_id, str) else None
+    row = row_in(map(in_its_protocol, files), row_id) if isinstance(row_id, str) else None
     if row is None:
         return Unresolvable(f"no row {row_id} in {where}")
     return json.dumps(row, sort_keys=True, ensure_ascii=False).encode("utf-8")
